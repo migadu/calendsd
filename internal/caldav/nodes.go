@@ -3,8 +3,6 @@ package caldav
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/xml"
 	"io"
 	"regexp"
@@ -651,7 +649,6 @@ type CalendarObject struct {
 	calendar CalendarInfo
 	obj      ObjectInfo
 	view     []byte // memoized per-view payload (see viewData); nil until first served
-	viewETag string // ETag of view when redaction changed the payload (see ETag)
 	// load fetches the payload of an object that was listed without it
 	// (Calendar.Children over a MetaLister). It runs once, on the first read
 	// of the data; nil for a node built from a full row or once it has run.
@@ -716,10 +713,6 @@ func (o *CalendarObject) viewData() []byte {
 	}
 	if o.view == nil {
 		o.view = ical.RedactRestricted(raw)
-		if !bytes.Equal(o.view, raw) {
-			sum := md5.Sum(o.view)
-			o.viewETag = `"` + hex.EncodeToString(sum[:]) + `"`
-		}
 	}
 	return o.view
 }
@@ -762,7 +755,7 @@ func (o *CalendarObject) PutIfMatch(ctx context.Context, raw []byte, expectedETa
 func (o *CalendarObject) stored(raw []byte, etag string) {
 	o.obj.CalendarData = raw
 	o.obj.ETag = etag
-	o.view, o.viewETag = nil, ""
+	o.view = nil
 }
 
 // ContentType includes the component hint.
@@ -785,26 +778,15 @@ func (o *CalendarObject) Size() int64 {
 	return int64(len(o.viewData()))
 }
 
-// ETag identifies the payload as served for this view. The stored ETag is
-// the md5 of the stored object, so on a read-only shared view of a redacted
-// event it would change whenever the owner edits a detail the sharee is not
-// shown, telling them that hidden content changed and when. There the tag is
-// the md5 of the redacted payload instead, which moves only with what the
-// sharee can see. Everything that reports or compares an object's tag
-// (getetag, the GET header, If-Match and If-None-Match, the sync and
-// multiget reports) reads it through here, so the view stays consistent
-// with itself; a read-only view cannot write, so no conditional update is
-// ever keyed on it. As with Size, the view has to be built to know its tag,
-// so on a read-only view an object listed without its payload fetches it.
-func (o *CalendarObject) ETag() string {
-	if o.readOnlyView() {
-		o.viewData()
-		if o.viewETag != "" {
-			return o.viewETag
-		}
-	}
-	return o.obj.QuotedETag()
-}
+// ETag is the stored object's tag on every view, a read-only shared one
+// included. There the served payload may be redacted, so the tag can change
+// when the owner edits a detail the sharee is not shown, which tells the
+// sharee that something hidden changed. Deriving the tag from the redacted
+// payload would close that, but the payload is not loaded for a listing: a
+// sharee's routine Depth:1 sync of getetag would then cost one query and one
+// redaction per event. Knowing that a private event was edited is the
+// lesser cost.
+func (o *CalendarObject) ETag() string { return o.obj.QuotedETag() }
 
 // Data exposes the iCalendar payload as served for this view (confidential
 // events redacted on a read-only shared view). The REPORT/PROPFIND calendar-data

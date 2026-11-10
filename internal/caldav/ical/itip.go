@@ -935,9 +935,6 @@ func ProcessMessage(msg *Message, existing *goical.Calendar) (*goical.Calendar, 
 			}
 		}
 		replied := st.order
-		if len(replied) > maxReplyInstances {
-			replied = replied[:maxReplyInstances]
-		}
 		// Only an attendee of the series can make it grow: a VEVENT is cut
 		// for an occurrence only when the master invites the replier. Anyone
 		// else's reply would add components that carry no answer.
@@ -951,6 +948,12 @@ func ProcessMessage(msg *Message, existing *goical.Calendar) (*goical.Calendar, 
 				if byTime[recurrenceKey(rid)] == nil {
 					missing = append(missing, rid)
 				}
+			}
+			// The cap is on what the reply may ADD to the series. Answers
+			// for occurrences that already have their own VEVENT cost
+			// nothing to apply and are all applied.
+			if len(missing) > maxReplyInstances {
+				missing = missing[:maxReplyInstances]
 			}
 			for _, cut := range newOverrides(master, missing) {
 				existing.Children = append(existing.Children, cut.comp)

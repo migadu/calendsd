@@ -263,10 +263,19 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 	if err != nil {
 		return dav.ErrBadRequest("%s", err)
 	}
-	// A request naming more entries than a calendar may have sharees cannot
-	// be meant; each entry costs lookups under the calendar's sharing lock.
-	if len(sharees) > MaxSharees {
-		return dav.ErrForbidden("A share request may name at most %d sharees; this one names %d", MaxSharees, len(sharees))
+	// A request setting more entries than a calendar may have sharees cannot
+	// be meant; each costs lookups under the calendar's sharing lock.
+	// Removals are not counted, so a calendar that has more sharees than
+	// the cap from before it existed can still be cleared in one request;
+	// the request body's size bounds those.
+	setting := 0
+	for _, s := range sharees {
+		if s.Access != AccessNoAccess {
+			setting++
+		}
+	}
+	if setting > MaxSharees {
+		return dav.ErrForbidden("A share request may name at most %d sharees; this one names %d", MaxSharees, setting)
 	}
 	roster, err := sharing.Invites(r.Context(), calNode.Info.ID)
 	if err != nil {

@@ -77,18 +77,26 @@ func schedulingComponent(comp *goical.Component) bool {
 // organizers was a way to send, under one's own name, a component that
 // claims somebody else as its organizer: enough to replace a victim's copy
 // of that person's event, or to plant an invitation that seems to come from
-// them. A component without an ORGANIZER next to one that has it, and a
-// component with two, count as a mismatch for the same reason.
+// them. A component with two ORGANIZER lines counts as a mismatch for the
+// same reason.
+//
+// A component with no ORGANIZER at all is fine next to ones that have it:
+// RFC 6638 asks for the same organizer where one is present, and inviting
+// people to a single occurrence of an otherwise private series is exactly
+// that shape. It opens nothing: such a component names nobody, and delivery
+// separately requires every component it applies to name the sender.
 func checkSameOrganizer(cal *goical.Calendar) error {
 	var want string
-	first := true
 	for _, comp := range cal.Children {
 		if !schedulingComponent(comp) {
 			continue
 		}
 		org := componentOrganizer(comp)
-		if first {
-			want, first = org, false
+		if org == "" {
+			continue
+		}
+		if want == "" {
+			want = org
 		}
 		if org != want || len(comp.Props.Values("ORGANIZER")) > 1 {
 			e := dav.ErrForbidden("Every component of a scheduling object must carry the same ORGANIZER (CALDAV:same-organizer-in-all-components)")

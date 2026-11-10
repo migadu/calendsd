@@ -77,6 +77,13 @@ func calendarPropProblem(name xml.Name, value any) string {
 				return fmt.Sprintf("This server stores %s; a calendar cannot be created for %q components",
 					strings.Join(storableComponents, ", "), n)
 			}
+			// Storage reads the set with its own, stricter pattern: an
+			// upper-case name in double quotes. A spelling it does not
+			// recognise would be dropped without a word and the calendar
+			// created with the default set, so it is refused here instead.
+			if !strings.Contains(text, `name="`+n+`"`) || n != strings.ToUpper(n) {
+				return fmt.Sprintf("Write the component name as name=\"%s\"", strings.ToUpper(n))
+			}
 		}
 	}
 	return ""

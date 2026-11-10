@@ -94,6 +94,28 @@ func scheduleStatus(data []byte, prop, address string) string {
 	return rest[:strings.IndexAny(rest, ";:")]
 }
 
+// A component with no ORGANIZER next to ones that have it is a legitimate
+// object (RFC 6638 asks for the same organizer only where one is present),
+// so the PUT is accepted. It is still no way to touch the victim's event:
+// what is delivered names no organizer, so it is not applied to a copy.
+func TestComponentWithoutOrganizerIsAcceptedButNotApplied(t *testing.T) {
+	srv, backend := deliveryServer("principals/user1")
+	body := vcalendar(
+		vevent("mine", oneHour, "RRULE:FREQ=DAILY;COUNT=3", "SUMMARY:Hijacked",
+			"ORGANIZER:mailto:user1@example.org", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:user1@example.org"),
+		vevent("mine", "RECURRENCE-ID:20260902T100000Z",
+			"DTSTART:20260902T100000Z\r\nDTEND:20260902T110000Z", "SUMMARY:Hijacked",
+			"ATTENDEE:mailto:user2@example.org"),
+	)
+	if w := putICS(t, srv, "/calendars/user1/default/evil.ics", body); w.Code != http.StatusCreated {
+		t.Fatalf("PUT = %d, want 201:\n%s", w.Code, w.Body.String())
+	}
+	victim := backend.Objects[calID("2")]
+	if len(victim) != 1 || string(victim["mine.ics"].CalendarData) != victimOwnEvent {
+		t.Errorf("victim's event was changed: %d objects:\n%s", len(victim), victim["mine.ics"].CalendarData)
+	}
+}
+
 // An object whose components name different organizers is refused. Before,
 // the broker took the organizer from the master (the writer) while the
 // victim was sent only the override, which named the real organizer of the
@@ -101,7 +123,6 @@ func scheduleStatus(data []byte, prop, address string) string {
 func TestPutWithMixedOrganizersIsRefused(t *testing.T) {
 	for name, override := range map[string][]string{
 		"another organizer": {"ORGANIZER:mailto:user2@example.org", "ATTENDEE:mailto:user2@example.org"},
-		"no organizer":      {"ATTENDEE:mailto:user2@example.org"},
 		"two organizers": {"ORGANIZER:mailto:user1@example.org", "ORGANIZER:mailto:user2@example.org",
 			"ATTENDEE:mailto:user2@example.org"},
 	} {

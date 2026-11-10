@@ -34,21 +34,25 @@ func (p *Plugin) InterceptWrite(r *http.Request, path string, data []byte, isNew
 }
 
 // ValidateCopy implements dav.CopyValidator: a COPY or MOVE of a file into a
-// calendar stores a calendar object there, so the object has to pass what a
-// PUT of it would. Without this the copy went straight to the backend, and
-// anything a PUT refuses (a VTODO in an events-only calendar, a second
-// object with the same UID) could be copied in instead.
+// calendar stores a calendar object there. Without this the copy went
+// straight to the backend, and what a PUT refuses because of the calendar
+// it is aimed at (a VTODO in an events-only calendar, a second object with
+// the same UID) could be copied in instead.
 //
-// Only validation runs. The scheduling plugin is deliberately not consulted
-// as an interceptor: copying or moving an event must not send invitations.
-// Its attendee cap is still applied, to the copies it would be applied to on
-// a PUT.
+// What is checked is the fit with the destination, not the object's own
+// form. The bytes are an object this server already stores, possibly from
+// before PUT became as strict as it is (several UIDs, a METHOD, more
+// attendees than the cap); refusing it here would leave its owner unable to
+// move an old event to another calendar without rewriting it.
+//
+// The scheduling plugin is deliberately not consulted: copying or moving an
+// event must not send invitations.
 func (p *Plugin) ValidateCopy(r *http.Request, destination string, data []byte) error {
 	calNode, name, isCal := p.calendarOf(r.Context(), destination)
 	if !isCal {
 		return nil
 	}
-	write := objectWrite{}
+	write := objectWrite{stored: true}
 	// A MOVE takes the source away, so the source holding the UID in the
 	// destination's own calendar is not a second object with it. (Renaming
 	// inside a calendar is refused later, by the node.)
@@ -60,21 +64,8 @@ func (p *Plugin) ValidateCopy(r *http.Request, destination string, data []byte) 
 			}
 		}
 	}
-	if _, err := p.validateObject(r.Context(), calNode, name, data, write); err != nil {
-		return err
-	}
-	cal, err := ical.Decode(data)
-	if err != nil {
-		return nil // unreachable: validateObject parsed it
-	}
-	for sp := range dav.Hooks[*SchedulePlugin](p.server) {
-		if isOrganizerOf(cal, sp.addressesForPrincipal(r.Context(), calNode.Owner())) {
-			if err := checkAttendeeCap(cal, effectiveMaxAttendees(sp.MaxAttendees)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	_, err := p.validateObject(r.Context(), calNode, name, data, write)
+	return err
 }
 
 // calendarOf resolves the calendar that path names an object of.
@@ -97,6 +88,10 @@ type objectWrite struct {
 	// leaving names an object of the same calendar that this write removes
 	// (the source of a MOVE), which therefore does not conflict with it.
 	leaving string
+	// stored marks bytes that are an object the server already holds (the
+	// source of a COPY or MOVE): the rules about an object's own form are
+	// not applied to it again, only its fit with this calendar.
+	stored bool
 }
 
 // maxObjectNameLength and maxUIDLength are the widths of the columns an
@@ -145,8 +140,10 @@ func (p *Plugin) validateObject(ctx context.Context, calNode *Calendar, name str
 		return nil, invalidComponentType(fmt.Sprintf(
 			"This calendar only supports %s; the object is a %s", strings.Join(allowed, ", "), compType))
 	}
-	uid, err := objectResourceUID(cal, compType)
-	if err != nil {
+	var uid string
+	if write.stored {
+		uid = firstUID(cal)
+	} else if uid, err = objectResourceUID(cal, compType); err != nil {
 		return nil, err
 	}
 	// RFC 5545 §3.6.5: every TZID used needs a VTIMEZONE. Clients (calweb
@@ -169,10 +166,26 @@ func (p *Plugin) validateObject(ctx context.Context, calNode *Calendar, name str
 	if _, err := ical.Denormalize(data); err != nil {
 		return nil, invalidCalendarData("Invalid iCalendar data: %s", err)
 	}
-	if err := checkUIDConflict(ctx, calNode, name, uid, write.leaving); err != nil {
-		return nil, err
+	if uid != "" {
+		if err := checkUIDConflict(ctx, calNode, name, uid, write.leaving); err != nil {
+			return nil, err
+		}
 	}
 	return data, nil
+}
+
+// firstUID is the UID an object is indexed under: its first component's.
+func firstUID(cal *goical.Calendar) string {
+	for _, child := range cal.Children {
+		if child.Name == goical.CompTimezone {
+			continue
+		}
+		if prop := child.Props.Get(goical.PropUID); prop != nil {
+			return prop.Value
+		}
+		return ""
+	}
+	return ""
 }
 
 // objectResourceUID enforces what RFC 4791 §4.1 requires of a calendar

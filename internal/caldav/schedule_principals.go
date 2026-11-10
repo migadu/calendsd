@@ -62,8 +62,10 @@ func (p *SchedulePlugin) principalOfAddress(ctx context.Context, address string)
 	if !strings.HasPrefix(address, "/") {
 		return ""
 	}
-	path := strings.Trim(strings.TrimPrefix(address, p.server.BaseURI), "/")
-	if !strings.HasPrefix(path, "principals/") {
+	// Resolved like any other href, so the base URI and percent-escapes are
+	// handled the one way the server handles them.
+	path, err := p.server.ResolveHref(address)
+	if err != nil || !strings.HasPrefix(path, "principals/") {
 		return ""
 	}
 	node, err := p.server.Tree.NodeForPath(ctx, path)

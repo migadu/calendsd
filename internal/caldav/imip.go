@@ -177,11 +177,12 @@ type imipJob struct {
 	Outcome    string `json:"outcome"`               // success metric label (sent / sent_as_user / resource_relay)
 	ObjectPath string `json:"object_path,omitempty"` // stored object to write SCHEDULE-STATUS back onto; "" = none
 	MessageB64 string `json:"message_b64"`           // fully-framed RFC822, base64 (D4)
-	// Principal is the authenticated principal whose request enqueued the job.
-	// It is part of the queue's coalesce identity, so one user's job never
-	// replaces or swallows another's for the same UID and recipient (the
-	// relay's envelope_from is the same for everyone), and it is what the
-	// pending-job cap counts. Empty on rows enqueued before the field existed.
+	// Principal is the owner of the calendar the scheduling object is in (see
+	// jobPrincipal). It is part of the queue's coalesce identity, so one
+	// user's job never replaces or swallows another's for the same UID and
+	// recipient (the relay's envelope_from is the same for everyone), and it
+	// is what the pending-job cap counts. Empty on rows enqueued before the
+	// field existed.
 	Principal string `json:"principal,omitempty"`
 	// Identity says which sender the job was enqueued for: identityUser (SendAs
 	// with the stored credential, metered) or identityRelay (the server's own
@@ -460,7 +461,7 @@ func (p *IMipPlugin) deliverExternal(r *http.Request, msg *ical.Message, backgro
 	if p.Submission != nil {
 		return p.deliverAsUser(r, msg, sender, recipient, subject, body, background, objectPath)
 	}
-	return p.deliverViaRelay(msg, sender, recipient, subject, body, "sent", background, objectPath, dav.Principal(r.Context()))
+	return p.deliverViaRelay(msg, sender, recipient, subject, body, "sent", background, objectPath, jobPrincipal(r, objectPath))
 }
 
 // trimMailto strips the mailto: scheme, matched case-insensitively as local
@@ -503,7 +504,7 @@ func (p *IMipPlugin) deliverAsUser(r *http.Request, msg *ical.Message, sender, r
 		// and for replies only: a resource does not organize, so a REQUEST or
 		// CANCEL in its name comes from whoever can write to its calendar and
 		// would reach every external attendee through the unmetered relay.
-		return p.deliverViaRelay(msg, sender, recipient, subject, body, "resource_relay", background, objectPath, dav.Principal(r.Context()))
+		return p.deliverViaRelay(msg, sender, recipient, subject, body, "resource_relay", background, objectPath, jobPrincipal(r, objectPath))
 	default:
 		// The sender is not the logged-in user and not a resource — a delegated
 		// human organizer. We hold only the logged-in user's credential and must
@@ -538,7 +539,7 @@ func (p *IMipPlugin) deliverAsUser(r *http.Request, msg *ical.Message, sender, r
 	// durable queue or a key, fall through to a synchronous attempt — the send
 	// still goes out, it just blocks the request (the pre-queue behavior).
 	if background && p.Durable != nil && p.Durable.EncryptsCredentials() {
-		if p.enqueueDurable(msg, dav.Principal(r.Context()), sender, username, recipient, "sent_as_user", objectPath, email, []byte(password)) {
+		if p.enqueueDurable(msg, jobPrincipal(r, objectPath), sender, username, recipient, "sent_as_user", objectPath, email, []byte(password)) {
 			return true
 		}
 	}
@@ -772,6 +773,22 @@ func (p *IMipPlugin) writeBackStatus(ctx context.Context, a imipJob, status stri
 		attendee = "mailto:" + a.Recipient
 	}
 	p.WriteBack(ctx, a.ObjectPath, a.Method, attendee, status)
+}
+
+// jobPrincipal is the principal a queued send is keyed and counted under:
+// the owner of the calendar the scheduling object lives in. Not the logged-in
+// user: an owner and their delegate saving the same event must supersede
+// each other's pending invitation, as they did before the sender became
+// part of the key, or the attendee gets both revisions and may get the
+// older one last. Two unrelated users never write to the same calendar, so
+// their jobs for one UID still stay apart. A send with no stored object
+// falls back to the requester.
+func jobPrincipal(r *http.Request, objectPath string) string {
+	parts := strings.Split(strings.Trim(objectPath, "/"), "/")
+	if len(parts) >= 3 && parts[0] == "calendars" && parts[1] != "" {
+		return "principals/" + parts[1]
+	}
+	return dav.Principal(r.Context())
 }
 
 // senderOwnedByPrincipal reports whether the full msg.Sender (a "mailto:" URI)

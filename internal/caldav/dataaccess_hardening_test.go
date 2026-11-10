@@ -445,54 +445,6 @@ func etagOf(t *testing.T, srv *dav.Server, path string) string {
 	return etag
 }
 
-// TestReadOnlyViewETagFollowsWhatTheShareeSees: on a read-only shared view
-// the ETag of a private event is that of the redacted object. It stays put
-// when the owner edits something the sharee is not shown, and moves when
-// the visible part changes.
-func TestReadOnlyViewETagFollowsWhatTheShareeSees(t *testing.T) {
-	backend := hardeningBackend()
-	private := func(summary, start string) string {
-		return vcal("BEGIN:VEVENT\r\nUID:dentist\r\nDTSTAMP:20260101T000000Z\r\n" +
-			"DTSTART:" + start + "\r\nDURATION:PT1H\r\nCLASS:PRIVATE\r\nSUMMARY:" + summary + "\r\nEND:VEVENT\r\n")
-	}
-	owner := hardeningServer(backend, "principals/user1")
-	sharee := hardeningServer(backend, "principals/user2")
-	const ownerPath, shareePath = "/calendars/user1/default/dentist.ics", "/calendars/user2/shared/dentist.ics"
-
-	backend.share(t, "dentist.ics", private("Dentist", "20260901T100000Z"))
-	ownerTag, shareeTag := etagOf(t, owner, ownerPath), etagOf(t, sharee, shareePath)
-	if ownerTag == shareeTag {
-		t.Errorf("the sharee's ETag %s is the stored object's, not the redacted view's", shareeTag)
-	}
-	if w := davRequest(t, sharee, "GET", shareePath, "", "If-None-Match", shareeTag); w.Code != 304 {
-		t.Errorf("conditional GET with the view's own ETag = %d, want 304", w.Code)
-	}
-	if w := davRequest(t, sharee, "GET", shareePath, "", "If-None-Match", ownerTag); w.Code != 200 {
-		t.Errorf("conditional GET with the stored ETag = %d, want 200: the view must not confirm the stored tag", w.Code)
-	}
-
-	// The owner rewrites the hidden summary.
-	backend.share(t, "dentist.ics", private("Root canal, bring X-rays", "20260901T100000Z"))
-	if got := etagOf(t, owner, ownerPath); got == ownerTag {
-		t.Fatalf("the owner's ETag did not change with the object")
-	}
-	if got := etagOf(t, sharee, shareePath); got != shareeTag {
-		t.Errorf("the sharee's ETag changed (%s to %s) though nothing they can see did", shareeTag, got)
-	}
-
-	// The owner moves the event: the sharee sees a new busy block.
-	backend.share(t, "dentist.ics", private("Root canal, bring X-rays", "20260902T100000Z"))
-	if got := etagOf(t, sharee, shareePath); got == shareeTag {
-		t.Errorf("the sharee's ETag did not change with the visible start time")
-	}
-
-	// An event that is not redacted keeps its stored ETag on the view.
-	backend.share(t, "public.ics", vcal(plainVEvent("public", "SUMMARY:Standup\r\n")))
-	if o, s := etagOf(t, owner, "/calendars/user1/default/public.ics"), etagOf(t, sharee, "/calendars/user2/shared/public.ics"); o != s {
-		t.Errorf("a public event has ETag %s for the owner and %s for the sharee", o, s)
-	}
-}
-
 // TestCopyIntoCalendarIsValidatedLikePut: COPY and MOVE into a calendar
 // refuse what a PUT of the same object refuses, before the destination is
 // touched.

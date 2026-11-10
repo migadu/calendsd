@@ -159,6 +159,25 @@ func (l *shareLimiter) allow(owner, principal, calendarID string, now time.Time)
 	return true
 }
 
+// refund gives back what allow counted at when, for a notice that then
+// could not be queued or sent: a failure on the server's side must not use
+// up the owner's one notice for that share.
+func (l *shareLimiter) refund(owner, principal, calendarID string, when time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := owner + "|" + principal + "|" + calendarID
+	if l.last[key].Equal(when) {
+		delete(l.last, key)
+	}
+	times := l.sent[owner]
+	for i, t := range times {
+		if t.Equal(when) {
+			l.sent[owner] = append(times[:i:i], times[i+1:]...)
+			break
+		}
+	}
+}
+
 // ShareMailer implements ShareNotifier over the relay Mailer and the durable
 // queue. Every dependency is optional in the sense that a missing one skips
 // the email with a metered reason; none is ever a request failure.
@@ -248,20 +267,26 @@ func (m *ShareMailer) NotifyShare(r *http.Request, n ShareNotice) {
 	job.Mailbox = mailbox
 	// Checked last, so a share that would not have been mailed anyway (policy
 	// off, a resource) does not use up the owner's allowance.
-	if !m.limiter.allow(job.Owner, job.Principal, job.CalendarID, m.now()) {
+	at := m.now()
+	if !m.limiter.allow(job.Owner, job.Principal, job.CalendarID, at) {
 		m.record(job, &shareSkip{outcome: "rate_limited"})
 		return
 	}
 
 	if m.Durable == nil {
 		// No queue: the same validation and framing the worker runs, once.
-		m.record(job, m.deliver(r.Context(), job))
+		err := m.deliver(r.Context(), job)
+		if err != nil {
+			m.limiter.refund(job.Owner, job.Principal, job.CalendarID, at)
+		}
+		m.record(job, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	key := job.CalendarID + "|" + job.Principal
 	if err := m.Durable.EnqueueLatest(ctx, ShareNotifyWorker, key, job.InstanceID, job); err != nil {
+		m.limiter.refund(job.Owner, job.Principal, job.CalendarID, at)
 		m.record(job, &shareRetry{outcome: "enqueue_error", err: err})
 		return
 	}
