@@ -67,6 +67,17 @@ type WriteInterceptor interface {
 	InterceptWrite(r *http.Request, path string, data []byte, isNew bool) ([]byte, error)
 }
 
+// CopyValidator checks the file a COPY or MOVE is about to create at
+// destination, before anything is written or removed there. Write
+// interceptors only see PUT bodies, so without it a copy stored whatever the
+// source held: a collection that restricts what a PUT may store (a calendar)
+// validates copies into it here. data is the source's content, which the
+// copy stores unchanged; unlike a WriteInterceptor the hook cannot rewrite
+// it, and it must have no side effects, since the operation can still fail.
+type CopyValidator interface {
+	ValidateCopy(r *http.Request, destination string, data []byte) error
+}
+
 // BeforeUnbindHook fires before a DELETE removes a node (scheduling sends
 // CANCELs from it).
 type BeforeUnbindHook interface {

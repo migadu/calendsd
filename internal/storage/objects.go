@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -59,6 +60,22 @@ func (b *CalDAV) CalendarObjectsByURI(ctx context.Context, id caldav.CalendarID,
 		id.Calendar, uris)
 }
 
+var _ caldav.MetaFetcher = (*CalDAV)(nil)
+
+// CalendarObjectsMetaByURI is CalendarObjectsByURI with CalendarData left
+// nil. Implements caldav.MetaFetcher: a multiget naming objects of a
+// calendar the requester may not read learns which of them exist without
+// their payloads being read.
+func (b *CalDAV) CalendarObjectsMetaByURI(ctx context.Context, id caldav.CalendarID, uris []string) ([]caldav.ObjectInfo, error) {
+	if len(uris) == 0 {
+		return nil, nil
+	}
+	defer b.Metrics.DBOpTimer("calendar_objects_meta_by_uri")()
+	return b.scanObjects(ctx, id,
+		`SELECT `+metaColumns+` FROM calendarobjects WHERE calendarid = $1 AND uri = ANY($2)`,
+		id.Calendar, uris)
+}
+
 func (b *CalDAV) scanObjects(ctx context.Context, id caldav.CalendarID, query string, args ...any) ([]caldav.ObjectInfo, error) {
 	rows, err := b.DB.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -91,13 +108,21 @@ func (b *CalDAV) CalendarQuery(ctx context.Context, id caldav.CalendarID, compon
 	// The occurrence columns are int4 but a client's time-range can lie past
 	// 2038; binding the bounds as bigint compares them instead of failing the
 	// query with an int4 overflow.
+	//
+	// A first occurrence past the column's range is stored clamped to its
+	// maximum (occurrenceBound), which is still below any window end past it,
+	// so the row stays a candidate for every window that could hold it. A
+	// last occurrence at or past ical.OpenEndedLastOccurrence is
+	// open-ended (an infinite rule, or a clamped bound): it is a candidate
+	// whatever the window start, and the validator decides.
 	if !end.IsZero() {
 		args = append(args, end.Unix())
 		q += fmt.Sprintf(" AND (firstoccurence IS NULL OR firstoccurence < $%d::bigint)", len(args))
 	}
 	if !start.IsZero() {
-		args = append(args, start.Unix())
-		q += fmt.Sprintf(" AND (lastoccurence IS NULL OR lastoccurence > $%d::bigint)", len(args))
+		args = append(args, start.Unix(), ical.OpenEndedLastOccurrence)
+		q += fmt.Sprintf(" AND (lastoccurence IS NULL OR lastoccurence > $%d::bigint OR lastoccurence >= $%d::bigint)",
+			len(args)-1, len(args))
 	}
 	rows, err := b.DB.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -145,6 +170,21 @@ func scanObject(row rowScanner, id caldav.CalendarID) (*caldav.ObjectInfo, error
 	}, nil
 }
 
+// occurrenceBound fits a denormalized occurrence bound into the int4
+// firstoccurence/lastoccurence columns. Unix time passes the column's
+// maximum on 19 January 2038, and binding a larger value fails the whole
+// write with an overflow error, so an event after that date could not be
+// stored at all. The bound is clamped to the maximum instead; CalendarQuery
+// reads a clamped value as open-ended, so the object is still found. The
+// column itself stays int4: widening it would rewrite the table under a lock.
+func occurrenceBound(v *int64) *int64 {
+	if v == nil || *v <= math.MaxInt32 {
+		return v
+	}
+	clamped := int64(math.MaxInt32)
+	return &clamped
+}
+
 // CreateCalendarObject inserts the object and records the change in one
 // transaction (see docs/design/PLAN.md §5).
 func (b *CalDAV) CreateCalendarObject(ctx context.Context, id caldav.CalendarID, objectURI string, data []byte) (string, error) {
@@ -159,7 +199,7 @@ INSERT INTO calendarobjects
        (calendarid, uri, calendardata, lastmodified, etag, size, componenttype, firstoccurence, lastoccurence, uid)
 VALUES ($1, $2, $3, extract(epoch from now())::int, $4, $5, $6, $7, $8, $9)`,
 			id.Calendar, objectURI, data, d.ETag, d.Size, d.ComponentType,
-			d.FirstOccurrence, d.LastOccurrence, d.UID); err != nil {
+			occurrenceBound(d.FirstOccurrence), occurrenceBound(d.LastOccurrence), d.UID); err != nil {
 			return err
 		}
 		return recordChange(ctx, tx, calendarLog, id.Calendar, objectURI, 1)
@@ -186,7 +226,7 @@ UPDATE calendarobjects
        etag = $2, size = $3, componenttype = $4,
        firstoccurence = $5, lastoccurence = $6, uid = $7
  WHERE calendarid = $8 AND uri = $9`,
-			data, d.ETag, d.Size, d.ComponentType, d.FirstOccurrence, d.LastOccurrence,
+			data, d.ETag, d.Size, d.ComponentType, occurrenceBound(d.FirstOccurrence), occurrenceBound(d.LastOccurrence),
 			d.UID, id.Calendar, objectURI)); err != nil {
 			return err
 		}
@@ -216,7 +256,7 @@ UPDATE calendarobjects
        etag = $2, size = $3, componenttype = $4,
        firstoccurence = $5, lastoccurence = $6, uid = $7
  WHERE calendarid = $8 AND uri = $9 AND etag = $10`,
-			data, d.ETag, d.Size, d.ComponentType, d.FirstOccurrence, d.LastOccurrence,
+			data, d.ETag, d.Size, d.ComponentType, occurrenceBound(d.FirstOccurrence), occurrenceBound(d.LastOccurrence),
 			d.UID, id.Calendar, objectURI, expected)
 		if err != nil {
 			return err

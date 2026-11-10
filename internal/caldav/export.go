@@ -3,6 +3,7 @@ package caldav
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -57,6 +58,11 @@ func (p *Plugin) handleExport(w http.ResponseWriter, r *http.Request) (bool, err
 		if start.IsZero() || end.IsZero() {
 			return true, dav.ErrBadRequest("If you'd like to expand recurrences, you must specify both a start= and end= parameter.")
 		}
+		// The window is not held to maxExpandSpanDays as a report's is: the
+		// pinned sabre/dav corpus exports with expand over decades and
+		// expects an answer. What an export can expand to is bounded in
+		// bytes instead (ical.MaxExpandedBytes), which is the bound that
+		// matters for memory.
 		expand = true
 		componentType = "VEVENT"
 	}
@@ -82,6 +88,9 @@ func (p *Plugin) handleExport(w http.ResponseWriter, r *http.Request) (bool, err
 	}
 	if expand {
 		merged, err = ical.Expand(merged, start, end, p.calendarTimeZone(r.Context(), path))
+		if errors.Is(err, ical.ErrExpansionTooLarge) {
+			return true, errCalendarDataTooLarge()
+		}
 		if err != nil {
 			return true, err
 		}
@@ -131,17 +140,63 @@ func negotiateExportFormat(accept string) string {
 // calendar export loads, decodes, merges, (optionally) recurrence-expands and
 // re-encodes every object in memory; without a bound a very large calendar is a
 // memory/CPU DoS on an unauthenticated-size GET. Beyond this, the client must
-// narrow with start=/end=.
+// narrow with start=/end=. The bytes are bounded separately, by
+// maxCalendarDataBytes.
 const maxExportObjects = 50000
+
+// exportLoadBytes and exportLoadObjects bound one batch of payloads an
+// export reads from the backend: it stops at whichever is reached first (a
+// single object larger than the byte bound is a batch of its own).
+const (
+	exportLoadBytes   = 8 << 20
+	exportLoadObjects = 500
+)
+
+// errTooManyToExport refuses an export over maxExportObjects.
+func errTooManyToExport() error {
+	return dav.ErrForbidden(
+		"This calendar has too many objects to export at once (limit %d); narrow the export with start= and end= parameters.",
+		maxExportObjects)
+}
 
 // exportBlobs collects the calendar objects to merge, filtered when
 // start/end/componentType are given.
+//
+// The limits have to hold before the payloads are in memory, or they protect
+// nothing. So the calendar is listed without payloads first (over a
+// MetaLister): a whole-calendar export over the object or byte limit is
+// refused from the listing alone, and the payloads are then read a batch at
+// a time, each object dropped again unless it is part of the export.
 func (p *Plugin) exportBlobs(ctx context.Context, calNode *Calendar, path string, start, end time.Time, componentType string) ([][]byte, error) {
-	objects, err := calNode.backend.CalendarObjects(ctx, calNode.Info.ID)
+	var listed []ObjectInfo
+	var err error
+	lister, lazy := calNode.backend.(MetaLister)
+	if lazy {
+		listed, err = lister.CalendarObjectsMeta(ctx, calNode.Info.ID)
+	} else {
+		listed, err = calNode.backend.CalendarObjects(ctx, calNode.Info.ID)
+	}
 	if err != nil {
 		return nil, err
 	}
 	exportAll := start.IsZero() && end.IsZero() && componentType == ""
+	if exportAll {
+		if len(listed) > maxExportObjects {
+			return nil, errTooManyToExport()
+		}
+		// The stored sizes say whether everything can fit. A read-only view
+		// serves redacted, smaller objects, so there the answer waits for
+		// the payloads.
+		if !calNode.readOnly() {
+			var stored int64
+			for _, obj := range listed {
+				stored += obj.Size
+			}
+			if stored > maxCalendarDataBytes {
+				return nil, errCalendarDataTooLarge()
+			}
+		}
+	}
 	var filter CompFilter
 	var validator *Validator
 	if !exportAll {
@@ -156,26 +211,59 @@ func (p *Plugin) exportBlobs(ctx context.Context, calNode *Calendar, path string
 		validator = &Validator{Loc: p.calendarTimeZone(ctx, path)}
 	}
 	var out [][]byte
-	for _, obj := range objects {
+	total := 0
+	// add takes one loaded object into the export, or leaves it out.
+	add := func(obj ObjectInfo) error {
 		// Serve each object as this view sees it, so a read-only sharee's
 		// export is redacted like their GET.
 		data := (&CalendarObject{calendar: calNode.Info, obj: obj}).viewData()
 		if len(out) >= maxExportObjects {
-			return nil, dav.ErrForbidden(
-				"This calendar has too many objects to export at once (limit %d); narrow the export with start= and end= parameters.",
-				maxExportObjects)
+			return errTooManyToExport()
 		}
 		if !exportAll {
 			cal, err := ical.Decode(data)
 			if err != nil {
-				continue
+				return nil
 			}
 			match, err := validator.Validate(cal, filter)
 			if err != nil || !match {
-				continue
+				return nil
 			}
 		}
+		if total += len(data); total > maxCalendarDataBytes {
+			return errCalendarDataTooLarge()
+		}
 		out = append(out, data)
+		return nil
+	}
+	if !lazy {
+		for _, obj := range listed {
+			if err := add(obj); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	}
+	for len(listed) > 0 {
+		var uris []string
+		var batchBytes int64
+		for len(listed) > 0 && len(uris) < exportLoadObjects && (len(uris) == 0 || batchBytes+listed[0].Size <= exportLoadBytes) {
+			uris = append(uris, listed[0].URI)
+			batchBytes += listed[0].Size
+			listed = listed[1:]
+		}
+		loaded, err := calNode.objectsByURI(ctx, uris)
+		if err != nil {
+			return nil, err
+		}
+		for _, uri := range uris {
+			// An object deleted since the listing is simply not exported.
+			if obj := loaded[uri]; obj != nil {
+				if err := add(obj.obj); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	return out, nil
 }

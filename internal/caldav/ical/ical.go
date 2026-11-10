@@ -106,27 +106,40 @@ func componentSet(comp *goical.Component, loc *time.Location) (*rrule.Set, error
 // when the year changes from the one it last saw, which starts as 0, so a
 // rule starting in year 0 never gets them and indexes empty slices.
 // Denormalize runs it on every PUT, so such a rule is refused up front
-// rather than stored to fail every later expansion.
+// rather than stored to fail every later expansion. componentSet runs it
+// again whenever a set is built, which is what keeps an object stored before
+// a check existed from being iterated on a read.
 func checkRecurrence(comp *goical.Component, loc *time.Location) error {
 	opt, err := comp.Props.RecurrenceRule()
 	if err != nil || opt == nil {
 		return nil // no rule, or one RecurrenceSet reports itself
 	}
-	if err := checkRRule(opt); err != nil {
-		return err
+	// rrule-go starts a rule without DTSTART at the current time, so there is
+	// no start to check against; one that does not parse is treated the same
+	// way, although RecurrenceSet fails on it before anything is iterated.
+	var start *time.Time
+	if prop := comp.Props.Get(goical.PropDateTimeStart); prop != nil {
+		if t, err := prop.DateTime(loc); err == nil {
+			if t.Year() < 1 {
+				return fmt.Errorf("recurring DTSTART %v is before year 1", t)
+			}
+			start = &t
+		}
 	}
-	if start, err := comp.Props.DateTime(goical.PropDateTimeStart, loc); err == nil && start.Year() < 1 {
-		return fmt.Errorf("recurring DTSTART %v is before year 1", start)
-	}
-	return nil
+	return checkRRule(opt, start)
 }
 
-// checkRRule rejects BYDAY ordinals that rrule-go cannot iterate: it
-// indexes its day masks with the nth weekday before checking the result is
-// in range, so an ordinal past the period (FREQ=MONTHLY;BYDAY=8FR) panics
-// instead of matching nothing. RFC 5545 §3.3.10 allows at most ±53; a month
-// holds at most five of a weekday.
-func checkRRule(opt *rrule.ROption) error {
+// checkRRule rejects the rules rrule-go cannot iterate.
+//
+// BYDAY ordinals: it indexes its day masks with the nth weekday before
+// checking the result is in range, so an ordinal past the period
+// (FREQ=MONTHLY;BYDAY=8FR) panics instead of matching nothing. RFC 5545
+// §3.3.10 allows at most ±53; a month holds at most five of a weekday.
+//
+// Sub-daily rules that can never fire: see checkSubDailyReachable.
+//
+// start is the rule's DTSTART, nil when the component has none.
+func checkRRule(opt *rrule.ROption, start *time.Time) error {
 	limit := 53
 	if opt.Freq == rrule.MONTHLY || (opt.Freq == rrule.YEARLY && len(opt.Bymonth) > 0) {
 		limit = 5
@@ -136,7 +149,108 @@ func checkRRule(opt *rrule.ROption) error {
 			return fmt.Errorf("RRULE BYDAY ordinal %d is outside ±%d", n, limit)
 		}
 	}
+	return checkSubDailyReachable(opt, start)
+}
+
+// checkSubDailyReachable rejects a FREQ=HOURLY, MINUTELY or SECONDLY rule
+// whose INTERVAL steps can never land on its BYHOUR/BYMINUTE/BYSECOND values.
+// rrule-go advances such a rule in a loop that only ends on a time of day the
+// BY* parts accept, with no other exit: DTSTART at 00:00 with
+// FREQ=HOURLY;INTERVAL=24;BYHOUR=5 visits hour 0 forever, pinning a core for
+// as long as the process lives (python-dateutil, which rrule-go is a port
+// of, makes the same check for the same reason).
+//
+// The loop steps the time of day by INTERVAL modulo the day (24 hours, 1440
+// minutes, 86400 seconds; a carry into the next day does not change it), so
+// from DTSTART it reaches exactly the times of day congruent to DTSTART's
+// modulo gcd(INTERVAL, day). The rule is accepted when one of those passes
+// the BY* parts the loop tests: BYHOUR for HOURLY, BYHOUR and BYMINUTE for
+// MINUTELY, all three for SECONDLY. Without a DTSTART the start is unknown,
+// and every residue has to reach one.
+func checkSubDailyReachable(opt *rrule.ROption, start *time.Time) error {
+	var day int
+	var byHour, byMinute, bySecond []int
+	switch opt.Freq {
+	case rrule.HOURLY:
+		day, byHour = 24, opt.Byhour
+	case rrule.MINUTELY:
+		day, byHour, byMinute = 24*60, opt.Byhour, opt.Byminute
+	case rrule.SECONDLY:
+		day, byHour, byMinute, bySecond = 24*60*60, opt.Byhour, opt.Byminute, opt.Bysecond
+	default:
+		return nil
+	}
+	if len(byHour) == 0 && len(byMinute) == 0 && len(bySecond) == 0 {
+		return nil
+	}
+	hourOK, minuteOK, secondOK := allowedValues(byHour, 24), allowedValues(byMinute, 60), allowedValues(bySecond, 60)
+	// accepted reads t, a time of day in the rule's unit, the way the loop
+	// does.
+	accepted := func(t int) bool {
+		switch opt.Freq {
+		case rrule.HOURLY:
+			return hourOK[t]
+		case rrule.MINUTELY:
+			return hourOK[t/60] && minuteOK[t%60]
+		default:
+			return hourOK[t/3600] && minuteOK[t/60%60] && secondOK[t%60]
+		}
+	}
+	step := gcd(max(opt.Interval, 1)%day, day)
+	reaches := func(residue int) bool {
+		for t := residue; t < day; t += step {
+			if accepted(t) {
+				return true
+			}
+		}
+		return false
+	}
+	unreachable := fmt.Errorf("RRULE can never occur: stepping by INTERVAL=%d never reaches its BYHOUR/BYMINUTE/BYSECOND values", max(opt.Interval, 1))
+	if start != nil {
+		h, m, s := start.Clock()
+		var first int
+		switch opt.Freq {
+		case rrule.HOURLY:
+			first = h
+		case rrule.MINUTELY:
+			first = h*60 + m
+		default:
+			first = h*3600 + m*60 + s
+		}
+		if !reaches(first % step) {
+			return unreachable
+		}
+		return nil
+	}
+	for residue := range step {
+		if !reaches(residue) {
+			return unreachable
+		}
+	}
 	return nil
+}
+
+// allowedValues turns a BY* list into a lookup over [0, n): everything when
+// the list is empty, which is how rrule-go reads an absent part. Values out
+// of range are dropped; they match no time of day.
+func allowedValues(list []int, n int) []bool {
+	ok := make([]bool, n)
+	for i := range ok {
+		ok[i] = len(list) == 0
+	}
+	for _, v := range list {
+		if v >= 0 && v < n {
+			ok[v] = true
+		}
+	}
+	return ok
+}
+
+func gcd(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
 }
 
 // IsRecurring reports whether a component has a recurrence set: an RRULE or

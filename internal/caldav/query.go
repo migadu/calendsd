@@ -264,7 +264,28 @@ func parseExpandRange(e *expandXML) (*TimeRange, error) {
 	if start.IsZero() || end.IsZero() || !end.After(start) {
 		return nil, dav.ErrBadRequest("The 'start' attribute must come before the 'end' attribute in the expand element")
 	}
+	if err := checkExpandSpan(start, end); err != nil {
+		return nil, err
+	}
 	return &TimeRange{Start: start, End: end}, nil
+}
+
+// maxExpandSpanDays bounds the window of a calendar-data <expand>, in a
+// calendar-query or a multiget. Expansion copies a recurring event once per
+// occurrence in the window, and the window is client-chosen: a single 20 KB
+// daily event expanded over twenty years is a 77 MB response. 366 days is
+// the free-busy bound (maxFreeBusySpanDays) and leaves room for the widest
+// view a client draws, a year; the bundled web client asks for six weeks at
+// most. A wider window is refused rather than truncated, for the same
+// reason as free-busy: a truncated answer looks complete.
+const maxExpandSpanDays = 366
+
+// checkExpandSpan refuses an expansion window wider than maxExpandSpanDays.
+func checkExpandSpan(start, end time.Time) error {
+	if end.Sub(start) > maxExpandSpanDays*24*time.Hour {
+		return dav.ErrForbidden("Recurrences can be expanded over at most %d days at a time", maxExpandSpanDays)
+	}
+	return nil
 }
 
 func parseICalTime(s string) (time.Time, error) {

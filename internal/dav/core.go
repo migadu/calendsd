@@ -623,6 +623,9 @@ func (c *CorePlugin) copy(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := c.validateCopy(r, path, info.destination); err != nil {
+		return err
+	}
 	settle := func(failed bool) {}
 	if info.destinationExists {
 		if settle, err = c.deleteDestination(r, info.destination); err != nil {
@@ -651,6 +654,9 @@ func (c *CorePlugin) move(w http.ResponseWriter, r *http.Request) error {
 	if info.depth != DepthInfinity {
 		return ErrBadRequest(`The HTTP Depth header must only contain "infinity" for MOVE`)
 	}
+	if err := c.validateCopy(r, path, info.destination); err != nil {
+		return err
+	}
 	settle := func(failed bool) {}
 	if info.destinationExists {
 		if settle, err = c.deleteDestination(r, info.destination); err != nil {
@@ -668,6 +674,45 @@ func (c *CorePlugin) move(w http.ResponseWriter, r *http.Request) error {
 	c.server.fireAfterUnbind(r.Context(), path)
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(statusForOverwrite(info.destinationExists))
+	return nil
+}
+
+// validateCopy lets the CopyValidator hooks refuse the file a COPY or MOVE of
+// sourcePath would create at destination. It runs before deleteDestination:
+// a copy the destination collection will not take must not cost the user
+// the object it was aimed at, nor send that object's cancellations. Only a
+// file source is checked; a collection is created empty and filled by
+// further writes. The source is read once here and again by the copy.
+func (c *CorePlugin) validateCopy(r *http.Request, sourcePath, destination string) error {
+	var validators []CopyValidator
+	for v := range Hooks[CopyValidator](c.server) {
+		validators = append(validators, v)
+	}
+	if len(validators) == 0 {
+		return nil
+	}
+	node, err := c.server.Tree.NodeForPath(r.Context(), sourcePath)
+	if err != nil {
+		return err
+	}
+	file, isFile := node.(File)
+	if !isFile {
+		return nil
+	}
+	body, err := file.Get(r.Context())
+	if err != nil {
+		return err
+	}
+	data, err := io.ReadAll(body)
+	body.Close()
+	if err != nil {
+		return err
+	}
+	for _, v := range validators {
+		if err := v.ValidateCopy(r, destination, data); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

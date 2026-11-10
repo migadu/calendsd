@@ -399,10 +399,12 @@ SELECT o.id, o.calendarid, o.uri, coalesce(o.uid, ''), coalesce(o.componenttype,
 		if row.UID != den.UID {
 			stale = append(stale, "uid")
 		}
-		if !equalNullableInt64(row.FirstOccurrence, den.FirstOccurrence) {
+		// Compared as stored: a bound past the int4 column is clamped on
+		// write (occurrenceBound), and that is not a stale column.
+		if !equalNullableInt64(row.FirstOccurrence, occurrenceBound(den.FirstOccurrence)) {
 			stale = append(stale, "firstoccurence")
 		}
-		if !equalNullableInt64(row.LastOccurrence, den.LastOccurrence) {
+		if !equalNullableInt64(row.LastOccurrence, occurrenceBound(den.LastOccurrence)) {
 			stale = append(stale, "lastoccurence")
 		}
 		if len(stale) > 0 {

@@ -1,6 +1,7 @@
 package ical
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -8,12 +9,46 @@ import (
 	goical "github.com/emersion/go-ical"
 )
 
+// MaxExpandedBytes bounds the instances one Expand call may produce, as the
+// approximate size of their encoded form. Every instance is a full copy of
+// its master, so the output is the master's size times the instance count:
+// maxRecurrences caps the count, not the bytes, and a large event (they may
+// be megabytes) recurring daily expands to gigabytes within one year.
+const MaxExpandedBytes = 64 << 20
+
+// ErrExpansionTooLarge is returned by Expand when the instances would exceed
+// MaxExpandedBytes. Nothing past the limit is built.
+var ErrExpansionTooLarge = errors.New("the expanded calendar data is too large")
+
+// componentSize approximates the encoded size of a component: the bytes of
+// its names, parameters and values, recursively.
+func componentSize(comp *goical.Component) int {
+	n := 2 * len(comp.Name)
+	for name, props := range comp.Props {
+		for _, p := range props {
+			n += len(name) + len(p.Value) + 3
+			for param, values := range p.Params {
+				n += len(param) + 2
+				for _, v := range values {
+					n += len(v) + 1
+				}
+			}
+		}
+	}
+	for _, child := range comp.Children {
+		n += componentSize(child)
+	}
+	return n
+}
+
 // Expand rewrites a calendar so every VEVENT occurrence within [start, end)
 // becomes a standalone instance: recurrence rules stripped, overridden
 // instances merged in, all touched date-times converted to UTC, VTIMEZONEs
 // dropped. It backs calendar-data <C:expand> (RFC 4791 §9.6.5). loc resolves
-// floating times (the calendar's timezone).
+// floating times (the calendar's timezone). The result is bounded by
+// MaxExpandedBytes; past it the error is ErrExpansionTooLarge.
 func Expand(cal *goical.Calendar, start, end time.Time, loc *time.Location) (*goical.Calendar, error) {
+	budget := MaxExpandedBytes
 	// Resolve Outlook-style non-IANA TZIDs from any embedded VTIMEZONE before
 	// expanding, since go-ical cannot load them by name.
 	ResolveNonIANATZIDs(cal)
@@ -74,7 +109,10 @@ func Expand(cal *goical.Calendar, start, end time.Time, loc *time.Location) (*go
 
 	for _, uid := range uidOrder {
 		g := groups[uid]
-		instances, err := expandGroup(g.master, g.overrides, start, end, loc)
+		instances, err := expandGroup(g.master, g.overrides, start, end, loc, &budget)
+		if errors.Is(err, ErrExpansionTooLarge) {
+			return nil, err
+		}
 		if err != nil {
 			return nil, fmt.Errorf("expanding uid %q: %w", uid, err)
 		}
@@ -86,7 +124,28 @@ func Expand(cal *goical.Calendar, start, end time.Time, loc *time.Location) (*go
 	return out, nil
 }
 
-func expandGroup(master *goical.Component, overrides map[int64]*goical.Component, start, end time.Time, loc *time.Location) ([]*goical.Component, error) {
+// expandGroup expands one event (a master and its overrides). Each instance
+// it builds is charged to budget before it is copied.
+func expandGroup(master *goical.Component, overrides map[int64]*goical.Component, start, end time.Time, loc *time.Location, budget *int) ([]*goical.Component, error) {
+	// charge takes an instance's size out of the budget.
+	charge := func(size int) error {
+		if *budget -= size; *budget < 0 {
+			return ErrExpansionTooLarge
+		}
+		return nil
+	}
+	// instance is utcInstance, charged: only an instance inside the window
+	// costs anything.
+	instance := func(comp *goical.Component, isOverride bool) (*goical.Component, bool, error) {
+		in, err := EventInTimeRange(comp, start, end, loc)
+		if err != nil || !in {
+			return nil, false, err
+		}
+		if err := charge(componentSize(comp)); err != nil {
+			return nil, false, err
+		}
+		return utcInstance(comp, start, end, loc, isOverride)
+	}
 	if master == nil {
 		// Only overrides: keep the ones in range, converted to UTC.
 		var out []*goical.Component
@@ -96,7 +155,7 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 		}
 		slices.Sort(keys)
 		for _, k := range keys {
-			inst, ok, err := utcInstance(overrides[k], start, end, loc, true)
+			inst, ok, err := instance(overrides[k], true)
 			if err != nil {
 				return nil, err
 			}
@@ -111,7 +170,7 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 		return nil, err
 	}
 	if !IsRecurring(master) {
-		inst, ok, err := utcInstance(master, start, end, loc, false)
+		inst, ok, err := instance(master, false)
 		if err != nil || !ok {
 			return nil, err
 		}
@@ -142,6 +201,7 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 	// recurrence slot falls outside the window (moved elsewhere) can still be
 	// emitted afterward when their new DTSTART lands in [start, end).
 	consumed := make(map[int64]bool, len(overrides))
+	masterSize := componentSize(master)
 	next := set.Iterator()
 	// maxRecurrences caps the instances returned, not the ones stepped over
 	// to reach the window, which would leave a long-running series (a daily
@@ -158,7 +218,7 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 		}
 		if override, exists := overrides[occStart.Unix()]; exists {
 			consumed[occStart.Unix()] = true
-			inst, ok, err := utcInstance(override, start, end, loc, true)
+			inst, ok, err := instance(override, true)
 			if err != nil {
 				return nil, err
 			}
@@ -166,6 +226,9 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 				out = append(out, inst)
 			}
 			continue
+		}
+		if err := charge(masterSize); err != nil {
+			return nil, err
 		}
 		inst := cloneComponent(master)
 		inst.Props.Del(goical.PropRecurrenceRule)
@@ -199,7 +262,7 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 	}
 	slices.Sort(movedKeys)
 	for _, k := range movedKeys {
-		inst, ok, err := utcInstance(overrides[k], start, end, loc, true)
+		inst, ok, err := instance(overrides[k], true)
 		if err != nil {
 			return nil, err
 		}

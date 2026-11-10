@@ -3,14 +3,137 @@
 package caldav
 
 import (
+	"context"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/migadu/calendsd/internal/dav"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/pathutil"
 )
+
+// The widths of the columns a calendar's name and text properties are
+// stored in. Postgres refuses a longer value; unchecked, that refusal came
+// back from MKCALENDAR as a 500.
+const (
+	maxCalendarNameLength        = 200
+	maxCalendarDisplayNameLength = 100
+	maxCalendarColorLength       = 10
+)
+
+// storableComponents are the component types a calendar can be created
+// for: the ones calendar objects are stored, queried and exported as. The
+// stored set has no room for more than these three.
+var storableComponents = []string{"VEVENT", "VTODO", "VJOURNAL"}
+
+var (
+	nameDisplayName   = xml.Name{Space: davxml.NSDav, Local: "displayname"}
+	nameCalendarColor = xml.Name{Space: "http://apple.com/ns/ical/", Local: "calendar-color"}
+	nameCalendarOrder = xml.Name{Space: "http://apple.com/ns/ical/", Local: "calendar-order"}
+	nameComponentSet  = xml.Name{Space: davxml.NSCalDAV, Local: "supported-calendar-component-set"}
+)
+
+// calendarPropProblem says what is wrong with value as the calendar property
+// name, or "" when it can be stored. It covers the properties the backend
+// keeps in sized or typed columns; removal (nil) is always fine.
+func calendarPropProblem(name xml.Name, value any) string {
+	var text string
+	switch v := value.(type) {
+	case nil:
+		return ""
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	default:
+		return ""
+	}
+	switch name {
+	case nameDisplayName:
+		if utf8.RuneCountInString(text) > maxCalendarDisplayNameLength {
+			return fmt.Sprintf("The displayname of a calendar may be at most %d characters long", maxCalendarDisplayNameLength)
+		}
+	case nameCalendarColor:
+		if utf8.RuneCountInString(text) > maxCalendarColorLength {
+			return fmt.Sprintf("The calendar-color may be at most %d characters long", maxCalendarColorLength)
+		}
+	case nameCalendarOrder:
+		if _, err := strconv.ParseInt(strings.TrimSpace(text), 10, 32); err != nil {
+			return "The calendar-order must be a whole number"
+		}
+	case nameComponentSet:
+		names, err := componentSetNames(text)
+		if err != nil {
+			return "The supported-calendar-component-set could not be read"
+		}
+		for _, n := range names {
+			if !slices.Contains(storableComponents, strings.ToUpper(n)) {
+				return fmt.Sprintf("This server stores %s; a calendar cannot be created for %q components",
+					strings.Join(storableComponents, ", "), n)
+			}
+		}
+	}
+	return ""
+}
+
+// componentSetNames reads the name attributes of the <comp> elements in a
+// supported-calendar-component-set value (the property's inner XML).
+func componentSetNames(inner string) ([]string, error) {
+	dec := xml.NewDecoder(strings.NewReader("<set>" + inner + "</set>"))
+	var names []string
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return names, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if start, isStart := tok.(xml.StartElement); isStart && start.Name.Local == "comp" {
+			for _, attr := range start.Attr {
+				if attr.Name.Local == "name" {
+					names = append(names, attr.Value)
+				}
+			}
+		}
+	}
+}
+
+// validateNewCalendar checks the name and properties a calendar is about to
+// be created with, so that anything the backend cannot store is a 403 for
+// the client to read rather than a database error.
+func validateNewCalendar(name string, props map[xml.Name]any) error {
+	if len(name) > maxCalendarNameLength {
+		return dav.ErrForbidden("The name of a calendar may be at most %d bytes long", maxCalendarNameLength)
+	}
+	for propName, value := range props {
+		if problem := calendarPropProblem(propName, value); problem != "" {
+			return dav.ErrForbidden("%s", problem)
+		}
+	}
+	return nil
+}
+
+// PrePropPatch implements dav.PrePropPatchHook: a calendar property the
+// backend could not store is refused before any handler runs, with the 403
+// the failed write would have ended in, and without the write.
+func (p *Plugin) PrePropPatch(ctx context.Context, path string, node dav.Node, pp *dav.PropPatch) error {
+	if _, isCal := node.(*Calendar); !isCal {
+		return nil
+	}
+	for _, name := range []xml.Name{nameDisplayName, nameCalendarColor, nameCalendarOrder} {
+		if value, mutated := pp.Mutation(name); mutated && calendarPropProblem(name, value) != "" {
+			pp.SetResultCode([]xml.Name{name}, http.StatusForbidden)
+		}
+	}
+	return nil
+}
 
 // mkcalendar creates a calendar collection (RFC 4791 §5.3.1).
 func (p *Plugin) mkcalendar(w http.ResponseWriter, r *http.Request) error {

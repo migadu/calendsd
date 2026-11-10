@@ -13,7 +13,15 @@ import (
 
 // maxDate is the expansion cap for lastOccurrence (2038-01-01 UTC), the
 // value sabre/dav's PDO backend uses and testdata/golden.json pins.
-var maxDate = time.Date(2038, 1, 1, 0, 0, 0, 0, time.UTC)
+var maxDate = time.Unix(OpenEndedLastOccurrence, 0).UTC()
+
+// OpenEndedLastOccurrence is maxDate as the Unix time stored for it. A
+// stored last occurrence at or past this value does not say when the object
+// ends, only that it reaches the cap: an infinite rule is recorded as exactly
+// this, and a bound past the end of the 32-bit column is clamped into the
+// same range. A time-range prefilter has to treat such a row as open-ended,
+// or the object disappears from every query window after 2038.
+const OpenEndedLastOccurrence int64 = 2145916800
 
 // maxRecurrences bounds every recurrence-set iteration (3500, sabre/vobject's
 // default limit). Without it a crafted rule (FREQ=SECONDLY, open-ended query

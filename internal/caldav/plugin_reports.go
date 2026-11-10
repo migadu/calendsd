@@ -266,24 +266,69 @@ func (p *Plugin) objectMatches(obj *CalendarObject, query *CalendarQuery, v *Val
 	return ok, nil
 }
 
+// maxMultigetHrefs caps the distinct resources one calendar-multiget may
+// name. Each is looked up, loaded and answered in a single buffered
+// multistatus, and a 10 MiB request body holds a hundred thousand hrefs.
+// Clients batch their multigets by tens or hundreds; 5000 is far above any
+// of them and still a bounded amount of work.
+const maxMultigetHrefs = 5000
+
+// maxCalendarDataBytes is the calendar data one report or export may gather
+// into its response. A multistatus and an export are built in memory before
+// they are written, so without a bound their size is whatever the request
+// can be made to add up to, and it is paid for in server memory (several
+// times over: the payloads, the XML or merged calendar, the encoded body).
+// 64 MiB is far more than a client fetches in one batch; past it the request
+// is refused with 507 and the client has to ask for less at a time.
+const maxCalendarDataBytes = 64 << 20
+
+// errCalendarDataTooLarge is the 507 for a response over
+// maxCalendarDataBytes, carrying the precondition RFC 4791 §7.8 names for a
+// result set outside the server's limits.
+func errCalendarDataTooLarge() error {
+	return &dav.Error{
+		Status: http.StatusInsufficientStorage,
+		Message: "The requested calendar data exceeds what this server returns in one response; " +
+			"ask for fewer resources or a narrower time range at a time",
+		Precondition: []xml.Name{{Space: davxml.NSDav, Local: "number-of-matches-within-limits"}},
+	}
+}
+
 func (p *Plugin) calendarMultigetReport(body []byte, w http.ResponseWriter, r *http.Request) error {
 	query, err := ParseCalendarMultiget(body)
 	if err != nil {
+		var davErr *dav.Error
+		if errors.As(err, &davErr) {
+			return err
+		}
 		return dav.ErrBadRequest("%s", err)
 	}
+	// An href named more than once is answered once: repeating one href to a
+	// large object two thousand times otherwise turns an 88 KB request into
+	// a 191 MB response. Hrefs are compared after resolution, so different
+	// spellings of one path count as the same resource.
 	var refs []objectRef
+	seen := map[objectRef]bool{}
 	for _, href := range query.Hrefs {
 		// Normalize each href through the same base-stripping logic as the
 		// request path (gopath.Clean + base-prefix enforcement) rather than a
 		// bare TrimPrefix, so hrefs outside the mount are rejected instead of
 		// silently resolved. A rejected href is answered 404, like a missing
 		// object, rather than dropped from the response.
-		path, err := p.server.ResolveHref(href)
-		if err != nil {
-			refs = append(refs, objectRef{href: href})
+		ref := objectRef{href: href}
+		if path, err := p.server.ResolveHref(href); err == nil {
+			ref = objectRef{path: path}
+		}
+		if seen[ref] {
 			continue
 		}
-		refs = append(refs, objectRef{path: path})
+		seen[ref] = true
+		if len(refs) == maxMultigetHrefs {
+			e := dav.ErrForbidden("A calendar-multiget may name at most %d resources; split the request", maxMultigetHrefs)
+			e.Precondition = []xml.Name{{Space: davxml.NSDav, Local: "number-of-matches-within-limits"}}
+			return e
+		}
+		refs = append(refs, ref)
 	}
 	p.resolveObjectRefs(r.Context(), refs)
 	// The hrefs may span calendars, so each is expanded in its own
@@ -327,6 +372,9 @@ func (p *Plugin) writeObjectResponses(ctx context.Context, w http.ResponseWriter
 		}
 	}
 	ms := &davxml.MultiStatus{}
+	// The calendar data gathered so far, counted as it goes into the
+	// multistatus (after expansion or conversion to jCal).
+	dataBytes := 0
 	for _, ref := range refs {
 		if ref.path == "" {
 			ms.Responses = append(ms.Responses, davxml.Response{Href: ref.href, Status: http.StatusNotFound})
@@ -363,6 +411,9 @@ func (p *Plugin) writeObjectResponses(ctx context.Context, w http.ResponseWriter
 					return err
 				}
 			}
+			if dataBytes += calendarDataSize(&resp); dataBytes > maxCalendarDataBytes {
+				return errCalendarDataTooLarge()
+			}
 			ms.Responses = append(ms.Responses, resp)
 		}
 	}
@@ -371,11 +422,55 @@ func (p *Plugin) writeObjectResponses(ctx context.Context, w http.ResponseWriter
 	return p.server.WriteMultiStatus(w, ms)
 }
 
+// calendarDataSize is the size of the calendar-data values in a response.
+func calendarDataSize(resp *davxml.Response) int {
+	n := 0
+	for _, ps := range resp.Propstats {
+		for _, prop := range ps.Props {
+			if prop.Name != nameCalendarData {
+				continue
+			}
+			if text, isText := prop.Value.(davxml.Text); isText {
+				n += len(text)
+			}
+		}
+	}
+	return n
+}
+
+// MetaFetcher is implemented by backends that can fetch named objects of a
+// calendar without their payloads (storage.CalDAV). A multiget uses it for a
+// calendar the requester may not read: the answer for each href depends
+// only on whether the object exists, and the payload of someone else's
+// object has no business leaving the database for it.
+type MetaFetcher interface {
+	// CalendarObjectsMetaByURI is BatchFetcher.CalendarObjectsByURI with
+	// CalendarData left nil.
+	CalendarObjectsMetaByURI(ctx context.Context, calendarID CalendarID, uris []string) ([]ObjectInfo, error)
+}
+
+// mayRead reports whether the requester holds {DAV:}read on path. A server
+// without access control has nothing to deny.
+func (p *Plugin) mayRead(ctx context.Context, path string) bool {
+	checker, err := RequirePrivilegeChecker(p.server)
+	if err != nil {
+		return true
+	}
+	return checker.CheckPrivileges(ctx, path, "{DAV:}read") == nil
+}
+
 // resolveObjectRefs fills in the nodes of refs that name objects of the same
 // calendar: the calendar is resolved once per distinct parent path and its
 // objects are fetched in one batch, instead of a tree walk per href. A
 // parent that is not a calendar, or fails to resolve, leaves its refs for
 // the per-path lookup, which answers them (404 included) as before.
+//
+// The hrefs are client-chosen and may point into anyone's calendar. The
+// property hooks refuse an unreadable object afterwards, but by then a batch
+// fetch has read its payload; so {DAV:}read on the calendar is checked
+// first, and an unreadable calendar's objects are fetched without payloads
+// (MetaFetcher). Their answers are the same as before, built from nodes
+// that would only read the payload if something asked for it.
 func (p *Plugin) resolveObjectRefs(ctx context.Context, refs []objectRef) {
 	byParent := map[string][]int{}
 	var parents []string
@@ -403,7 +498,14 @@ func (p *Plugin) resolveObjectRefs(ctx context.Context, refs []objectRef) {
 			_, uri := pathutil.Split(refs[i].path)
 			uris = append(uris, uri)
 		}
-		objs, err := cal.objectsByURI(ctx, uris)
+		var objs map[string]*CalendarObject
+		if p.mayRead(ctx, parent) {
+			objs, err = cal.objectsByURI(ctx, uris)
+		} else if fetcher, ok := cal.backend.(MetaFetcher); ok {
+			objs, err = cal.objectsMetaByURI(ctx, fetcher, uris)
+		} else {
+			continue
+		}
 		if err != nil {
 			continue
 		}
@@ -419,6 +521,31 @@ func (p *Plugin) resolveObjectRefs(ctx context.Context, refs []objectRef) {
 			}
 		}
 	}
+}
+
+// objectsMetaByURI is objectsByURI without the payloads: each node fetches
+// its own if its data is read after all.
+func (c *Calendar) objectsMetaByURI(ctx context.Context, fetcher MetaFetcher, uris []string) (map[string]*CalendarObject, error) {
+	metas, err := fetcher.CalendarObjectsMetaByURI(ctx, c.Info.ID, uris)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*CalendarObject, len(metas))
+	for _, meta := range metas {
+		node := NewCalendarObject(c.backend, c.Info, meta)
+		node.load = func() ([]byte, error) {
+			full, err := c.backend.CalendarObject(ctx, c.Info.ID, meta.URI)
+			if err != nil {
+				return nil, err
+			}
+			if full == nil { // deleted between the lookup and this read
+				return nil, dav.ErrNotFound("Calendar object not found")
+			}
+			return full.CalendarData, nil
+		}
+		out[meta.URI] = node
+	}
+	return out, nil
 }
 
 // jsonResponseData rewrites the calendar-data property of a response as
@@ -498,6 +625,9 @@ func expandResponseData(resp *davxml.Response, expand *TimeRange, loc *time.Loca
 				return dav.ErrBadRequest("The calendar object could not be parsed: %s", err)
 			}
 			expanded, err := ical.Expand(cal, expand.Start, expand.End, loc)
+			if errors.Is(err, ical.ErrExpansionTooLarge) {
+				return errCalendarDataTooLarge()
+			}
 			if err != nil {
 				// Malformed recurrence/duration data in a stored object is a
 				// data problem, not a server fault: report 400

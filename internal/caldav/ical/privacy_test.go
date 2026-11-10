@@ -82,6 +82,57 @@ func TestRedactRestrictedIgnoresFreeTextTokens(t *testing.T) {
 	}
 }
 
+// TestRedactRestrictedCoversOverrides: the class belongs to the event. An
+// overridden instance that carries no CLASS of its own is redacted along with
+// its private master, in either order of appearance.
+func TestRedactRestrictedCoversOverrides(t *testing.T) {
+	master := "BEGIN:VEVENT\r\nUID:series\r\nDTSTAMP:20260101T000000Z\r\n" +
+		"DTSTART:20260115T090000Z\r\nDTEND:20260115T100000Z\r\nRRULE:FREQ=WEEKLY\r\n" +
+		"CLASS:PRIVATE\r\nSUMMARY:Therapy\r\nEND:VEVENT\r\n"
+	override := "BEGIN:VEVENT\r\nUID:series\r\nDTSTAMP:20260101T000000Z\r\n" +
+		"RECURRENCE-ID:20260122T090000Z\r\n" +
+		"DTSTART:20260122T110000Z\r\nDTEND:20260122T120000Z\r\n" +
+		"SUMMARY:Therapy moved\r\nLOCATION:Clinic annex\r\n" +
+		"BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Leave for the clinic\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n" +
+		"END:VEVENT\r\n"
+	other := "BEGIN:VEVENT\r\nUID:other\r\nDTSTAMP:20260101T000000Z\r\n" +
+		"DTSTART:20260116T090000Z\r\nSUMMARY:Public meeting\r\nEND:VEVENT\r\n"
+	wrap := func(components ...string) []byte {
+		return []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" +
+			strings.Join(components, "") + "END:VCALENDAR\r\n")
+	}
+	for name, data := range map[string][]byte{
+		"master first":   wrap(master, override, other),
+		"override first": wrap(override, other, master),
+	} {
+		out := string(ical.RedactRestricted(data))
+		for _, leak := range []string{"Therapy", "Clinic annex", "Leave for the clinic", "VALARM"} {
+			if strings.Contains(out, leak) {
+				t.Errorf("%s: redacted output still leaks %q:\n%s", name, leak, out)
+			}
+		}
+		for _, keep := range []string{"RECURRENCE-ID:20260122T090000Z", "DTSTART:20260122T110000Z", "Public meeting"} {
+			if !strings.Contains(out, keep) {
+				t.Errorf("%s: redacted output dropped %q:\n%s", name, keep, out)
+			}
+		}
+	}
+}
+
+// TestRedactRestrictedFoldedClass: a CLASS line folded in the middle of its
+// value is still a restricted class.
+func TestRedactRestrictedFoldedClass(t *testing.T) {
+	for _, class := range []string{"CLASS:PRIV\r\n ATE", "CLASS:CONFID\r\n\tENTIAL", "CLA\r\n SS:private"} {
+		data := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" +
+			"BEGIN:VEVENT\r\nUID:folded\r\nDTSTAMP:20260101T000000Z\r\n" +
+			"DTSTART:20260115T090000Z\r\n" + class + "\r\nSUMMARY:Job interview\r\n" +
+			"END:VEVENT\r\nEND:VCALENDAR\r\n"
+		if out := string(ical.RedactRestricted([]byte(data))); strings.Contains(out, "Job interview") {
+			t.Errorf("%q was not redacted:\n%s", class, out)
+		}
+	}
+}
+
 func TestRedactConfidentialMixedCalendar(t *testing.T) {
 	mixed := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" +
 		"BEGIN:VEVENT\r\nUID:pub\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260115T090000Z\r\nSUMMARY:Public meeting\r\nEND:VEVENT\r\n" +
