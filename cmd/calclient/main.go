@@ -6,7 +6,9 @@
 package main
 
 import (
+	"context"
 	"embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -20,14 +22,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/migadu/calendsd/internal/config"
 	"github.com/migadu/calendsd/internal/logging"
+	"github.com/migadu/calendsd/internal/quota"
+	"github.com/migadu/calendsd/internal/storage"
 	"github.com/migadu/calendsd/internal/version"
 )
 
 // Only the three served asset trees — never `web` wholesale, which would pull
 // web/e2e (Playwright tests and their node_modules) into the binary.
 //
-//go:embed web/app web/cal web/shared
+//go:embed web/app web/cal web/shared web/admin
 var webFS embed.FS
 
 func main() {
@@ -35,6 +40,9 @@ func main() {
 	target := flag.String("target", "http://127.0.0.1:8080", "base URL of the calendsd to proxy DAV requests to")
 	devAssets := flag.String("dev-assets", "", "serve client assets from this directory instead of the embedded copy (for iterating without rebuilds)")
 	logLevel := flag.String("log-level", "", "log verbosity: debug, info, warn, or error (default info). When empty, $CALSERVER_LOG_LEVEL applies")
+	adminAddr := flag.String("admin-addr", "", "loopback listen address for the quota console (/admin/); empty leaves it off. It has no login of its own: put the web server's Basic Auth in front of it")
+	configPath := flag.String("config", "", "calendsd's config file, read by the quota console for the database and the [limits] defaults (default: the file in its usual place, when there is one)")
+	adminDB := flag.String("db", "", "Postgres DSN for the quota console, instead of [database] dsn from -config")
 	showVersion := version.Flags()
 	flag.Parse()
 
@@ -106,6 +114,30 @@ func main() {
 	ver, commit, built := version.Info()
 	slog.Info("calclient listening", "addr", *addr, "target", targetURL.String(),
 		"version", ver, "commit", commit, "built", built)
+	if *adminAddr != "" {
+		admin, err := newQuotaAdmin(*adminAddr, *configPath, *adminDB, assets)
+		if err != nil {
+			slog.Error("quota console", "err", err)
+			os.Exit(1)
+		}
+		adminSrv := &http.Server{
+			Addr:              *adminAddr,
+			Handler:           withAccessLog(admin.handler()),
+			ReadHeaderTimeout: 15 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      adminRequestTimeout + 10*time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    64 << 10,
+		}
+		slog.Info("quota console listening", "addr", *adminAddr)
+		go func() {
+			if err := adminSrv.ListenAndServe(); err != nil {
+				slog.Error("quota console: listen", "err", err)
+				os.Exit(1)
+			}
+		}()
+	}
+
 	// Only header and idle timeouts: the proxied DAV bodies and responses can
 	// be large or slow, so a whole-request deadline would cut them off, but a
 	// client that never finishes its headers or parks an idle connection
@@ -120,6 +152,51 @@ func main() {
 		slog.Error("listen", "err", err)
 		os.Exit(1)
 	}
+}
+
+// newQuotaAdmin builds the quota console for addr: the database and the
+// default limits come from calendsd's config file, the DSN from dsn when
+// that is given instead.
+func newQuotaAdmin(addr, configPath, dsn string, assets http.FileSystem) (*quotaAdmin, error) {
+	if err := checkAdminAddr(addr); err != nil {
+		return nil, err
+	}
+	limits := quota.DefaultLimits()
+	// Like calendsd and calctl: without -config, the config file in its
+	// usual place, so the console shows the default the server enforces.
+	if configPath == "" {
+		configPath = config.FindDefaultConfig()
+	}
+	if configPath != "" {
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return nil, fmt.Errorf("reading -config: %w", err)
+		}
+		limits = cfg.FileLimits()
+		if err := limits.Validate(); err != nil {
+			return nil, err
+		}
+		if dsn == "" {
+			dsn = cfg.Database.DSN
+		}
+	}
+	if dsn == "" {
+		return nil, errors.New("the quota console needs a database: pass -config with a [database] dsn, or -db")
+	}
+	// A handful of operators: a small pool, so the console can never take
+	// the server's connections.
+	db, err := storage.OpenPool(dsn, storage.Pool{MaxOpen: 4})
+	if err != nil {
+		return nil, fmt.Errorf("opening the database: %w", err)
+	}
+	// Nothing has connected yet. A database that cannot be reached is said
+	// now, in the log, and does not stop the web client from starting.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		slog.Warn("quota console: the database cannot be reached; its requests will fail until it can", "err", err)
+	}
+	return &quotaAdmin{store: &storage.Quota{DB: db}, limits: limits, assets: assets}, nil
 }
 
 // newProxy reverse-proxies to target like httputil.NewSingleHostReverseProxy

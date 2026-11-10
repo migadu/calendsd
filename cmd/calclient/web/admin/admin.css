@@ -1,0 +1,64 @@
+/* admin.css — the quota console. Built on the shared theme's tokens, like
+   the calendar app, and nothing else. */
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  color: var(--color-text-primary);
+  background: var(--color-background-base);
+}
+header, main { max-width: 860px; margin: 0 auto; padding: 0 20px; }
+header { padding-top: 28px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--label-letter-spacing);
+  text-transform: uppercase;
+  margin: 0 0 12px;
+}
+.sub { margin: 0 0 12px; opacity: .75; font-size: 14px; }
+section {
+  background: var(--color-background-active);
+  border: 1px solid var(--color-border-subtle);
+  padding: 18px 20px;
+  margin: 18px 0;
+}
+.row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 12px; }
+.row label { font-size: 13px; opacity: .8; }
+input[type="text"], select {
+  font: inherit; padding: 6px 8px; min-width: 0;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-background-active); color: inherit;
+}
+#user-name { flex: 1 1 240px; }
+#domain-name { flex: 1 1 180px; }
+#domain-size, .limit-input { width: 110px; }
+button {
+  font: inherit; padding: 6px 12px; cursor: pointer;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-background-active); color: inherit;
+}
+button.primary { background: var(--color-brand-blue); border-color: var(--color-brand-blue); color: var(--color-button-label); }
+button.danger { color: var(--color-status-red); }
+button:disabled { opacity: .5; cursor: default; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--color-border-subtle); }
+th { font-family: var(--font-mono); font-size: 11px; letter-spacing: var(--label-letter-spacing); text-transform: uppercase; opacity: .7; }
+td.num, th.num { text-align: right; font-family: var(--font-mono); white-space: nowrap; }
+td.act { text-align: right; white-space: nowrap; }
+.name-link { background: none; border: 0; padding: 0; color: var(--color-brand-blue); cursor: pointer; text-align: left; }
+.bar { height: 8px; background: var(--color-border-subtle); margin: 8px 0 4px; }
+.bar > span { display: block; height: 100%; background: var(--color-brand-blue); }
+.bar.warn > span { background: var(--color-status-yellow); }
+.bar.full > span { background: var(--color-status-red); }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 10px 0 14px; font-size: 14px; }
+.facts dt { opacity: .7; }
+.facts dd { margin: 0; }
+.tag {
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: var(--label-letter-spacing);
+  text-transform: uppercase; padding: 1px 6px; border: 1px solid var(--color-border-subtle);
+}
+#notice { padding: 10px 14px; margin: 18px 0 0; border: 1px solid var(--color-border-subtle); background: var(--color-background-active); }
+#notice.error { border-color: var(--color-status-red); color: var(--color-status-red); }
+.empty { opacity: .7; font-size: 14px; margin: 0; }

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Storage limits</title>
+<link rel="stylesheet" href="/shared/theme.css">
+<link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+<header>
+  <h1>Storage limits</h1>
+  <p class="sub">Calendar and contacts storage per account. A change reaches the running servers within a minute.</p>
+</header>
+<main>
+  <p id="notice" role="status" hidden></p>
+
+  <section aria-labelledby="h-user">
+    <h2 id="h-user">Account</h2>
+    <form id="user-form" class="row">
+      <label for="user-name">Login</label>
+      <input id="user-name" type="text" inputmode="email" autocomplete="off" spellcheck="false" placeholder="alice@example.org" required>
+      <button type="submit" class="primary">Look up</button>
+    </form>
+    <div id="user-result"></div>
+  </section>
+
+  <section aria-labelledby="h-overrides">
+    <h2 id="h-overrides">Overrides</h2>
+    <p class="sub" id="default-line"></p>
+    <form id="domain-form" class="row">
+      <label for="domain-name">Domain</label>
+      <input id="domain-name" type="text" autocomplete="off" spellcheck="false" placeholder="example.org" required>
+      <label for="domain-size">Limit per user</label>
+      <input id="domain-size" type="text" autocomplete="off" spellcheck="false" placeholder="200M" required>
+      <button type="submit">Set for domain</button>
+    </form>
+    <div id="overrides"></div>
+  </section>
+
+  <section aria-labelledby="h-top">
+    <h2 id="h-top">Largest accounts</h2>
+    <p class="sub">Reads every stored item once; on a large database this takes a while.</p>
+    <form id="top-form" class="row">
+      <label for="top-n">Show</label>
+      <select id="top-n"><option>20</option><option>50</option><option>100</option><option>200</option></select>
+      <button type="submit">Load</button>
+    </form>
+    <div id="top"></div>
+  </section>
+</main>
+<script type="module" src="/admin/admin.js"></script>
+</body>
+</html>
