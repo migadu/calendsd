@@ -34,7 +34,7 @@ WITH checks AS (
         ('jobs_latest_ix'), ('jobs_pending_principal_ix'), ('domain_scheduling_policy'),
         ('contact_frecency'), ('contact_frecency_rank_ix'),
         ('contact_import'), ('contact_import_run_ix'),
-        ('calendar_availability'), ('free_busy_visibility'),
+        ('calendar_availability'), ('free_busy_visibility'), ('share_declines'),
         ('principals_lower_email'), ('calendarobjects_calendarid_uid'),
         ('principals_email_domain')
       ) AS v(name)
@@ -103,7 +103,10 @@ WITH checks AS (
         ('free_busy_visibility', 'principal'),
         ('free_busy_visibility', 'audience'),
         ('free_busy_visibility', 'allowed'),
-        ('free_busy_visibility', 'updated_at')
+        ('free_busy_visibility', 'updated_at'),
+        ('share_declines', 'calendarid'),
+        ('share_declines', 'principaluri'),
+        ('share_declines', 'declined_at')
       ) AS v(tbl, col)
       LEFT JOIN pg_attribute a
              ON a.attrelid = to_regclass(v.tbl) AND a.attname = v.col
@@ -137,7 +140,7 @@ SELECT count(*) FILTER (WHERE NOT ok) AS problems,
       ('jobs_latest_ix'), ('jobs_pending_principal_ix'), ('domain_scheduling_policy'),
       ('contact_frecency'), ('contact_frecency_rank_ix'),
       ('contact_import'), ('contact_import_run_ix'),
-      ('calendar_availability'), ('free_busy_visibility'),
+      ('calendar_availability'), ('free_busy_visibility'), ('share_declines'),
       ('principals_lower_email'), ('calendarobjects_calendarid_uid'),
       ('principals_email_domain')) AS v(name)
     UNION ALL
@@ -173,6 +176,8 @@ SELECT count(*) FILTER (WHERE NOT ok) AS problems,
         ('calendar_availability','principal'), ('calendar_availability','data'),
         ('calendar_availability','updated_at'),
         ('free_busy_visibility','principal'), ('free_busy_visibility','audience'),
-        ('free_busy_visibility','allowed'), ('free_busy_visibility','updated_at')
+        ('free_busy_visibility','allowed'), ('free_busy_visibility','updated_at'),
+        ('share_declines','calendarid'), ('share_declines','principaluri'),
+        ('share_declines','declined_at')
       ) AS v(tbl, col)
   ) AS all_checks(ok);

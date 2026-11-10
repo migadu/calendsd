@@ -149,6 +149,11 @@ func (q *AdminQueries) Doctor(ctx context.Context, scanCap int) (*AdminDoctorRep
 			`SELECT 'free-busy visibility of ' || v.principal
 			   FROM free_busy_visibility v
 			  WHERE NOT EXISTS (SELECT 1 FROM principals p WHERE p.uri = v.principal)`},
+		{"orphaned-share-decline", "share_declines row for a nonexistent calendar or principal",
+			`SELECT 'declined share of calendar ' || d.calendarid || ' by ' || d.principaluri
+			   FROM share_declines d
+			  WHERE NOT EXISTS (SELECT 1 FROM calendars c WHERE c.id = d.calendarid)
+			     OR NOT EXISTS (SELECT 1 FROM principals p WHERE p.uri = d.principaluri)`},
 		{"orphaned-notification", "notifications row for a nonexistent recipient or sharer principal",
 			`SELECT 'notification id=' || n.id || ' (' || n.principaluri || ' from ' || n.organizer || ')'
 			   FROM notifications n

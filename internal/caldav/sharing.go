@@ -67,6 +67,10 @@ type ShareChange struct {
 	// that this request turned into a usable local share. An access change or
 	// an unchanged re-send is false.
 	Created bool
+	// Pending is true when the share awaits the sharee's answer: they
+	// refused this calendar before, so it is an invitation in their inbox
+	// and not yet a calendar in their home.
+	Pending bool
 }
 
 // PublishSupport marks backends supporting calendar publishing.
@@ -297,6 +301,12 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 			if c.Principal == "" || c.Principal == calNode.Owner() {
 				continue
 			}
+			// A sharee who refused the calendar is invited once per share:
+			// the owner changing that share afterwards must not put the
+			// invitation back in an inbox it was dismissed from.
+			if c.Pending && !c.Created {
+				continue
+			}
 			// One notification per (calendar, sharee), however the request
 			// spelled their address, and the sharer's text capped: the
 			// {cs}summary is otherwise bounded only by the request body limit.
@@ -321,6 +331,13 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 	if p.Notifier != nil {
 		for _, c := range changes {
 			if !c.Created || c.Principal == "" || c.Principal == calNode.Owner() {
+				continue
+			}
+			// No mail for an invitation that awaits an answer: the notice
+			// says the calendar is in the sharee's list, which it is not,
+			// and someone who refused it should not be mailed about it
+			// again. The invitation is in their inbox.
+			if c.Pending {
 				continue
 			}
 			p.Notifier.NotifyShare(r, ShareNotice{

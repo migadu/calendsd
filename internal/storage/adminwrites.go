@@ -259,6 +259,12 @@ DELETE FROM groupmembers
 		`DELETE FROM notifications WHERE principaluri = $1 OR organizer = $1`, principal); err != nil {
 		return err
 	}
+	// The shares it refused: a later account with the same name must not
+	// inherit them.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM share_declines WHERE principaluri = $1`, principal); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM push_subscriptions WHERE principal_uri = $1`, principal); err != nil {
 		return err
@@ -506,13 +512,16 @@ var deletableOrphanSQL = map[string]string{
 	  WHERE NOT EXISTS (SELECT 1 FROM principals p WHERE p.uri = ca.principal)`,
 	"orphaned-visibility": `DELETE FROM free_busy_visibility v
 	  WHERE NOT EXISTS (SELECT 1 FROM principals p WHERE p.uri = v.principal)`,
+	"orphaned-share-decline": `DELETE FROM share_declines d
+	  WHERE NOT EXISTS (SELECT 1 FROM calendars c WHERE c.id = d.calendarid)
+	     OR NOT EXISTS (SELECT 1 FROM principals p WHERE p.uri = d.principaluri)`,
 }
 
 // DeletableOrphanChecks lists the doctor checks DeleteOrphans accepts.
 func DeletableOrphanChecks() []string {
 	return []string{"orphaned-instance", "orphaned-object", "orphaned-card",
 		"dangling-groupmember", "orphaned-scheduling-object", "orphaned-availability",
-		"orphaned-visibility", "orphaned-property"}
+		"orphaned-visibility", "orphaned-share-decline", "orphaned-property"}
 }
 
 // DeleteOrphans removes the rows a doctor check flagged, returning how many

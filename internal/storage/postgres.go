@@ -110,7 +110,12 @@ SELECT calendarinstances.id as id, displayname, description, timezone,
        principaluri, transparent, access
   FROM calendarinstances
   LEFT JOIN calendars ON calendarinstances.calendarid = calendars.id
- WHERE principaluri = $1 ORDER BY calendarorder ASC`, principalURI)
+ WHERE principaluri = $1
+   AND NOT (access IN (2, 3) AND share_invitestatus = 1
+            AND EXISTS (SELECT 1 FROM share_declines d
+                         WHERE d.calendarid = calendarinstances.calendarid
+                           AND d.principaluri = calendarinstances.principaluri))
+ ORDER BY calendarorder ASC`, principalURI)
 	if err != nil {
 		return nil, err
 	}
@@ -303,17 +308,46 @@ func toNullString(v any) any {
 // merely drops their own instance row, leaving the owner's calendar intact.
 func (b *CalDAV) DeleteCalendar(ctx context.Context, id caldav.CalendarID) error {
 	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		// The per-calendar sharing lock (the owner's instance row), as every
+		// sharing mutation takes it: a sharee dropping their instance must
+		// not interleave with the owner changing the roster. A calendar
+		// without an owner instance has nobody to interleave with.
+		var owner shareOwner
+		err := tx.QueryRowContext(ctx,
+			`SELECT principaluri, uri FROM calendarinstances WHERE calendarid = $1 AND access = 1 FOR UPDATE`,
+			id.Calendar).Scan(&owner.principal, &owner.uri)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		var access int
+		var principal sql.NullString
 		if err := tx.QueryRowContext(ctx,
-			`SELECT access FROM calendarinstances WHERE id = $1`, id.Instance).Scan(&access); err != nil {
+			`SELECT access, principaluri FROM calendarinstances WHERE id = $1`, id.Instance).Scan(&access, &principal); err != nil {
 			return err
 		}
 		if access == 1 { // shared owner
 			return deleteCalendarRows(ctx, tx, id.Calendar)
 		}
-		_, err := tx.ExecContext(ctx,
+		res, err := tx.ExecContext(ctx,
 			`DELETE FROM calendarinstances WHERE id = $1`, id.Instance)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 || principal.String == "" {
+			return err
+		}
+		if err := deleteShareNotification(ctx, tx, id.Calendar, principal.String, owner); err != nil {
+			return err
+		}
+		// A sharee removing the calendar from their own home is refusing
+		// the share, the same as declining its invitation: it is
+		// remembered, so the owner sharing it again asks rather than puts
+		// it back. Only when the sharee did it: an admin or a delegate
+		// clearing the instance has not refused anything on their behalf.
+		if dav.Principal(ctx) != principal.String {
+			return nil
+		}
+		return recordShareDecline(ctx, tx, id.Calendar, principal.String)
 	})
 }
 
@@ -333,6 +367,7 @@ func deleteCalendarRows(ctx context.Context, tx *sql.Tx, calendarID string) erro
 		`DELETE FROM calendarobjects WHERE calendarid = $1`,
 		`DELETE FROM calendarchanges WHERE calendarid = $1`,
 		`DELETE FROM calendarinstances WHERE calendarid = $1`,
+		`DELETE FROM share_declines WHERE calendarid = $1`,
 		`DELETE FROM calendars WHERE id = $1`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, calendarID); err != nil {

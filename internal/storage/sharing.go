@@ -129,11 +129,12 @@ type shareeRow struct {
 	principal   string // "" for an unresolved (invalid) invite
 	href        string
 	displayName string
+	status      int // share_invitestatus
 }
 
 func shareeRows(ctx context.Context, tx *sql.Tx, calendarID string) ([]shareeRow, error) {
 	rows, err := tx.QueryContext(ctx, `
-SELECT id, uri, principaluri, share_href, share_displayname
+SELECT id, uri, principaluri, share_href, share_displayname, share_invitestatus
   FROM calendarinstances WHERE calendarid = $1 AND access IN (2, 3) ORDER BY id`, calendarID)
 	if err != nil {
 		return nil, err
@@ -143,7 +144,7 @@ SELECT id, uri, principaluri, share_href, share_displayname
 	for rows.Next() {
 		var r shareeRow
 		var principal, href, name sql.NullString
-		if err := rows.Scan(&r.id, &r.uri, &principal, &href, &name); err != nil {
+		if err := rows.Scan(&r.id, &r.uri, &principal, &href, &name, &r.status); err != nil {
 			return nil, err
 		}
 		r.principal, r.href, r.displayName = principal.String, href.String, name.String
@@ -246,14 +247,26 @@ func applyShareeChanges(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, f
 			continue
 		}
 
-		// No invitation system yet: a resolved principal is accepted outright,
-		// an unresolved one (no local principal) is marked invalid.
+		// A resolved principal is accepted outright, an unresolved one (no
+		// local principal) is marked invalid. The exception is a sharee who
+		// refused this calendar and has not accepted it since
+		// (share_declines): they are invited and the share waits for their
+		// answer, so a calendar they turned down does not reappear in their
+		// home each time it is shared again, whichever row the request
+		// happens to match.
 		status := caldav.InviteAccepted
 		var principal any // NULL for an unresolved sharee
 		if sharee.Principal == "" {
 			status = caldav.InviteInvalid
 		} else {
 			principal = sharee.Principal
+			declined, err := shareDeclined(ctx, tx, id.Calendar, sharee.Principal)
+			if err != nil {
+				return nil, err
+			}
+			if declined {
+				status = caldav.InviteNoResponse
+			}
 		}
 
 		if match != nil {
@@ -285,6 +298,7 @@ UPDATE calendarinstances
 				InstanceID: match.id, InstanceURI: match.uri,
 				Access: sharee.Access, Comment: sharee.Comment,
 				Created: match.principal == "" && sharee.Principal != "",
+				Pending: status == caldav.InviteNoResponse,
 			})
 			continue
 		}
@@ -327,6 +341,7 @@ RETURNING id, uri`,
 			Href: sharee.Href, Principal: sharee.Principal,
 			InstanceID: instanceID, InstanceURI: instanceURI,
 			Access: sharee.Access, Comment: sharee.Comment, Created: true,
+			Pending: status == caldav.InviteNoResponse,
 		})
 	}
 	// Only a request that adds a sharee is refused, so a calendar already over
@@ -335,6 +350,26 @@ RETURNING id, uri`,
 		return nil, caldav.TooManySharees()
 	}
 	return changes, nil
+}
+
+// recordShareDecline remembers that principal refused calendarID
+// (share_declines; see migration 0007).
+func recordShareDecline(ctx context.Context, tx *sql.Tx, calendarID, principal string) error {
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO share_declines (calendarid, principaluri, declined_at) VALUES ($1, $2, $3)
+ON CONFLICT (calendarid, principaluri) DO UPDATE SET declined_at = EXCLUDED.declined_at`,
+		calendarID, principal, time.Now().Unix())
+	return err
+}
+
+// shareDeclined reports whether principal has refused calendarID and not
+// accepted it since.
+func shareDeclined(ctx context.Context, tx *sql.Tx, calendarID, principal string) (bool, error) {
+	var declined bool
+	err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM share_declines WHERE calendarid = $1 AND principaluri = $2)`,
+		calendarID, principal).Scan(&declined)
+	return declined, err
 }
 
 // shareOwner is the owner's side of a shared calendar: who shares it and
@@ -488,18 +523,29 @@ func (b *CalDAV) ShareReply(ctx context.Context, principalURI, href string, stat
 			return err
 		}
 
+		calendar := strconv.FormatInt(calendarID, 10)
 		if status == caldav.InviteDeclined {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM calendarinstances WHERE id = $1`, instanceID); err != nil {
 				return err
 			}
-			// A declined invitation is answered: take it out of the inbox.
-			return deleteShareNotification(ctx, tx, strconv.FormatInt(calendarID, 10), principalURI,
-				shareOwner{principal: ownerPrincipal, uri: ownerURI})
+			// A declined invitation is answered: take it out of the inbox,
+			// and remember the answer for the next time the owner shares.
+			if err := deleteShareNotification(ctx, tx, calendar, principalURI,
+				shareOwner{principal: ownerPrincipal, uri: ownerURI}); err != nil {
+				return err
+			}
+			return recordShareDecline(ctx, tx, calendar, principalURI)
 		}
 
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE calendarinstances SET share_invitestatus = $1 WHERE id = $2`,
 			caldav.InviteAccepted, instanceID); err != nil {
+			return err
+		}
+		// Accepted: the earlier refusal no longer stands.
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM share_declines WHERE calendarid = $1 AND principaluri = $2`,
+			calendarID, principalURI); err != nil {
 			return err
 		}
 		out = shareeURI
