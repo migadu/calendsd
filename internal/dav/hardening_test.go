@@ -243,3 +243,39 @@ func TestMemoryMeterStepFitsASmallShare(t *testing.T) {
 		t.Errorf("a response just over the free megabyte with a small budget: %v", err)
 	}
 }
+
+// AfterRequest runs when the request has been handled, not when its context
+// is cancelled, which a disconnecting client does while the handler works.
+func TestAfterRequestRunsWhenServeHTTPReturns(t *testing.T) {
+	s := NewServer("/", testRoot())
+	probe := &afterRequestProbe{}
+	s.AddPlugin(probe)
+	ctx, cancel := context.WithCancel(t.Context())
+	probe.cancel = cancel
+	s.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("OPTIONS", "/", nil).WithContext(ctx))
+	if probe.ranDuringRequest {
+		t.Error("the callback ran while the request was still being handled")
+	}
+	if !probe.ran {
+		t.Error("the callback did not run when the request ended")
+	}
+	if AfterRequest(t.Context(), func() {}) {
+		t.Error("AfterRequest claimed to register on a context no request made")
+	}
+}
+
+type afterRequestProbe struct {
+	cancel                context.CancelFunc
+	ran, ranDuringRequest bool
+}
+
+func (*afterRequestProbe) PluginName() string { return "after-request-probe" }
+func (*afterRequestProbe) Init(*Server)       {}
+
+func (p *afterRequestProbe) BeforeMethod(_ http.ResponseWriter, r *http.Request) (bool, error) {
+	AfterRequest(r.Context(), func() { p.ran = true })
+	p.cancel() // the client goes away
+	time.Sleep(10 * time.Millisecond)
+	p.ranDuringRequest = p.ran
+	return true, nil
+}

@@ -451,9 +451,10 @@ func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, princip
 	}
 	msg.ScheduleStatus = "1.2;Message delivered locally"
 
-	// Generate the REPLY to the organizer, but queue it: we are inside the
-	// organizer's PUT (InterceptWrite), so their copy is not yet persisted
-	// and delivering now could not update it. AfterWrite flushes the queue.
+	// Generate the REPLY to the organizer, but queue it rather than deliver
+	// it from inside this delivery: the organizer's object is having its
+	// own statuses written back, and the reply updates the same object. The
+	// drain that is delivering this message picks the queue up next.
 	oldCal, _ := ical.Decode(preState)
 	replies, err := ical.ParseEvent(newObject, p.addressesForPrincipal(r.Context(), principalURI), oldCal)
 	if err != nil {

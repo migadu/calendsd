@@ -341,6 +341,7 @@ func (p *Plugin) handleAddMember(w http.ResponseWriter, r *http.Request) (bool, 
 
 	// Run the same write-interceptor chain a PUT would (validation +
 	// scheduling), so an Add-Member POST is not a validation bypass.
+	sent := raw
 	for wi := range dav.Hooks[dav.WriteInterceptor](p.server) {
 		raw, err = wi.InterceptWrite(r, targetPath, raw, true)
 		if err != nil {
@@ -353,6 +354,12 @@ func (p *Plugin) handleAddMember(w http.ResponseWriter, r *http.Request) (bool, 
 	}
 	for hook := range dav.Hooks[dav.AfterWriteHook](p.server) {
 		hook.AfterWrite(r, targetPath)
+	}
+	// As for a PUT (RFC 4791 §5.3.4): what is stored is not what was sent,
+	// and the after-write hooks may have written it once more (scheduling
+	// records its outcome on the object), so no tag is offered for it.
+	if !bytes.Equal(sent, raw) {
+		etag = ""
 	}
 
 	h := w.Header()

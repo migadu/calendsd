@@ -23,6 +23,34 @@ type principalState struct {
 	// values holds what plugins memoize for the request (a prefetch of
 	// stored properties, say), keyed by a type of the plugin's own.
 	values map[any]any
+	// done are run when ServeHTTP returns (AfterRequest).
+	done []func()
+}
+
+// AfterRequest registers fn to run when the request ctx belongs to has been
+// handled, whatever its outcome. It reports false, registering nothing,
+// for a context ServeHTTP did not make.
+//
+// It is for cleaning up what a plugin keeps per request. The request's
+// context being cancelled is not the same moment: that also happens when
+// the client disconnects, while the handler is still at work.
+func AfterRequest(ctx context.Context, fn func()) bool {
+	s, ok := ctx.Value(principalKey{}).(*principalState)
+	if !ok {
+		return false
+	}
+	s.done = append(s.done, fn)
+	return true
+}
+
+// runAfterRequest runs what AfterRequest registered, last first.
+func runAfterRequest(ctx context.Context) {
+	if s, ok := ctx.Value(principalKey{}).(*principalState); ok {
+		for i := len(s.done) - 1; i >= 0; i-- {
+			s.done[i]()
+		}
+		s.done = nil
+	}
 }
 
 // RequestValue returns what SetRequestValue stored under key for this

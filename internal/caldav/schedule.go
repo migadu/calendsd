@@ -1,6 +1,7 @@
 package caldav
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -46,13 +47,14 @@ type SchedulePlugin struct {
 	// Nil disables auto-processing.
 	AutoSchedule func(principalURI string) bool
 
-	// pending holds each in-flight request's deferred scheduling work, produced
-	// inside a PUT's InterceptWrite but only actionable once that PUT has
-	// persisted (AfterWrite): auto-generated REPLYs, and the external
-	// invitation/cancellation emails moved off the request's critical path.
-	// Keyed by *http.Request. AfterWrite drains and disarms it on the success
-	// path; a request-context cleanup drops it if the PUT fails before AfterWrite
-	// runs, so a failed PUT can't orphan an entry.
+	// pending holds each in-flight request's deferred scheduling work: what a
+	// PUT's InterceptWrite or a DELETE's BeforeUnbind worked out, to be acted
+	// on only once the write or the removal has gone through (AfterWrite,
+	// AfterUnbind). Nothing is delivered to anyone for a change that then
+	// fails to be stored. Keyed by the request's context, which is what both
+	// kinds of hook can get at. The After hook drains and disarms it on the
+	// success path; a request-context cleanup drops it if the request fails
+	// first, so a failed request can't orphan an entry.
 	pending sync.Map
 
 	// writeBackLocks serializes the read-modify-write status write-backs so the
@@ -81,12 +83,20 @@ type WriteBackLocker interface {
 // pendingWork is one request's deferred scheduling work plus the handle that
 // disarms its orphan cleanup once AfterWrite claims the entry.
 type pendingWork struct {
+	req *http.Request
+	// settle are the messages delivered as soon as the organizer's object
+	// is stored (local recipients, and external ones when no queue takes
+	// them), with the outcome then written onto the object.
+	settle []pendingSend
+	// unbind are the cancellations and declines a removal sends, held
+	// until the object is gone.
+	unbind  []*ical.Message
 	replies []*ical.Message
 	sends   []pendingSend
 	stop    func() bool
 }
 
-// pendingSend is one deferred external send plus the object path whose
+// pendingSend is one deferred send plus the object path whose
 // SCHEDULE-STATUS its outcome is written back onto.
 type pendingSend struct {
 	msg  *ical.Message
@@ -289,9 +299,21 @@ func (p *SchedulePlugin) InterceptWrite(r *http.Request, path string, data []byt
 			p.deferSend(r, msg, path)
 			continue
 		}
-		// Local delivery and non-significant/non-mailto messages are cheap (no
-		// network), so they deliver synchronously with an exact status.
-		p.deliver(r, msg, false, "")
+		// Everything else is settled right after the write, still inside
+		// the request. Nothing may reach a recipient for a PUT that then
+		// fails (a lost If-Match race, a storage error): a local attendee
+		// would hold an invitation, written straight into their calendar,
+		// to an event its organizer does not have, and without a queue an
+		// external one would have been mailed it. The object is stored
+		// with a significant message marked pending; AfterWrite delivers
+		// and writes the outcome back. An insignificant one is stored as
+		// the client sent it, since its outcome may be to leave the status
+		// alone.
+		if msg.SignificantChange {
+			msg.ScheduleStatus = statusPending
+		}
+		w := p.pendingWorkFor(r)
+		w.settle = append(w.settle, pendingSend{msg: msg, path: path})
 	}
 	// SCHEDULE-FORCE-SEND has done its job (it forced the messages above); remove
 	// it so the stored copy doesn't re-fire a send on the next write (RFC 6638).
@@ -329,33 +351,103 @@ func (p *SchedulePlugin) BeforeUnbind(r *http.Request, path string) error {
 	if isOrganizerOf(oldCal, addresses) {
 		messages = withoutRecipients(messages, attendeesOverCap(oldCal, effectiveMaxAttendees(p.MaxAttendees), false))
 	}
-	for _, msg := range messages {
-		// Async, no write-back: a delete can fan out one CANCEL per attendee, each
-		// a synchronous SMTP submission, which would stall the DELETE response for
-		// N × the mailer timeout. The object is being removed, so its
-		// SCHEDULE-STATUS is discarded anyway — hand the sends to the queue and
-		// let the DELETE return at once.
-		p.deliver(r, msg, true, "")
+	// Held until the object is actually gone (AfterUnbind): a removal that
+	// fails must not have told everyone the event was cancelled.
+	if len(messages) > 0 {
+		w := p.pendingWorkFor(r)
+		w.unbind = append(w.unbind, messages...)
 	}
 	return nil
 }
 
+// AfterUnbind implements dav.AfterUnbindHook: the object is gone, so the
+// cancellations (or the decline) its removal means are sent now.
+func (p *SchedulePlugin) AfterUnbind(ctx context.Context, path string) error {
+	p.drainPending(ctx)
+	return nil
+}
+
+// statusPending is the SCHEDULE-STATUS a participant carries between the
+// object being stored and AfterWrite delivering their message. It is
+// replaced before the response is sent; it stays only if the delivery or
+// the write-back could not be made.
+const statusPending = "1.0;Scheduling message is pending delivery"
+
+// afterWriteTimeout bounds the scheduling done after a write or removal.
+// maxDrainPasses bounds how often that work may queue more of itself.
+const (
+	afterWriteTimeout = 60 * time.Second
+	maxDrainPasses    = 4
+)
+
 // AfterWrite implements dav.AfterWriteHook: now that this request's PUT has
-// been persisted, deliver the work its InterceptWrite deferred — REPLYs from
-// auto-scheduled resources answering the organizer, and the external
-// invitation/cancellation emails held off the request's critical path.
+// been persisted, do the scheduling its InterceptWrite worked out.
 func (p *SchedulePlugin) AfterWrite(r *http.Request, path string) {
-	v, ok := p.pending.LoadAndDelete(r)
+	p.drainPending(r.Context())
+}
+
+// drainPending does a request's deferred scheduling work: the deliveries
+// settled at once (and the write-back of how they went), the messages a
+// removal sends, REPLYs from auto-scheduled resources answering the
+// organizer, and the external emails held off the request's critical path.
+//
+// The change is stored by now, so this work has to happen even if the
+// client has gone away or the request's deadline has passed: nothing would
+// send it later (saving the same event again makes no difference to send),
+// and after a removal there is no object left to send from. It therefore
+// runs on a context that keeps the request's values but not its
+// cancellation, with a timeout of its own.
+//
+// Delivering can queue more work for the same request (a resource answers
+// the invitation it was just handed), so it runs for a few passes.
+func (p *SchedulePlugin) drainPending(ctx context.Context) {
+	v, ok := p.pending.LoadAndDelete(ctx)
 	if !ok {
 		return
 	}
-	w := v.(*pendingWork)
-	// We now own the work; disarm the request-context cleanup so it can't also
-	// try to drop it. (Claiming the entry already excludes the cleanup, since
-	// both go through the same atomic LoadAndDelete/Delete; this just avoids the
-	// stray goroutine on the normal path.)
-	if w.stop != nil {
-		w.stop()
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), afterWriteTimeout)
+	defer cancel()
+	for pass := 0; ok; pass++ {
+		w := v.(*pendingWork)
+		// We now own the work; disarm the request-context cleanup so it can't
+		// also try to drop it. (Claiming the entry already excludes the
+		// cleanup, since both go through the same atomic LoadAndDelete/Delete;
+		// this just avoids the stray goroutine on the normal path.)
+		if w.stop != nil {
+			w.stop()
+		}
+		if pass == maxDrainPasses {
+			slog.Default().Warn("scheduling: work queued by deliveries kept queueing more; dropped",
+				"replies", len(w.replies), "sends", len(w.sends))
+			return
+		}
+		p.runPending(w.req.WithContext(work), w)
+		// What the deliveries above queued was queued under the detached
+		// context their request carried.
+		v, ok = p.pending.LoadAndDelete(work)
+	}
+}
+
+// runPending delivers one batch of a request's deferred work.
+func (p *SchedulePlugin) runPending(r *http.Request, w *pendingWork) {
+	if len(w.settle) > 0 {
+		settled := make([]*ical.Message, 0, len(w.settle))
+		for _, ps := range w.settle {
+			ps.msg.ScheduleStatus = ""
+			p.deliver(r, ps.msg, false, "")
+			settled = append(settled, ps.msg)
+		}
+		// One write for all of them: every message of a PUT is about the
+		// same object. A message deliver left without a status (an
+		// insignificant change that could not be delivered) is not written.
+		p.patchScheduleStatuses(r.Context(), w.settle[0].path, settled)
+	}
+	for _, msg := range w.unbind {
+		// Async, no write-back: a delete can fan out one CANCEL per
+		// attendee, each a synchronous SMTP submission, which would stall
+		// the DELETE response for N × the mailer timeout. The object is
+		// gone, so there is nothing to write a status onto.
+		p.deliver(r, msg, true, "")
 	}
 	for _, reply := range w.replies {
 		// Async, no write-back: the reply's status is not stored anywhere.
@@ -372,10 +464,11 @@ func (p *SchedulePlugin) AfterWrite(r *http.Request, path string) {
 // external (non-local) attendee will actually be sent — the sends worth moving
 // off the PUT's critical path. It mirrors DeliverExternal's own send
 // precondition (significant, both parties mailto): a message that would instead
-// be skipped as insignificant or unsupported must stay synchronous, or its
+// be skipped as insignificant or unsupported must not be queued, or its
 // deferred object would be stored pending with nothing to ever resolve it.
-// Local delivery is likewise cheap and stays synchronous. Whether a
-// recipient is local is localRecipient's answer, the one deliver acts on.
+// Local delivery is cheap and is not queued either: both are settled in
+// AfterWrite as soon as the object is stored. Whether a recipient is local
+// is localRecipient's answer, the one deliver acts on.
 func (p *SchedulePlugin) deferrableSend(ctx context.Context, msg *ical.Message) bool {
 	return msg.SignificantChange &&
 		p.localRecipient(ctx, msg.Sender, msg.Recipient) == "" &&
@@ -391,17 +484,26 @@ func (p *SchedulePlugin) deferSend(r *http.Request, msg *ical.Message, path stri
 }
 
 // pendingWorkFor returns this request's pending-work entry, creating it (and
-// arming the orphan cleanup) on first use. The cleanup drops the entry when the
-// request context is canceled — i.e. once ServeHTTP returns — so an entry
-// stashed in InterceptWrite is not orphaned if the PUT fails before AfterWrite
-// drains it. On the success path AfterWrite claims the entry first (still inside
-// ServeHTTP, before the context is canceled) and disarms the cleanup. Only ever
-// called from the single request goroutine, so the field writes are safe.
+// arming the orphan cleanup) on first use. The cleanup drops the entry once
+// ServeHTTP returns, so an entry stashed in InterceptWrite or BeforeUnbind is
+// not orphaned if the request fails before AfterWrite or AfterUnbind drains
+// it. On the success path the After hook claims the entry first (still inside
+// ServeHTTP). Only ever called from the single request goroutine, so the
+// field writes are safe.
 func (p *SchedulePlugin) pendingWorkFor(r *http.Request) *pendingWork {
-	v, loaded := p.pending.LoadOrStore(r, &pendingWork{})
+	ctx := r.Context()
+	v, loaded := p.pending.LoadOrStore(ctx, &pendingWork{req: r})
 	w := v.(*pendingWork)
 	if !loaded {
-		w.stop = context.AfterFunc(r.Context(), func() { p.pending.Delete(r) })
+		drop := func() { p.pending.Delete(ctx) }
+		// Dropped when the request has been handled, not when its context
+		// ends: a client that disconnects cancels the context while the
+		// write may still go through, and the work must then still be done.
+		// Outside a server request (a test driving the plugin directly)
+		// the context ending is all there is to go by.
+		if !dav.AfterRequest(ctx, drop) {
+			w.stop = context.AfterFunc(ctx, drop)
+		}
 	}
 	return w
 }
@@ -432,9 +534,14 @@ const writeBackAttempts = 3
 // in between, and the loop re-reads their revision and applies only this
 // attendee's parameter to it (audit 4.3).
 func (p *SchedulePlugin) patchScheduleStatus(ctx context.Context, path, method, recipient, status string) {
+	p.patchScheduleStatuses(ctx, path, []*ical.Message{{Method: method, Recipient: recipient, ScheduleStatus: status}})
+}
+
+// patchScheduleStatuses is patchScheduleStatus for several participants of
+// one object in a single write.
+func (p *SchedulePlugin) patchScheduleStatuses(ctx context.Context, path string, messages []*ical.Message) {
 	unlock := p.writeBackLocker().Lock(ctx, path)
 	defer unlock()
-	msg := &ical.Message{Method: method, Recipient: recipient, ScheduleStatus: status}
 	for attempt := 1; attempt <= writeBackAttempts; attempt++ {
 		node, err := p.server.Tree.NodeForPath(ctx, path)
 		if err != nil {
@@ -449,24 +556,41 @@ func (p *SchedulePlugin) patchScheduleStatus(ctx context.Context, path, method, 
 		if err != nil {
 			return
 		}
-		if !hasScheduleTarget(cal, msg) {
-			slog.Default().Info("imip schedule-status write-back dropped: participant no longer on the object",
-				"path", path, "recipient", recipient, "status", status)
+		var present []*ical.Message
+		for _, msg := range messages {
+			if msg.ScheduleStatus == "" {
+				continue
+			}
+			if !hasScheduleTarget(cal, msg) {
+				slog.Default().Info("schedule-status write-back dropped: participant no longer on the object",
+					"path", path, "recipient", msg.Recipient, "status", msg.ScheduleStatus)
+				continue
+			}
+			present = append(present, msg)
+		}
+		if len(present) == 0 {
 			return
 		}
-		applyScheduleStatus(cal, []*ical.Message{msg})
-		_, err = obj.PutIfMatch(ctx, ical.EncodeLenient(cal), expected)
+		applyScheduleStatus(cal, present)
+		encoded := ical.EncodeLenient(cal)
+		// Nothing to record: the object already says so (an edit that left
+		// every participant's status as it was). Writing it again would
+		// only move its ETag and the calendar's sync token a second time.
+		if bytes.Equal(encoded, obj.Data()) {
+			return
+		}
+		_, err = obj.PutIfMatch(ctx, encoded, expected)
 		if err == nil {
 			return
 		}
 		if !errors.Is(err, ErrETagMismatch) {
-			slog.Default().Warn("imip schedule-status write-back failed",
-				"path", path, "recipient", recipient, "status", status, "err", err)
+			slog.Default().Warn("schedule-status write-back failed",
+				"path", path, "participants", len(present), "err", err)
 			return
 		}
 	}
-	slog.Default().Warn("imip schedule-status write-back gave up: object kept changing",
-		"path", path, "recipient", recipient, "status", status, "attempts", writeBackAttempts)
+	slog.Default().Warn("schedule-status write-back gave up: object kept changing",
+		"path", path, "participants", len(messages), "attempts", writeBackAttempts)
 }
 
 // hasScheduleTarget reports whether the message's recipient still appears on

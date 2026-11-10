@@ -219,6 +219,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 	}
 	r = r.WithContext(withPrincipalState(r.Context()))
+	defer runAfterRequest(r.Context())
 	// BeforeMethod hooks (auth, then ACL) run before precondition checks.
 	// The order is load-bearing for privacy: because ACL rejects an
 	// unauthorized principal here
