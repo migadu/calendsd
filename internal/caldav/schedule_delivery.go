@@ -61,9 +61,12 @@ func (p *SchedulePlugin) asyncSendsOffloaded() bool {
 // objectPath ("" when nothing is stored) once the send settles; local
 // delivery stays synchronous either way (it is a fast storage write, and a
 // local attendee should see the change at once).
+//
+// Local means localRecipient says so: an account of another email domain
+// takes the external path, exactly as an address that is no account does.
 func (p *SchedulePlugin) deliver(r *http.Request, msg *ical.Message, async bool, objectPath string) {
-	if principalForAddress(r.Context(), p.server, msg.Recipient) != "" {
-		p.scheduleLocalDelivery(r, msg)
+	if to := p.localRecipient(r.Context(), msg.Sender, msg.Recipient); to != "" {
+		p.scheduleLocalDelivery(r, msg, to)
 	} else {
 		for _, plugin := range p.server.Plugins() {
 			if async {
@@ -92,18 +95,14 @@ func (p *SchedulePlugin) deliver(r *http.Request, msg *ical.Message, async bool,
 	}
 }
 
-// scheduleLocalDelivery drops the message into the recipient's inbox and
-// updates their calendar copy.
-func (p *SchedulePlugin) scheduleLocalDelivery(r *http.Request, msg *ical.Message) {
-	principalURI := principalForAddress(r.Context(), p.server, msg.Recipient)
-	if principalURI == "" {
-		msg.ScheduleStatus = "3.7;Could not find principal."
-		return
-	}
+// scheduleLocalDelivery drops the message into the inbox of principalURI,
+// the recipient localRecipient resolved, and updates their calendar copy.
+func (p *SchedulePlugin) scheduleLocalDelivery(r *http.Request, msg *ical.Message, principalURI string) {
+	ctx := r.Context()
 	_, name := pathutil.Split(principalURI)
 	homePath := "calendars/" + name
 
-	inboxNode, err := p.server.Tree.NodeForPath(r.Context(), homePath+"/inbox")
+	inboxNode, err := p.server.Tree.NodeForPath(ctx, homePath+"/inbox")
 	if err != nil {
 		msg.ScheduleStatus = "5.2;Could not find local inbox"
 		return
@@ -113,91 +112,175 @@ func (p *SchedulePlugin) scheduleLocalDelivery(r *http.Request, msg *ical.Messag
 		msg.ScheduleStatus = "5.2;Could not find local inbox"
 		return
 	}
-	defaultCalendar := p.defaultCalendarPath(r.Context(), principalURI)
+	component := msg.Component
+	if component == "" {
+		component = goical.CompEvent
+	}
+	defaultCalendar := p.defaultCalendarPath(ctx, principalURI, component)
 	if defaultCalendar == "" {
 		msg.ScheduleStatus = "5.2;Could not find a schedule-default-calendar-URL property"
 		return
 	}
 
-	// Locate an existing copy by UID across the calendars the recipient
-	// OWNS. Shared instances are skipped: a message addressed to the sharee
-	// must never write into the sharer's calendar through them (audit 4.2).
-	var existingObj *CalendarObject
-	home, _ := p.server.Tree.NodeForPath(r.Context(), homePath)
-	if coll, ok := home.(dav.Collection); ok {
-		children, _ := coll.Children(r.Context())
-		for _, child := range children {
-			calNode, isCal := child.(*Calendar)
-			if !isCal || !calNode.ownedInstance() {
-				continue
-			}
-			if obj, err := calNode.ObjectByUID(r.Context(), msg.UID); err == nil && obj != nil {
-				existingObj = obj
-				break
-			}
+	// The raw iTIP message lands in the inbox, once, however often the
+	// calendar write below is retried.
+	fileName := "calendsd-" + randomToken() + ".ics"
+	inboxed := false
+	toInbox := func() bool {
+		if inboxed {
+			return true
+		}
+		if _, err := inbox.CreateFile(ctx, fileName, strings.NewReader(string(ical.EncodeLenient(msg.Calendar)))); err != nil {
+			msg.ScheduleStatus = "5.2;Could not deliver to local inbox"
+			return false
+		}
+		inboxed = true
+		return true
+	}
+	inboxOnly := func(status string) {
+		if toInbox() {
+			msg.ScheduleStatus = status
 		}
 	}
 
-	var existingCal *goical.Calendar
-	if existingObj != nil {
-		existingCal, _ = ical.Decode(existingObj.Data())
+	// A REQUEST or CANCEL speaks for its sender, the organizer the broker
+	// established from the object that was written. A payload naming anyone
+	// else as ORGANIZER of any of its components is not applied: the stored
+	// copy would be checked against one organizer and overwritten with a
+	// component claiming another. The message still reaches the inbox so the
+	// user sees it; only the automatic write is withheld.
+	if (msg.Method == "REQUEST" || msg.Method == "CANCEL") && !payloadOrganizerIs(msg.Calendar, msg.Sender) {
+		inboxOnly(statusOrganizerMismatch)
+		return
 	}
 
-	// A REQUEST or CANCEL may only replace or cancel a stored copy that the
-	// same organizer owns. Anyone who knows a UID can otherwise overwrite the
-	// recipient's own event, or cancel it, by sending a message for that
-	// UID. On a mismatch the message still reaches the inbox so the user
-	// sees it; only the automatic write is withheld (audit 4.2, D3).
-	if existingCal != nil && (msg.Method == "REQUEST" || msg.Method == "CANCEL") &&
-		!sameOrganizer(existingCal, msg.Calendar) {
-		fileName := "calserver-" + randomToken() + ".ics"
-		if _, err := inbox.CreateFile(r.Context(), fileName, strings.NewReader(string(ical.EncodeLenient(msg.Calendar)))); err != nil {
-			msg.ScheduleStatus = "5.2;Could not deliver to local inbox"
+	// The copy is read, changed and written back. Two messages for the same
+	// event can arrive at once (two attendees answering), and a plain write
+	// would let the second undo the first, so the write is conditional on the
+	// ETag read here. On a mismatch the copy is read again and the message
+	// applied to that revision, the way patchScheduleStatus does it.
+	for attempt := 1; ; attempt++ {
+		lastAttempt := attempt >= writeBackAttempts
+
+		// A failure to read the recipient's calendars must not pass for "no
+		// copy stored": a REQUEST would then add a second copy of the event,
+		// and a CANCEL report success having cancelled nothing.
+		existingObj, err := p.storedCopy(ctx, homePath, msg.UID)
+		if err != nil {
+			msg.ScheduleStatus = "5.2;Could not read the recipient calendars"
 			return
 		}
-		msg.ScheduleStatus = statusOrganizerMismatch
-		return
-	}
-	newObject, err := ical.ProcessMessage(msg, existingCal)
-	if err != nil || (newObject == nil && msg.Method != "CANCEL") {
-		msg.ScheduleStatus = "5.0;iTip message was not processed by the server, likely because we didn't understand it."
-		return
-	}
+		var existingCal *goical.Calendar
+		var expected string
+		if existingObj != nil {
+			if existingCal, err = ical.Decode(existingObj.Data()); err != nil {
+				msg.ScheduleStatus = "5.2;Could not read the recipient's copy of the event"
+				return
+			}
+			expected = existingObj.ETag()
+		}
 
-	if p.AutoSchedule != nil && p.AutoSchedule(principalURI) {
-		p.autoProcess(r, msg, principalURI, defaultCalendar, newObject, existingObj)
-		return
-	}
+		// A REQUEST or CANCEL may only replace or cancel a stored copy that
+		// the same organizer owns. Anyone who knows a UID can otherwise
+		// overwrite the recipient's own event, or cancel it, by sending a
+		// message for that UID. On a mismatch the message still reaches the
+		// inbox; only the automatic write is withheld.
+		if existingCal != nil && (msg.Method == "REQUEST" || msg.Method == "CANCEL") &&
+			!p.sameOrganizer(ctx, existingCal, msg.Sender) {
+			inboxOnly(statusOrganizerMismatch)
+			return
+		}
+		// A REPLY changes the stored copy only when that copy is the
+		// organizer's, the recipient being its ORGANIZER, and the sender is
+		// one of its attendees. Anyone who knows a UID could otherwise write
+		// to the organizer's event by answering an invitation they never got.
+		if existingCal != nil && msg.Method == "REPLY" &&
+			!p.replyApplies(ctx, existingCal, principalURI, msg.Sender) {
+			inboxOnly(statusReplyNotApplied)
+			return
+		}
+		newObject, err := ical.ProcessMessage(msg, existingCal)
+		if err != nil || (newObject == nil && msg.Method != "CANCEL") {
+			msg.ScheduleStatus = "5.0;iTip message was not processed by the server, likely because we didn't understand it."
+			return
+		}
 
-	// The raw iTIP message lands in the inbox.
-	fileName := "calendsd-" + randomToken() + ".ics"
-	if _, err := inbox.CreateFile(r.Context(), fileName, strings.NewReader(string(ical.EncodeLenient(msg.Calendar)))); err != nil {
-		msg.ScheduleStatus = "5.2;Could not deliver to local inbox"
-		return
-	}
+		if p.AutoSchedule != nil && p.AutoSchedule(principalURI) {
+			if p.autoProcess(r, msg, principalURI, defaultCalendar, newObject, existingObj, expected) && !lastAttempt {
+				continue
+			}
+			return
+		}
 
-	if newObject != nil {
+		if !toInbox() {
+			return
+		}
+		if newObject == nil {
+			break
+		}
 		serialized := ical.EncodeLenient(newObject)
 		if existingObj != nil {
-			if _, err := existingObj.Put(r.Context(), strings.NewReader(string(serialized))); err != nil {
+			_, err := existingObj.PutIfMatch(ctx, serialized, expected)
+			if errors.Is(err, ErrETagMismatch) && !lastAttempt {
+				continue
+			}
+			if err != nil {
 				msg.ScheduleStatus = "5.2;Could not update the recipient calendar"
 				return
 			}
-		} else {
-			calendarNode, err := p.server.Tree.NodeForPath(r.Context(), defaultCalendar)
-			if err != nil {
-				msg.ScheduleStatus = "5.2;Could not find the default calendar"
-				return
-			}
-			if coll, ok := calendarNode.(dav.Collection); ok {
-				if _, err := coll.CreateFile(r.Context(), fileName, strings.NewReader(string(serialized))); err != nil {
-					msg.ScheduleStatus = "5.2;Could not deliver to the default calendar"
-					return
-				}
-			}
+			break
 		}
+		calendarNode, err := p.server.Tree.NodeForPath(ctx, defaultCalendar)
+		if err != nil {
+			msg.ScheduleStatus = "5.2;Could not find the default calendar"
+			return
+		}
+		coll, ok := calendarNode.(dav.Collection)
+		if !ok {
+			msg.ScheduleStatus = "5.2;Could not find the default calendar"
+			return
+		}
+		if _, err := coll.CreateFile(ctx, fileName, strings.NewReader(string(serialized))); err != nil {
+			msg.ScheduleStatus = "5.2;Could not deliver to the default calendar"
+			return
+		}
+		break
 	}
 	msg.ScheduleStatus = "1.2;Message delivered locally"
+}
+
+// storedCopy locates the recipient's existing copy of the event by UID
+// across the calendars they OWN, or returns nil when they have none. Shared
+// instances are skipped: a message addressed to the sharee must never write
+// into the sharer's calendar through them. An error is one of storage, and
+// says nothing about whether a copy exists.
+func (p *SchedulePlugin) storedCopy(ctx context.Context, homePath, uid string) (*CalendarObject, error) {
+	home, err := p.server.Tree.NodeForPath(ctx, homePath)
+	if err != nil {
+		return nil, err
+	}
+	coll, ok := home.(dav.Collection)
+	if !ok {
+		return nil, errors.New("calendar home is not a collection")
+	}
+	children, err := coll.Children(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, child := range children {
+		calNode, isCal := child.(*Calendar)
+		if !isCal || !calNode.ownedInstance() {
+			continue
+		}
+		obj, err := calNode.ObjectByUID(ctx, uid)
+		if err != nil {
+			return nil, err
+		}
+		if obj != nil {
+			return obj, nil
+		}
+	}
+	return nil, nil
 }
 
 // statusOrganizerMismatch is the delivery status for a REQUEST or CANCEL whose
@@ -205,6 +288,12 @@ func (p *SchedulePlugin) scheduleLocalDelivery(r *http.Request, msg *ical.Messag
 // 3.x is the "recipient-side, permanent" class alongside 3.7 (unknown
 // principal); the message was delivered to the inbox only.
 const statusOrganizerMismatch = "3.8;Organizer does not match the stored event; delivered to the inbox only"
+
+// statusReplyNotApplied is the delivery status for a REPLY to a stored copy
+// that the recipient does not organize or the sender is not invited to. Like
+// an organizer mismatch it is 3.8, "no authority": the message was delivered
+// to the inbox only.
+const statusReplyNotApplied = "3.8;Sender is not an attendee of the stored event; delivered to the inbox only"
 
 // ownedInstance reports whether this calendar view belongs to its principal
 // (not a shared instance of someone else's calendar).
@@ -220,19 +309,86 @@ func organizerAddress(cal *goical.Calendar) string {
 		return ""
 	}
 	for _, c := range cal.Children {
-		if p := c.Props.Get("ORGANIZER"); p != nil {
-			return strings.ToLower(strings.TrimSpace(p.Value))
+		if org := componentOrganizer(c); org != "" {
+			return org
 		}
 	}
 	return ""
 }
 
-// sameOrganizer reports whether the incoming message's ORGANIZER is the one
-// on the stored copy. A stored copy with no ORGANIZER (the recipient's own,
-// unscheduled event) never matches.
-func sameOrganizer(stored, incoming *goical.Calendar) bool {
+// payloadOrganizerIs reports whether every scheduling component of an iTIP
+// payload names sender, and nobody else, as its ORGANIZER.
+func payloadOrganizerIs(payload *goical.Calendar, sender string) bool {
+	if payload == nil {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(sender))
+	found := false
+	for _, comp := range payload.Children {
+		if !schedulingComponent(comp) {
+			continue
+		}
+		if want == "" || componentOrganizer(comp) != want || len(comp.Props.Values("ORGANIZER")) > 1 {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// sameOrganizer reports whether sender, the organizer a REQUEST or CANCEL
+// was sent by, is the ORGANIZER of the stored copy. The comparison is with
+// the sender the broker established, not with an ORGANIZER read out of the
+// message, which its author controls. A stored copy with no ORGANIZER (the
+// recipient's own, unscheduled event) never matches.
+//
+// Addresses that differ as text still match when they name the same
+// principal: an organizer whose client switches between the mailto: and the
+// principal-href form of their address is still the organizer of their own
+// event.
+func (p *SchedulePlugin) sameOrganizer(ctx context.Context, stored *goical.Calendar, sender string) bool {
 	have := organizerAddress(stored)
-	return have != "" && have == organizerAddress(incoming)
+	if have == "" {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(sender))
+	if have == want {
+		return true
+	}
+	principal := p.principalOfAddress(ctx, have)
+	return principal != "" && principal == p.principalOfAddress(ctx, want)
+}
+
+// replyApplies reports whether a REPLY from sender may change the stored
+// copy of the recipient principalURI: the copy has to be the organizer's
+// own, its ORGANIZER one of the recipient's addresses, and sender one of
+// its attendees.
+func (p *SchedulePlugin) replyApplies(ctx context.Context, stored *goical.Calendar, principalURI, sender string) bool {
+	organizer := organizerAddress(stored)
+	if organizer == "" {
+		return false
+	}
+	own := false
+	for _, a := range p.addressesForPrincipal(ctx, principalURI) {
+		if strings.EqualFold(a, organizer) {
+			own = true
+			break
+		}
+	}
+	if !own {
+		return false
+	}
+	for _, comp := range stored.Children {
+		if comp.Name != goical.CompEvent {
+			continue
+		}
+		for _, att := range comp.Props.Values("ATTENDEE") {
+			if strings.EqualFold(strings.TrimSpace(att.Value), strings.TrimSpace(sender)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // autoProcess handles a scheduling message for an auto-schedule principal
@@ -240,16 +396,20 @@ func sameOrganizer(stored, incoming *goical.Calendar) bool {
 // stored with PARTSTAT=ACCEPTED — or DECLINED when the booking window
 // conflicts with existing events — and a REPLY is sent to the organizer;
 // CANCELs remove the copy.
-func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, principalURI, defaultCalendar string, newObject *goical.Calendar, existingObj *CalendarObject) {
+//
+// The update of an existing copy is conditional on expected, the ETag the
+// caller read it at. When the copy changed in between, autoProcess does
+// nothing and returns true, and the caller reads it again and retries.
+func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, principalURI, defaultCalendar string, newObject *goical.Calendar, existingObj *CalendarObject, expected string) (changed bool) {
 	if msg.Method == "CANCEL" {
 		if existingObj != nil {
 			if err := existingObj.Delete(r.Context()); err != nil {
 				msg.ScheduleStatus = "5.2;Could not update the recipient calendar"
-				return
+				return false
 			}
 		}
 		msg.ScheduleStatus = "1.2;Message delivered locally"
-		return
+		return false
 	}
 
 	// Decide participation: decline on a free-busy conflict, else accept.
@@ -262,26 +422,31 @@ func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, princip
 	serialized := ical.EncodeLenient(newObject)
 
 	if existingObj != nil {
-		if _, err := existingObj.Put(r.Context(), strings.NewReader(string(serialized))); err != nil {
+		_, err := existingObj.PutIfMatch(r.Context(), serialized, expected)
+		if errors.Is(err, ErrETagMismatch) {
 			msg.ScheduleStatus = "5.2;Could not update the recipient calendar"
-			return
+			return true
+		}
+		if err != nil {
+			msg.ScheduleStatus = "5.2;Could not update the recipient calendar"
+			return false
 		}
 	} else if partStat == "ACCEPTED" {
 		// Declined bookings never land on the resource calendar, like CS.
 		calendarNode, err := p.server.Tree.NodeForPath(r.Context(), defaultCalendar)
 		if err != nil {
 			msg.ScheduleStatus = "5.2;Could not find the default calendar"
-			return
+			return false
 		}
 		coll, ok := calendarNode.(dav.Collection)
 		if !ok {
 			msg.ScheduleStatus = "5.2;Could not find the default calendar"
-			return
+			return false
 		}
 		fileName := "calendsd-" + randomToken() + ".ics"
 		if _, err := coll.CreateFile(r.Context(), fileName, strings.NewReader(string(serialized))); err != nil {
 			msg.ScheduleStatus = "5.2;Could not deliver to the default calendar"
-			return
+			return false
 		}
 	}
 	msg.ScheduleStatus = "1.2;Message delivered locally"
@@ -292,13 +457,14 @@ func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, princip
 	oldCal, _ := ical.Decode(preState)
 	replies, err := ical.ParseEvent(newObject, p.addressesForPrincipal(r.Context(), principalURI), oldCal)
 	if err != nil {
-		return
+		return false
 	}
 	for _, reply := range replies {
 		if reply.Method == "REPLY" {
 			p.queueReply(r, reply)
 		}
 	}
+	return false
 }
 
 // queueReply records a REPLY to deliver once the triggering request's write

@@ -193,7 +193,7 @@ func (p *SchedulePlugin) PropFind(pf *dav.PropFind, node dav.Node) error {
 		return "INDIVIDUAL"
 	})
 	pf.Handle(cal("schedule-default-calendar-URL"), func() any {
-		if path := p.defaultCalendarPath(ctx, ph.PrincipalURL()); path != "" {
+		if path := p.defaultCalendarPath(ctx, ph.PrincipalURL(), goical.CompEvent); path != "" {
 			return davxml.Href{p.server.Href(path) + "/"}
 		}
 		return nil
@@ -218,6 +218,9 @@ func (p *SchedulePlugin) InterceptWrite(r *http.Request, path string, data []byt
 	newCal, err := ical.Decode(data)
 	if err != nil {
 		return data, nil // CalDAV validation reports parse errors
+	}
+	if err := checkSameOrganizer(newCal); err != nil {
+		return nil, err
 	}
 	var oldCal *goical.Calendar
 	if !isNew {
@@ -246,9 +249,13 @@ func (p *SchedulePlugin) InterceptWrite(r *http.Request, path string, data []byt
 	if strings.EqualFold(r.Header.Get("Schedule-Reply"), "F") {
 		return data, nil
 	}
+	// Groups are expanded on the organizer's copy only. An attendee's copy
+	// sends no invitations, so expanding there would do nothing but write a
+	// group's member list into an object of somebody who merely put the
+	// group's address on it.
 	expanded := false
-	if p.ExpandGroups {
-		expanded = p.expandGroupAttendees(r.Context(), newCal)
+	if p.ExpandGroups && organizes && organizerAddress(newCal) != "" {
+		expanded = p.expandGroupAttendees(r.Context(), newCal, calNode.Owner())
 	}
 	// Backstop behind the PUT-time refusal: group expansion runs after it,
 	// and objects written by sabre or before the cap existed may carry more.
@@ -367,10 +374,11 @@ func (p *SchedulePlugin) AfterWrite(r *http.Request, path string) {
 // precondition (significant, both parties mailto): a message that would instead
 // be skipped as insignificant or unsupported must stay synchronous, or its
 // deferred object would be stored pending with nothing to ever resolve it.
-// Local delivery is likewise cheap and stays synchronous.
+// Local delivery is likewise cheap and stays synchronous. Whether a
+// recipient is local is localRecipient's answer, the one deliver acts on.
 func (p *SchedulePlugin) deferrableSend(ctx context.Context, msg *ical.Message) bool {
 	return msg.SignificantChange &&
-		principalForAddress(ctx, p.server, msg.Recipient) == "" &&
+		p.localRecipient(ctx, msg.Sender, msg.Recipient) == "" &&
 		strings.HasPrefix(msg.Recipient, "mailto:") &&
 		strings.HasPrefix(msg.Sender, "mailto:")
 }

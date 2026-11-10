@@ -230,9 +230,5 @@ func (p *SchedulePlugin) principalDomain(ctx context.Context, principalURI strin
 	if err != nil {
 		return ""
 	}
-	email := principalEmail(ctx, node)
-	if at := strings.LastIndex(email, "@"); at >= 0 && at < len(email)-1 {
-		return strings.ToLower(email[at+1:])
-	}
-	return ""
+	return acl.EmailDomain(principalEmail(ctx, node))
 }

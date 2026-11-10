@@ -52,6 +52,53 @@ func errTooManyAttendees(count, limit int) error {
 	return e
 }
 
+// sameOrganizerPrecondition is RFC 6638 §3.2.4.2's name for the rule that
+// every component of a scheduling object carries the same ORGANIZER.
+var sameOrganizerPrecondition = xml.Name{Space: davxml.NSCalDAV, Local: "same-organizer-in-all-components"}
+
+// componentOrganizer returns a component's ORGANIZER calendar-user address,
+// normalized: lower-cased, parameters ignored. "" when it has none.
+func componentOrganizer(comp *goical.Component) string {
+	if p := comp.Props.Get("ORGANIZER"); p != nil {
+		return strings.ToLower(strings.TrimSpace(p.Value))
+	}
+	return ""
+}
+
+// schedulingComponent reports whether comp is one the scheduling rules
+// apply to, as opposed to a VTIMEZONE and the like.
+func schedulingComponent(comp *goical.Component) bool {
+	return comp.Name == goical.CompEvent || comp.Name == goical.CompToDo || comp.Name == goical.CompJournal
+}
+
+// checkSameOrganizer refuses an object whose components do not all name the
+// same ORGANIZER. The broker reads the organizer off one component and
+// sends each attendee the components they are on, so an object mixing
+// organizers was a way to send, under one's own name, a component that
+// claims somebody else as its organizer: enough to replace a victim's copy
+// of that person's event, or to plant an invitation that seems to come from
+// them. A component without an ORGANIZER next to one that has it, and a
+// component with two, count as a mismatch for the same reason.
+func checkSameOrganizer(cal *goical.Calendar) error {
+	var want string
+	first := true
+	for _, comp := range cal.Children {
+		if !schedulingComponent(comp) {
+			continue
+		}
+		org := componentOrganizer(comp)
+		if first {
+			want, first = org, false
+		}
+		if org != want || len(comp.Props.Values("ORGANIZER")) > 1 {
+			e := dav.ErrForbidden("Every component of a scheduling object must carry the same ORGANIZER (CALDAV:same-organizer-in-all-components)")
+			e.Precondition = []xml.Name{sameOrganizerPrecondition}
+			return e
+		}
+	}
+	return nil
+}
+
 // attendeesOverCap returns the attendee addresses (lower-cased) beyond the
 // first limit distinct ones, in document order. When mark is set, each such
 // ATTENDEE property gets SCHEDULE-STATUS=5.3, the same way the group

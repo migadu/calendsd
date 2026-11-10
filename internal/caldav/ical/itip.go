@@ -207,11 +207,41 @@ func recurrenceKey(rid *goical.Prop) string {
 	return rid.Value
 }
 
-// newOverride cuts the occurrence of master's series that rid names out as a
-// VEVENT of its own, or returns nil when the series has no such occurrence.
-func newOverride(master *goical.Component, rid *goical.Prop) *goical.Component {
-	at, err := rid.DateTime(time.UTC)
-	if err != nil {
+// maxReplyInstances caps how many instances of one REPLY are applied to the
+// organizer's copy. Every replied occurrence that has no VEVENT of its own
+// gets one cut from the master, so an uncapped reply let one message grow a
+// stored series by as many components as it cared to name. A client answers
+// the series or a handful of occurrences; the instances past the cap are
+// ignored, and the attendee can answer them in a further reply.
+const maxReplyInstances = 100
+
+// overrideCut is one occurrence cut out of a series, with the recurrenceKey
+// of the RECURRENCE-ID that asked for it.
+type overrideCut struct {
+	key  string
+	comp *goical.Component
+}
+
+// newOverrides cuts the occurrences of master's series that rids name out as
+// VEVENTs of their own, in the order of rids; a RECURRENCE-ID the series has
+// no occurrence for yields nothing. The recurrence set is built and walked
+// once for all of them, up to the latest instant asked for: doing it per
+// RECURRENCE-ID made the cost of one message the number of instances times
+// the length of the series.
+func newOverrides(master *goical.Component, rids []*goical.Prop) []overrideCut {
+	want := map[int64]bool{}
+	var last time.Time
+	for _, rid := range rids {
+		at, err := rid.DateTime(time.UTC)
+		if err != nil {
+			continue
+		}
+		want[at.Unix()] = true
+		if at.After(last) {
+			last = at
+		}
+	}
+	if len(want) == 0 {
 		return nil
 	}
 	dtstartProp := master.Props.Get(goical.PropDateTimeStart)
@@ -226,35 +256,60 @@ func newOverride(master *goical.Component, rid *goical.Prop) *goical.Component {
 	if err != nil || set == nil {
 		return nil
 	}
-	var occ time.Time
+	found := map[int64]time.Time{}
 	next := set.Iterator()
-	for i := 0; i < maxTimeRangeScan; i++ {
+	for i := 0; i < maxTimeRangeScan && len(found) < len(want); i++ {
 		t, ok := next()
-		if !ok || t.After(at) {
+		if !ok || t.After(last) {
 			break
 		}
-		if t.Equal(at) {
-			occ = t
-			break
+		if want[t.Unix()] {
+			found[t.Unix()] = t
 		}
 	}
-	if occ.IsZero() {
+	if len(found) == 0 {
 		return nil
 	}
 	endOf, err := occurrenceEnd(master, dtstartProp, dtstart)
 	if err != nil {
 		return nil
 	}
-	ov := cloneComponent(master)
-	ov.Props.Del(goical.PropRecurrenceRule)
-	ov.Props.Del(goical.PropRecurrenceDates)
-	ov.Props.Del(goical.PropExceptionDates)
-	ov.Props.Set(occurrenceProp(goical.PropRecurrenceID, dtstartProp, occ))
-	ov.Props.Set(occurrenceProp(goical.PropDateTimeStart, dtstartProp, occ))
-	if dtend := master.Props.Get(goical.PropDateTimeEnd); dtend != nil {
-		ov.Props.Set(occurrenceProp(goical.PropDateTimeEnd, dtend, endOf(occ)))
+	var out []overrideCut
+	for _, rid := range rids {
+		at, err := rid.DateTime(time.UTC)
+		if err != nil {
+			continue
+		}
+		occ, ok := found[at.Unix()]
+		if !ok {
+			continue
+		}
+		delete(found, at.Unix()) // the same occurrence named twice is cut once
+		ov := cloneComponent(master)
+		ov.Props.Del(goical.PropRecurrenceRule)
+		ov.Props.Del(goical.PropRecurrenceDates)
+		ov.Props.Del(goical.PropExceptionDates)
+		ov.Props.Set(occurrenceProp(goical.PropRecurrenceID, dtstartProp, occ))
+		ov.Props.Set(occurrenceProp(goical.PropDateTimeStart, dtstartProp, occ))
+		if dtend := master.Props.Get(goical.PropDateTimeEnd); dtend != nil {
+			ov.Props.Set(occurrenceProp(goical.PropDateTimeEnd, dtend, endOf(occ)))
+		}
+		out = append(out, overrideCut{key: recurrenceKey(rid), comp: ov})
 	}
-	return ov
+	return out
+}
+
+// hasAttendee reports whether comp lists address as an ATTENDEE.
+func hasAttendee(comp *goical.Component, address string) bool {
+	if comp == nil {
+		return false
+	}
+	for _, att := range comp.Props.Values("ATTENDEE") {
+		if strings.EqualFold(att.Value, address) {
+			return true
+		}
+	}
+	return false
 }
 
 // occurrenceProp writes t as property name in the form of like: a DATE, a
@@ -845,6 +900,11 @@ func ProcessMessage(msg *Message, existing *goical.Calendar) (*goical.Calendar, 
 			return nil, nil
 		}
 		replier := replyInfo.attOrder[0]
+		// A reply speaks for its sender alone: one whose ATTENDEE is somebody
+		// else would set that person's answer.
+		if msg.Sender != "" && !strings.EqualFold(replier, msg.Sender) {
+			return nil, nil
+		}
 		// SCHEDULE-STATUS comes from the reply's REQUEST-STATUS, defaulting
 		// to 2.0, and a reply clears RSVP.
 		requestStatus := "2.0"
@@ -874,17 +934,34 @@ func ProcessMessage(msg *Message, existing *goical.Calendar) (*goical.Calendar, 
 				master = comp
 			}
 		}
-		for _, id := range st.order {
+		replied := st.order
+		if len(replied) > maxReplyInstances {
+			replied = replied[:maxReplyInstances]
+		}
+		// Only an attendee of the series can make it grow: a VEVENT is cut
+		// for an occurrence only when the master invites the replier. Anyone
+		// else's reply would add components that carry no answer.
+		if hasAttendee(master, replier) {
+			var missing []*goical.Prop
+			for _, id := range replied {
+				if id == "" {
+					continue
+				}
+				rid := replyInfo.instances[id].Props.Get(goical.PropRecurrenceID)
+				if byTime[recurrenceKey(rid)] == nil {
+					missing = append(missing, rid)
+				}
+			}
+			for _, cut := range newOverrides(master, missing) {
+				existing.Children = append(existing.Children, cut.comp)
+				byTime[cut.key] = cut.comp
+			}
+		}
+		for _, id := range replied {
 			target := master
 			if id != "" {
 				rid := replyInfo.instances[id].Props.Get(goical.PropRecurrenceID)
-				key := recurrenceKey(rid)
-				if target = byTime[key]; target == nil && master != nil {
-					if target = newOverride(master, rid); target != nil {
-						existing.Children = append(existing.Children, target)
-						byTime[key] = target
-					}
-				}
+				target = byTime[recurrenceKey(rid)]
 			}
 			if target == nil {
 				continue

@@ -5,6 +5,7 @@ package caldav
 import (
 	"context"
 	"encoding/xml"
+	"slices"
 	"strings"
 
 	goical "github.com/emersion/go-ical"
@@ -15,8 +16,14 @@ import (
 	"github.com/migadu/calendsd/internal/pathutil"
 )
 
-// defaultCalendarPath picks the principal's first VEVENT-capable calendar.
-func (p *SchedulePlugin) defaultCalendarPath(ctx context.Context, principalURI string) string {
+// defaultCalendarPath picks the calendar scheduling messages for the
+// principal are stored in: the first calendar of their own that accepts the
+// component type (VEVENT, VTODO). A calendar somebody shared with them is
+// never picked, although it is listed in their home: delivering there would
+// write an invitation addressed to the sharee into the sharer's calendar.
+// Nor is one that does not hold the component, which the PUT path would
+// have refused.
+func (p *SchedulePlugin) defaultCalendarPath(ctx context.Context, principalURI, component string) string {
 	_, name := pathutil.Split(principalURI)
 	home, err := p.server.Tree.NodeForPath(ctx, "calendars/"+name)
 	if err != nil {
@@ -31,11 +38,88 @@ func (p *SchedulePlugin) defaultCalendarPath(ctx context.Context, principalURI s
 		return ""
 	}
 	for _, child := range children {
-		if calNode, isCal := child.(*Calendar); isCal {
-			return "calendars/" + name + "/" + calNode.Name()
+		calNode, isCal := child.(*Calendar)
+		if !isCal || !calNode.ownedInstance() {
+			continue
 		}
+		if !slices.Contains(calNode.SupportedComponents(), strings.ToUpper(component)) {
+			continue
+		}
+		return "calendars/" + name + "/" + calNode.Name()
 	}
 	return ""
+}
+
+// principalOfAddress resolves a calendar user address to the local principal
+// it names, in either of the forms a principal advertises in its
+// calendar-user-address-set: a mailto: address or the principal's own href.
+// "" when it names none.
+func (p *SchedulePlugin) principalOfAddress(ctx context.Context, address string) string {
+	address = strings.TrimSpace(address)
+	if uri := principalForAddress(ctx, p.server, address); uri != "" {
+		return uri
+	}
+	if !strings.HasPrefix(address, "/") {
+		return ""
+	}
+	path := strings.Trim(strings.TrimPrefix(address, p.server.BaseURI), "/")
+	if !strings.HasPrefix(path, "principals/") {
+		return ""
+	}
+	node, err := p.server.Tree.NodeForPath(ctx, path)
+	if err != nil {
+		return ""
+	}
+	ph, ok := node.(acl.PrincipalHolder)
+	if !ok {
+		return ""
+	}
+	return ph.PrincipalURL()
+}
+
+// sameDomain reports whether two principals are in the same email domain.
+// A principal with no email domain is in the same domain only as itself.
+func (p *SchedulePlugin) sameDomain(ctx context.Context, a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	domain := p.principalDomain(ctx, a)
+	return domain != "" && domain == p.principalDomain(ctx, b)
+}
+
+// localRecipient returns the principal a scheduling message from sender to
+// recipient is delivered to on this server, or "" when the message has to
+// leave by the external path (iMIP).
+//
+// Unrelated customers share the server, and everything else on it is scoped
+// by email domain: listings, the principal search, free-busy, delegation.
+// Scheduling follows the same rule. A recipient in another domain than the
+// one the message is sent on behalf of is treated exactly like an address
+// that is no account here: nothing is written into their calendar or inbox,
+// and the invitation goes out by email, through the same filtering as any
+// other mail. Otherwise an invitation would land in a stranger's calendar
+// unasked, the delivery status would tell the organizer which addresses of
+// other domains are accounts, and an auto-accepting room of another domain
+// would answer whether it is free. Every place that decides between local
+// and external delivery asks here, so the two cases cannot be told apart by
+// the status either.
+//
+// The sender's domain is that of the principal the sender address names:
+// the organizer for a REQUEST or CANCEL, the attendee for a REPLY. A sender
+// that names no principal has no domain and delivers nothing locally.
+func (p *SchedulePlugin) localRecipient(ctx context.Context, sender, recipient string) string {
+	from := p.principalOfAddress(ctx, sender)
+	if from == "" {
+		return ""
+	}
+	to := principalForAddress(ctx, p.server, recipient)
+	if to == "" || !p.sameDomain(ctx, from, to) {
+		return ""
+	}
+	return to
 }
 
 // addressesForPrincipal returns a principal's calendar user addresses.
@@ -142,9 +226,14 @@ type groupMemberInfo struct{ address, name, email string }
 // principal, and if so its members' scheduling info. A principal counts as a
 // group when it carries a non-empty {DAV:}group-member-set (only groups and
 // proxy sub-principals do, and proxy sub-principals are never attendees).
-func (p *SchedulePlugin) groupMembers(ctx context.Context, address string) (members []groupMemberInfo, groupEmail string, isGroup bool) {
+//
+// Only a group in the email domain of ownerURI, the principal the object is
+// scheduled on behalf of, counts. Expansion writes the members into the
+// writer's own stored object, so expanding a group of another domain would
+// hand its member list to anyone who put the group's address on an event.
+func (p *SchedulePlugin) groupMembers(ctx context.Context, address, ownerURI string) (members []groupMemberInfo, groupEmail string, isGroup bool) {
 	uri := principalForAddress(ctx, p.server, address)
-	if uri == "" {
+	if uri == "" || !p.sameDomain(ctx, ownerURI, uri) {
 		return nil, "", false
 	}
 	node, err := p.server.Tree.NodeForPath(ctx, uri)
@@ -194,8 +283,28 @@ func (p *SchedulePlugin) groupMembers(ctx context.Context, address string) (memb
 // expand into, bounding scheduling/iMIP fan-out (mail-amplification defense).
 const maxExpandedAttendees = 250
 
-func (p *SchedulePlugin) expandGroupAttendees(ctx context.Context, cal *goical.Calendar) bool {
+func (p *SchedulePlugin) expandGroupAttendees(ctx context.Context, cal *goical.Calendar, ownerURI string) bool {
 	changed := false
+	// Each address is resolved once per object. The same attendees repeat on
+	// every override of a series, and the member cap below only limits what
+	// is added, not what is looked up: without the memo an object with many
+	// components cost a principal lookup, and for a group a load of every
+	// member, per ATTENDEE line.
+	type lookup struct {
+		members    []groupMemberInfo
+		groupEmail string
+		isGroup    bool
+	}
+	memo := map[string]lookup{}
+	groupMembers := func(address string) ([]groupMemberInfo, string, bool) {
+		key := strings.ToLower(strings.TrimSpace(address))
+		l, known := memo[key]
+		if !known {
+			l.members, l.groupEmail, l.isGroup = p.groupMembers(ctx, address, ownerURI)
+			memo[key] = l
+		}
+		return l.members, l.groupEmail, l.isGroup
+	}
 	for _, comp := range cal.Children {
 		if comp.Name != goical.CompEvent {
 			continue
@@ -212,7 +321,7 @@ func (p *SchedulePlugin) expandGroupAttendees(ctx context.Context, cal *goical.C
 			if atts[i].Params.Get("CUTYPE") == "X-SERVER-GROUP" {
 				continue // already expanded
 			}
-			members, groupEmail, isGroup := p.groupMembers(ctx, atts[i].Value)
+			members, groupEmail, isGroup := groupMembers(atts[i].Value)
 			if !isGroup {
 				continue
 			}

@@ -130,6 +130,26 @@ func (p *SchedulePlugin) freeBusyOutboxRequest(w http.ResponseWriter, r *http.Re
 		idProps = appendPropLine(idProps, org)
 	}
 
+	// Each recipient is answered once, and no more of them than one object
+	// may invite. Every answer loads and expands a principal's calendars, so
+	// a request repeating one ATTENDEE, or listing thousands, bought that
+	// work and a response of that size for the price of a line each.
+	var recipients []goical.Prop
+	seen := map[string]bool{}
+	for _, att := range vfb.Props.Values("ATTENDEE") {
+		key := strings.ToLower(strings.TrimSpace(att.Value))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		recipients = append(recipients, att)
+	}
+	if limit := effectiveMaxAttendees(p.MaxAttendees); len(recipients) > limit {
+		e := dav.ErrForbidden("The free-busy request names %d attendees; this server answers at most %d per request (CALDAV:max-attendees-per-instance)", len(recipients), limit)
+		e.Precondition = []xml.Name{maxAttendeesPrecondition}
+		return e
+	}
+
 	var resp scheduleResponseXML
 	// The per-recipient aggregation below skips calendars the requester
 	// holds no read-free-busy on, so it needs the same checker.
@@ -137,7 +157,7 @@ func (p *SchedulePlugin) freeBusyOutboxRequest(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return err
 	}
-	for _, att := range vfb.Props.Values("ATTENDEE") {
+	for _, att := range recipients {
 		status := "2.0;Success"
 		var fbData string
 		principal := principalForAddress(r.Context(), p.server, att.Value)
