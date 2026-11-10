@@ -137,7 +137,7 @@ test('loadQuota PROPFINDs the calendar home at Depth 0 for the two quota props',
     assert.equal(calls[0].method, 'PROPFIND');
     assert.equal(calls[0].url, '/calendars/bob/');
     assert.equal(calls[0].headers.Depth, '0');
-    assert.match(calls[0].body, /<d:prop><d:quota-used-bytes\/><d:quota-available-bytes\/><\/d:prop>/);
+    assert.match(calls[0].body, /<d:prop><d:quota-used-bytes\/><d:quota-available-bytes\/><srv:quota-limit-bytes\/><\/d:prop>/);
     assert.deepEqual(q, { used: MB, available: 49 * MB, limit: 50 * MB });
     assert.deepEqual(state.quota, q);
     assert.equal(events, 1);
@@ -225,4 +225,20 @@ test('DavError keeps the generic messages for everything else', () => {
   const conflict = new DavError({ status: 412, text: '' });
   assert.equal(conflict.conflict, true);
   assert.equal(conflict.quota, '');
+});
+
+test('parseQuota: the server-stated limit is used, also when nothing is available', () => {
+  const stated = (used, available) => {
+    const m = props({ 'quota-used-bytes': String(used), 'quota-available-bytes': String(available) });
+    m.set('{urn:x-calserver}quota-limit-bytes', { textContent: String(50 * MB) });
+    return quota.parseQuota(m);
+  };
+  // Over the limit: used + available would be the usage, not the limit.
+  const over = stated(52 * MB, 0);
+  assert.deepEqual(over, { used: 52 * MB, available: 0, limit: 50 * MB });
+  assert.equal(quota.quotaLevel(over), 'full');
+  assert.equal(quota.quotaText(over), '52 MB of 50 MB used');
+  assert.equal(quota.quotaFraction(over), 1);
+  // Below it the stated figure and the sum agree.
+  assert.equal(stated(10 * MB, 40 * MB).limit, 50 * MB);
 });

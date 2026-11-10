@@ -21,6 +21,8 @@ export const NS = {
   // calclient's own namespace, for app-private dead properties (e.g. the
   // synced user-preferences blob). Other DAV clients round-trip it untouched.
   x: 'https://calclient.app/ns',
+  // The server's own extension properties (the storage limit).
+  srv: 'urn:x-calserver',
 };
 
 // ---- session -------------------------------------------------------------
@@ -94,7 +96,7 @@ function record(method, path, reqHeaders, reqBody, res, error) {
 
 // ---- XML building --------------------------------------------------------
 
-const XMLNS = `xmlns:d="${NS.d}" xmlns:c="${NS.c}" xmlns:card="${NS.card}" xmlns:cs="${NS.cs}" xmlns:a="${NS.a}" xmlns:s="${NS.s}" xmlns:x="${NS.x}"`;
+const XMLNS = `xmlns:d="${NS.d}" xmlns:c="${NS.c}" xmlns:card="${NS.card}" xmlns:cs="${NS.cs}" xmlns:a="${NS.a}" xmlns:s="${NS.s}" xmlns:x="${NS.x}" xmlns:srv="${NS.srv}"`;
 
 // props: array of prefixed names like 'd:displayname', 'cs:getctag'.
 export function propfindBody(props) {

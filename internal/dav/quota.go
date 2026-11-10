@@ -68,4 +68,19 @@ func HandleQuotaProps(pf *PropFind, q *quota.Enforcer, owner string) {
 		}
 		return strconv.FormatInt(limit.Available(usage.Bytes), 10)
 	})
+	// The limit itself. RFC 4331 has no property for it: a client adds
+	// used and available, which stops working exactly when it matters,
+	// since a user at or over the limit has 0 available and the sum is
+	// then their usage, not their limit. Served on request only, with the
+	// two above; an unlimited owner has none.
+	pf.Handle(QuotaLimitName, func() any {
+		if !status() || limit.Unlimited() {
+			return nil
+		}
+		return strconv.FormatInt(limit.MaxBytes, 10)
+	})
 }
+
+// QuotaLimitName is the calendsd extension property carrying a user's
+// storage limit in bytes, next to the RFC 4331 pair.
+var QuotaLimitName = xml.Name{Space: "urn:x-calserver", Local: "quota-limit-bytes"}

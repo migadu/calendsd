@@ -320,6 +320,14 @@ func TestQuotaProperties(t *testing.T) {
 			t.Errorf("alice on %s: used %d, available %d; want 2500 and 2500", path, used, available)
 		}
 	}
+	// The limit is served next to them when asked for, so a client can
+	// still show it once nothing is available.
+	stated := davAs(t, f.db, limits, qAlice, "PROPFIND", "/calendars/alice/",
+		`<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:q="urn:x-calserver"><d:prop><q:quota-limit-bytes/></d:prop></d:propfind>`,
+		"Depth", "0", "Content-Type", "application/xml")
+	if !regexp.MustCompile(`quota-limit-bytes[^>]*>5000<`).MatchString(stated.Body.String()) {
+		t.Errorf("alice's limit was not served as 5000:\n%s", stated.Body.String())
+	}
 	// Bob: his own 300 on his home and his calendar; nothing on the
 	// calendar alice shares with him, which counts for her.
 	for _, path := range []string{"/calendars/bob/", "/calendars/bob/default/"} {
