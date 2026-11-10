@@ -23,6 +23,14 @@ func proxyServer(t *testing.T, backend *acl.MemoryBackend, loginAs string) *dav.
 	return srv
 }
 
+// withEmail is a principal with an email address: delegation is scoped to
+// the owner's email domain, so a delegate needs one.
+func withEmail(uri, email string) acl.Principal {
+	return acl.Principal{URI: uri, Props: map[xmlName]any{
+		{Space: "http://sabredav.org/ns", Local: "email-address"}: email,
+	}}
+}
+
 func do(t *testing.T, srv *dav.Server, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -40,8 +48,8 @@ func do(t *testing.T, srv *dav.Server, method, path, body string) *httptest.Resp
 func TestCalendarProxyDelegation(t *testing.T) {
 	backend := &acl.MemoryBackend{
 		Principals: []acl.Principal{
-			{URI: "principals/user1"},
-			{URI: "principals/user2"},
+			withEmail("principals/user1", "user1@example.org"),
+			withEmail("principals/user2", "user2@example.org"),
 			{URI: "principals/user1/calendar-proxy-read"},
 			{URI: "principals/user1/calendar-proxy-write"},
 		},
@@ -85,8 +93,12 @@ func TestCalendarProxyDelegation(t *testing.T) {
 // namespace may carry any prefix, and an href outside the server fails.
 func TestProxyGroupMemberSetResolvesHrefs(t *testing.T) {
 	backend := &acl.MemoryBackend{
-		Principals: []acl.Principal{{URI: "principals/user1"}, {URI: "principals/user2"}, {URI: "principals/user 3"}},
-		Groups:     map[string][]string{},
+		Principals: []acl.Principal{
+			withEmail("principals/user1", "user1@example.org"),
+			withEmail("principals/user2", "user2@example.org"),
+			withEmail("principals/user 3", "user3@example.org"),
+		},
+		Groups: map[string][]string{},
 	}
 	root := mock.NewCollection("root")
 	pc := acl.NewPrincipalCollection(backend, "principals")

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -158,12 +159,49 @@ func (p *Plugin) PrePropPatch(ctx context.Context, _ string, node dav.Node, pp *
 		if err != nil || len(members) > maxProxyMembers {
 			return nil, false
 		}
+		if !p.mayDelegateTo(ctx, proxy, members) {
+			return nil, false
+		}
 		if err := proxy.backend.SetGroupMemberSet(ctx, proxy.uri, members); err != nil {
 			return nil, false
 		}
 		return nil, true
 	})
 	return nil
+}
+
+// mayDelegateTo reports whether members is a member list the requester may
+// give proxy. A delegate has to be a principal of the owner's own email
+// domain, the scope listings, the directory search and free-busy already
+// have: otherwise any user could make any account on the server their
+// delegate, unasked, and learn from the answer whether that account exists.
+// A principal that does not exist has no domain, so it is refused the same
+// way as one of another domain. Members the group already has may stay, so
+// a delegation made before this rule does not block editing the list; it
+// just cannot be made anew. Admins are not restricted.
+func (p *Plugin) mayDelegateTo(ctx context.Context, proxy *ProxyPrincipalNode, members []string) bool {
+	if slices.Contains(p.AdminPrincipals, dav.Principal(ctx)) {
+		return true
+	}
+	var existing []string
+	loaded := false
+	ownerDomain := p.principalEmailDomain(ctx, proxy.Owner())
+	for _, member := range members {
+		if ownerDomain != "" && p.principalEmailDomain(ctx, member) == ownerDomain {
+			continue
+		}
+		if !loaded {
+			var err error
+			if existing, err = proxy.GroupMemberSet(ctx); err != nil {
+				return false
+			}
+			loaded = true
+		}
+		if !slices.Contains(existing, member) {
+			return false
+		}
+	}
+	return true
 }
 
 // parseHrefs resolves the {DAV:}href elements of a PROPPATCH value (a

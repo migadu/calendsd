@@ -111,3 +111,57 @@ func TestProxyMemberListIsBounded(t *testing.T) {
 		t.Errorf("201 members accepted: %d\n%s", rec.Code, rec.Body.String())
 	}
 }
+
+// A delegate must share the owner's email domain. An account of another
+// domain and one that does not exist are refused alike, so the answer says
+// nothing about which accounts exist; a delegation that predates the rule
+// may stay when the list is edited.
+func TestDelegatesAreScopedToTheOwnersDomain(t *testing.T) {
+	const group = "principals/user1/calendar-proxy-read"
+	backend := &acl.MemoryBackend{
+		Principals: []acl.Principal{
+			withEmail("principals/user1", "user1@example.org"),
+			withEmail("principals/user2", "user2@example.org"),
+			withEmail("principals/outsider", "outsider@elsewhere.example"),
+			withEmail("principals/legacy", "legacy@elsewhere.example"),
+			{URI: "principals/noemail"},
+			{URI: group},
+			{URI: "principals/admin"},
+		},
+		Groups: map[string][]string{group: {"principals/legacy"}},
+	}
+	set := func(loginAs string, members ...string) string {
+		t.Helper()
+		var hrefs strings.Builder
+		for _, m := range members {
+			hrefs.WriteString("<d:href>/" + m + "/</d:href>")
+		}
+		return do(t, proxyServer(t, backend, loginAs), "PROPPATCH", "/"+group+"/",
+			`<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:"><d:set><d:prop>`+
+				`<d:group-member-set>`+hrefs.String()+`</d:group-member-set>`+
+				`</d:prop></d:set></d:propertyupdate>`).Body.String()
+	}
+	for _, refused := range []string{"principals/outsider", "principals/nobody", "principals/noemail"} {
+		if body := set("principals/user1", "principals/user2", refused); !strings.Contains(body, "403") {
+			t.Errorf("delegate %s accepted:\n%s", refused, body)
+		}
+	}
+	if got := backend.Groups[group]; len(got) != 1 || got[0] != "principals/legacy" {
+		t.Fatalf("a refused PROPPATCH changed the members to %v", got)
+	}
+	// Same domain is fine, and the earlier cross-domain member may stay.
+	if body := set("principals/user1", "principals/user2", "principals/legacy"); strings.Contains(body, "403") {
+		t.Fatalf("same-domain delegate plus an existing member refused:\n%s", body)
+	}
+	// Once removed, it cannot be added back.
+	if body := set("principals/user1", "principals/user2"); strings.Contains(body, "403") {
+		t.Fatalf("removing the legacy member refused:\n%s", body)
+	}
+	if body := set("principals/user1", "principals/user2", "principals/legacy"); !strings.Contains(body, "403") {
+		t.Errorf("a removed cross-domain delegate was added back:\n%s", body)
+	}
+	// An admin is not restricted.
+	if body := set("principals/admin", "principals/outsider"); strings.Contains(body, "403") {
+		t.Errorf("admin refused:\n%s", body)
+	}
+}
