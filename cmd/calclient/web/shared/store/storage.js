@@ -176,17 +176,30 @@ export function describeCalendarObject(text, href, calHref, etag) {
 
 // ---- the scan: requests ---------------------------------------------------
 
-// sharePrivileges learns, in one Depth:1 PROPFIND of my calendar home, on
-// which calendars I hold {DAV:}share (see ownedCalendars). Null when the
-// request fails or no calendar reports the privilege at all — a server that
-// does not expose it must not make every calendar look shared-in.
+// sharePrivileges learns, in one Depth:1 PROPFIND of my calendar home, which
+// calendars are mine (see ownedCalendars): a map of href → owned, or null
+// when it could not be learned.
+//
+// The server reports the account's quota on the collections that count
+// toward it and on no other, so a calendar carrying {DAV:}quota-used-bytes
+// is one of mine. That is the signal to go by: it is the server's own
+// statement of what it counts. Where no calendar carries it (quotas switched
+// off, an older server) the {DAV:}share privilege stands in, which the
+// owner's view alone grants — but an administrator holds every privilege on
+// everything, so it cannot be the first choice. Null when neither is
+// reported at all: a server that exposes neither must not make every
+// calendar look shared-in.
 async function sharePrivileges() {
   try {
-    const r = await dav.propfind(state.calHome, ['d:current-user-privilege-set'], '1');
+    const r = await dav.propfind(state.calHome, ['d:quota-used-bytes', 'd:current-user-privilege-set'], '1');
     if (r.status !== 207) return null;
-    const map = new Map(dav.msResponses(r.xml).map(x => [x.href,
+    const responses = dav.msResponses(r.xml).filter(x => x.href !== state.calHome);
+    const counted = new Map(responses.map(x => [x.href,
+      !!x.props.get(key(NS.d, 'quota-used-bytes'))?.textContent?.trim()]));
+    if ([...counted.values()].some(Boolean)) return counted;
+    const shareable = new Map(responses.map(x => [x.href,
       dav.privilegeNames(x.props.get(key(NS.d, 'current-user-privilege-set'))).includes('d:share')]));
-    return [...map.values()].some(Boolean) ? map : null;
+    return [...shareable.values()].some(Boolean) ? shareable : null;
   } catch { return null; }
 }
 

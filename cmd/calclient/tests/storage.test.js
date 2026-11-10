@@ -272,7 +272,7 @@ function account() {
     // The quota and the privilege PROPFIND both go to the home; the request
     // body says which one is being answered.
     if (method === 'PROPFIND' && url === '/calendars/bob/') {
-      if (/quota-used-bytes/.test(asked)) return { body: multistatus(response(url, '<d:quota-used-bytes>6291456</d:quota-used-bytes>')) };
+      if (!/current-user-privilege-set/.test(asked)) return { body: multistatus(response(url, '<d:quota-used-bytes>6291456</d:quota-used-bytes>')) };
       return { body: multistatus(response(url, priv(false)), response('/calendars/bob/work/', priv(true)),
         response('/calendars/bob/ro-share/', priv(false)), response('/calendars/bob/rw-share/', priv(false))) };
     }
@@ -419,4 +419,24 @@ test('the contact listing asks for getcontentlength and each model carries its s
   const byName = Object.fromEntries(state.contacts.map(c => [c.fn, c.size]));
   assert.deepEqual(byName, { Ada: 1258291, Bo: 0 });                     // a server sending none: 0, no chip
   assert.deepEqual(storage.largeContacts(state.contacts).map(c => c.fn), ['Ada']);
+});
+
+test('scanStorage goes by which calendars report the quota, not by the share privilege', async () => {
+  // An administrator holds every privilege on everything, {DAV:}share on a
+  // calendar shared to them included; the server reports the account's quota
+  // only on the collections that count toward it.
+  const base = account();
+  const all = (quota = false) => `${quota ? '<d:quota-used-bytes>10</d:quota-used-bytes>' : ''
+  }<d:current-user-privilege-set><d:privilege><d:share/></d:privilege></d:current-user-privilege-set>`;
+  const calls = stubFetch((method, url, asked) => {
+    if (method === 'PROPFIND' && url === '/calendars/bob/' && /current-user-privilege-set/.test(asked)) {
+      return { body: multistatus(response(url, all(true)), response('/calendars/bob/work/', all(true)),
+        response('/calendars/bob/ro-share/', all()), response('/calendars/bob/rw-share/', all())) };
+    }
+    return base(method, url, asked);
+  });
+  await storage.scanStorage();
+  const sized = calls.filter(c => c.method === 'PROPFIND' && /getcontentlength/.test(c.body)).map(c => c.url);
+  assert.ok(sized.includes('/calendars/bob/work/'));
+  assert.ok(!sized.includes('/calendars/bob/rw-share/'), 'a calendar shared to me was counted as mine');
 });
