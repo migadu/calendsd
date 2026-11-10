@@ -24,6 +24,7 @@ import (
 	"net/mail"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -91,6 +92,73 @@ const ShareNotifyWorker = "share_notify"
 // shareCommentMax caps the sharer's comment in the email (runes).
 const shareCommentMax = 500
 
+// shareNameMax caps the sharer's display name and the calendar name in the
+// email (runes each).
+const shareNameMax = 80
+
+// Share notices are rate-limited per owner. A set/remove/set cycle makes a
+// new share each time, and each used to send a new mail, so anyone could
+// mail a colleague without limit from the server's address. One notice per
+// (owner, sharee, calendar) in shareNoticeInterval covers the legitimate
+// case, where a second notice for the same share says nothing new; the daily
+// total bounds what one account can send across sharees and calendars, and
+// equals MaxSharees so sharing one calendar as widely as allowed still
+// notifies everyone.
+//
+// The limiter is in process memory: it resets on restart and each server
+// process counts on its own.
+const (
+	shareNoticeInterval = 24 * time.Hour
+	shareNoticeDailyMax = MaxSharees
+)
+
+// shareLimiter is the in-process state behind those limits. The zero value
+// is ready to use.
+type shareLimiter struct {
+	mu sync.Mutex
+	// last is when a notice was last let through per owner|sharee|calendar.
+	last map[string]time.Time
+	// sent holds the times of each owner's notices within the interval.
+	sent map[string][]time.Time
+}
+
+// allow reports whether a notice from owner to principal for calendarID may
+// go out at now, and counts it when it may.
+func (l *shareLimiter) allow(owner, principal, calendarID string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := now.Add(-shareNoticeInterval)
+	if l.last == nil {
+		l.last, l.sent = map[string]time.Time{}, map[string][]time.Time{}
+	}
+	// Forget what has aged out, so the maps hold a day of notices and no more.
+	for k, t := range l.last {
+		if !t.After(cutoff) {
+			delete(l.last, k)
+		}
+	}
+	for k, times := range l.sent {
+		kept := times[:0]
+		for _, t := range times {
+			if t.After(cutoff) {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == 0 {
+			delete(l.sent, k)
+		} else {
+			l.sent[k] = kept
+		}
+	}
+	key := owner + "|" + principal + "|" + calendarID
+	if _, recent := l.last[key]; recent || len(l.sent[owner]) >= shareNoticeDailyMax {
+		return false
+	}
+	l.last[key] = now
+	l.sent[owner] = append(l.sent[owner], now)
+	return true
+}
+
 // ShareMailer implements ShareNotifier over the relay Mailer and the durable
 // queue. Every dependency is optional in the sense that a missing one skips
 // the email with a metered reason; none is ever a request failure.
@@ -115,8 +183,11 @@ type ShareMailer struct {
 	Durable ShareQueue
 	Metrics *metrics.Set
 	Logger  *slog.Logger
-	// Now stamps the Date header; nil uses time.Now (tests pin it).
+	// Now stamps the Date header and drives the rate limit; nil uses time.Now
+	// (tests pin it).
 	Now func() time.Time
+
+	limiter shareLimiter
 }
 
 // shareJob is one durable notice's args (JSONB). No secret. The queue adds
@@ -175,6 +246,12 @@ func (m *ShareMailer) NotifyShare(r *http.Request, n ShareNotice) {
 		return
 	}
 	job.Mailbox = mailbox
+	// Checked last, so a share that would not have been mailed anyway (policy
+	// off, a resource) does not use up the owner's allowance.
+	if !m.limiter.allow(job.Owner, job.Principal, job.CalendarID, m.now()) {
+		m.record(job, &shareSkip{outcome: "rate_limited"})
+		return
+	}
 
 	if m.Durable == nil {
 		// No queue: the same validation and framing the worker runs, once.
@@ -348,8 +425,12 @@ func (m *ShareMailer) attrs(job shareJob) []any {
 // mime encoding (RFC 2047), which also neutralizes CR/LF; the body is plain
 // text with no text/calendar part — there is no event to add.
 func (m *ShareMailer) frame(job shareJob, inst *SharedInstance, owner *acl.Principal, mailbox string) []byte {
+	// The sharer's display name and the calendar's name are free text the
+	// sharer controls, and both go into the From name, the subject and the
+	// first sentence of a mail sent from the server's own address. Capping
+	// them keeps a name from being used as the message.
 	ownerEmail, ownerOK := validMailbox(sharePrincipalEmail(owner))
-	ownerName := oneLine(sharePrincipalName(owner))
+	ownerName := truncateRunes(oneLine(sharePrincipalName(owner)), shareNameMax)
 	if ownerName == "" {
 		if ownerOK {
 			ownerName = ownerEmail
@@ -357,7 +438,7 @@ func (m *ShareMailer) frame(job shareJob, inst *SharedInstance, owner *acl.Princ
 			ownerName = strings.TrimPrefix(inst.OwnerPrincipal, "principals/")
 		}
 	}
-	calName := oneLine(inst.CalendarName)
+	calName := truncateRunes(oneLine(inst.CalendarName), shareNameMax)
 	if calName == "" {
 		calName = inst.URI
 	}
@@ -387,17 +468,22 @@ func (m *ShareMailer) frame(job shareJob, inst *SharedInstance, owner *acl.Princ
 	}
 	var body []string
 	body = append(body, fmt.Sprintf("%s shared the calendar \u201c%s\u201d with you.", who, calName), access, "")
-	if c := strings.TrimSpace(job.Comment); c != "" {
-		body = append(body, strings.Split(normalizeNewlines(c), "\n")...)
-		body = append(body, "")
-	}
 	body = append(body,
 		"Open it: "+shareLink(m.WebURL, inst.URI),
 		"",
 		"It's already in your calendar list. If you don't want it, open the",
 		"invitations panel (bell icon) and choose Decline.",
 	)
-	return []byte(strings.Join(headers, "\r\n") + "\r\n\r\n" + strings.Join(body, "\r\n") + "\r\n")
+	// The sharer's comment comes last and quoted. Above the link, unmarked, it
+	// read as the server's own text, so a comment carrying a link of its own
+	// passed for the genuine one.
+	if c := strings.TrimSpace(job.Comment); c != "" {
+		body = append(body, "", fmt.Sprintf("%s wrote (this text is theirs, not from the calendar service):", ownerName))
+		for _, line := range strings.Split(normalizeNewlines(c), "\n") {
+			body = append(body, "> "+line)
+		}
+	}
+	return []byte(joinHeaders(headers) + "\r\n\r\n" + strings.Join(body, "\r\n") + "\r\n")
 }
 
 // shareLink is calclient's deep link to the sharee's copy of the calendar.

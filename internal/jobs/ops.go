@@ -156,30 +156,26 @@ UPDATE jobs SET state='available', scheduled_at=now(), attempt=0, attempted_at=N
  WHERE id=$1`)
 }
 
-// ErrNewerPending is returned when re-queueing a latest-wins job (one enqueued
-// with Queue.EnqueueLatest) whose key already has a pending job of the same or
-// a newer generation: that job supersedes this one, and only one may be
-// pending (jobs_latest_ix).
+// ErrNewerPending is returned when re-queueing a job whose coalesce identity
+// already has a pending job of the same or a newer revision (a latest-wins
+// job's generation, an iMIP job's SEQUENCE and DTSTAMP): that job supersedes
+// this one, and only one may be pending (jobs_latest_ix, jobs_coalesce_ix).
 var ErrNewerPending = errors.New("a newer job for the same key is already pending and supersedes this one")
 
 // requeue runs a re-queue UPDATE ($1 = id) in a transaction that first locks
 // the row, refuses a completed or executing job (ErrJobCompleted /
-// ErrJobExecuting), and reconciles a latest-wins job with its key's pending
-// sibling the way the queue's own retry does (reconcileSibling): a sibling of
-// the same or a newer generation wins (ErrNewerPending); an older one is
-// retired as superseded.
+// ErrJobExecuting), and reconciles the job with the pending sibling of its
+// coalesce identity the way the queue's own retry does (reconcilePending): a
+// sibling of the same or a newer revision wins (ErrNewerPending); an older one
+// is retired as superseded.
 func (o *Ops) requeue(ctx context.Context, id int64, update string) error {
 	tx, err := o.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var worker, state string
-	var key sql.NullString
-	var gen sql.NullInt64
-	err = tx.QueryRowContext(ctx, `
-SELECT worker, state, args->>'coalesce_key', (args->>'generation')::bigint FROM jobs WHERE id = $1 FOR UPDATE`,
-		id).Scan(&worker, &state, &key, &gen)
+	var state string
+	err = tx.QueryRowContext(ctx, `SELECT state FROM jobs WHERE id = $1 FOR UPDATE`, id).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNoJob
 	}
@@ -192,15 +188,12 @@ SELECT worker, state, args->>'coalesce_key', (args->>'generation')::bigint FROM 
 	case "executing":
 		return ErrJobExecuting
 	}
-	if key.Valid {
-		superseded, err := reconcileSibling(ctx, tx, worker, key.String, id, gen.Int64,
-			"superseded by a newer generation re-queued via calctl")
-		if err != nil {
-			return err
-		}
-		if superseded {
-			return ErrNewerPending
-		}
+	superseded, err := reconcilePending(ctx, tx, id, "superseded by a newer generation re-queued via calctl")
+	if err != nil {
+		return err
+	}
+	if superseded {
+		return ErrNewerPending
 	}
 	if _, err := tx.ExecContext(ctx, update, id); err != nil {
 		return err

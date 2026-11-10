@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -187,6 +188,10 @@ func applyShareeChanges(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, f
 	// alias of theirs in the same POST must leave the share they were just
 	// granted (the stale alias still names their row).
 	granted := map[int64]bool{}
+	// The roster's size as this request leaves it, checked against
+	// caldav.MaxSharees once a row was added. It is counted here, under the
+	// calendar's sharing lock, so concurrent requests cannot each pass.
+	total, added := len(current), false
 	for _, sharee := range final {
 		match := matchSharee(current, sharee)
 
@@ -210,6 +215,16 @@ func applyShareeChanges(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, f
 				if _, err := tx.ExecContext(ctx,
 					`DELETE FROM calendarinstances WHERE id = $1 AND access IN (2, 3)`, rowID); err != nil {
 					return nil, err
+				}
+				total--
+				// The share is gone, so the invitation in the sharee's inbox
+				// goes with it; it used to stay there for good.
+				for _, r := range current {
+					if r.id == rowID && r.principal != "" {
+						if err := deleteShareNotification(ctx, tx, id.Calendar, r.principal); err != nil {
+							return nil, err
+						}
+					}
 				}
 			}
 			continue
@@ -258,6 +273,16 @@ UPDATE calendarinstances
 			continue
 		}
 
+		// An address that names no principal is never stored anew. It used to
+		// get a row with a NULL principal and an "invalid" status, which let
+		// the owner tell from the roster whether an address is an account
+		// here, and let a request store rows without limit. Rows of that kind
+		// made earlier are still matched above, so they can be read, updated
+		// and removed.
+		if sharee.Principal == "" {
+			continue
+		}
+
 		// New sharee: clone the owner's instance (its displayname, description,
 		// order, color, timezone) into a fresh row keyed to the sharee.
 		uri, err := newUUID()
@@ -281,13 +306,28 @@ RETURNING id, uri`,
 			return nil, err
 		}
 		granted[instanceID] = true
+		total, added = total+1, true
 		changes = append(changes, caldav.ShareChange{
 			Href: sharee.Href, Principal: sharee.Principal,
 			InstanceID: instanceID, InstanceURI: instanceURI,
 			Access: sharee.Access, Comment: sharee.Comment, Created: true,
 		})
 	}
+	// Only a request that adds a sharee is refused, so a calendar already over
+	// the cap can still have sharees changed and removed.
+	if added && total > caldav.MaxSharees {
+		return nil, caldav.TooManySharees()
+	}
 	return changes, nil
+}
+
+// deleteShareNotification removes the invite notification a share left in
+// the sharee's inbox (caldav.NotificationID).
+func deleteShareNotification(ctx context.Context, tx *sql.Tx, calendarID, principal string) error {
+	_, err := tx.ExecContext(ctx,
+		`DELETE FROM notifications WHERE principaluri = $1 AND entryid = $2`,
+		principal, caldav.NotificationID(calendarID, principal))
+	return err
 }
 
 // SharedInstance returns principal's current instance of a shared calendar,
@@ -382,8 +422,11 @@ func (b *CalDAV) ShareReply(ctx context.Context, principalURI, href string, stat
 		}
 
 		if status == caldav.InviteDeclined {
-			_, err := tx.ExecContext(ctx, `DELETE FROM calendarinstances WHERE id = $1`, instanceID)
-			return err
+			if _, err := tx.ExecContext(ctx, `DELETE FROM calendarinstances WHERE id = $1`, instanceID); err != nil {
+				return err
+			}
+			// A declined invitation is answered: take it out of the inbox.
+			return deleteShareNotification(ctx, tx, strconv.FormatInt(calendarID, 10), principalURI)
 		}
 
 		if _, err := tx.ExecContext(ctx,

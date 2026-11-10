@@ -56,10 +56,14 @@ func TestUpdateInvitesReportsCommittedChanges(t *testing.T) {
 		t.Fatalf("alias = %+v", c)
 	}
 
-	// Unresolved address: reported, but with no principal.
-	c = onlyChange(t, mustUpdate(t, backend, calID, caldav.Sharee{Href: danHref, Access: caldav.AccessRead}))
-	if c.Principal != "" || !c.Created {
-		t.Fatalf("unresolved = %+v", c)
+	// Unresolved address: nothing is stored and nothing reported. (It used to
+	// get a row with no principal, which showed the owner that the address is
+	// not an account here.)
+	if changes := mustUpdate(t, backend, calID, caldav.Sharee{Href: danHref, Access: caldav.AccessRead}); len(changes) != 0 {
+		t.Fatalf("unresolved address reported %+v", changes)
+	}
+	if n := countRows(t, backend, `share_href = '`+danHref+`'`); n != 0 {
+		t.Fatalf("unresolved address stored %d row(s), want none", n)
 	}
 
 	// Removal reports nothing and drops the row.
@@ -113,15 +117,31 @@ func TestUpdateInvitesNormalizesTheRequest(t *testing.T) {
 	}
 }
 
-// TestUpdateInvitesUnresolvedBecomesLocal: an invite recorded as invalid that
-// later resolves is bound to its principal in place, and reported Created —
-// it is the first usable share for that person.
+// unresolvedRow stores a sharee row with no principal, as share requests made
+// before unresolved addresses stopped being stored left behind, and returns
+// its instance id.
+func unresolvedRow(t *testing.T, backend *storage.CalDAV, calID caldav.CalendarID, href string) int64 {
+	t.Helper()
+	var id int64
+	if err := backend.DB.QueryRow(`
+INSERT INTO calendarinstances (calendarid, principaluri, access, uri, share_href, share_invitestatus)
+VALUES ($1, NULL, $2, 'legacy-' || md5($3), $3, $4) RETURNING id`,
+		calID.Calendar, caldav.AccessRead, href, caldav.InviteInvalid).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// TestUpdateInvitesUnresolvedBecomesLocal: an invite recorded as invalid (by
+// a request made before such addresses stopped being stored) that later
+// resolves is bound to its principal in place, and reported Created — it is
+// the first usable share for that person.
 func TestUpdateInvitesUnresolvedBecomesLocal(t *testing.T) {
 	backend := sharingDB(t, "calserver_share_resolve")
 	calID := ownerCalID(t, backend)
 
 	const erinHref = "mailto:erin@example.org"
-	pending := onlyChange(t, mustUpdate(t, backend, calID, caldav.Sharee{Href: erinHref, Access: caldav.AccessRead}))
+	pending := caldav.ShareChange{InstanceID: unresolvedRow(t, backend, calID, erinHref)}
 
 	if _, err := backend.DB.Exec(
 		`INSERT INTO principals (uri, email, displayname) VALUES ('principals/erin', 'erin@example.org', 'Erin')`); err != nil {

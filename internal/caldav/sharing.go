@@ -7,9 +7,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/dav"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 )
@@ -44,7 +46,11 @@ type SharingSupport interface {
 	// UpdateInvites applies a {cs}share request and reports the committed
 	// result: at most one ShareChange per sharee instance the request leaves
 	// in place (removals report nothing). It returns changes only after the
-	// write committed.
+	// write committed. An entry with no Principal only ever matches a sharee
+	// already stored under its address: it never adds one. A request that
+	// would leave more than MaxSharees sharees is refused whole with
+	// TooManySharees. Removing a sharee also removes the invite notification
+	// (NotificationID) from their inbox, where the backend keeps one.
 	UpdateInvites(ctx context.Context, id CalendarID, sharees []Sharee) ([]ShareChange, error)
 	Invites(ctx context.Context, id CalendarID) ([]Sharee, error)
 }
@@ -91,6 +97,8 @@ func (m *MockSharingBackend) UpdateInvites(ctx context.Context, id CalendarID, s
 		m.Shares = map[CalendarID][]Sharee{}
 	}
 	var changes []ShareChange
+	added := false
+	before := slices.Clone(m.Shares[id]) // restored if the request is refused
 	for _, sharee := range finalSharees(sharees, "") {
 		existing := -1
 		for i, cur := range m.Shares[id] {
@@ -101,16 +109,27 @@ func (m *MockSharingBackend) UpdateInvites(ctx context.Context, id CalendarID, s
 		sharee.InviteStatus = InviteNoResponse
 		switch {
 		case sharee.Access == AccessNoAccess && existing >= 0:
+			// The share is gone, so its invitation is too.
+			if gone := m.Shares[id][existing].Principal; gone != "" {
+				m.DeleteNotification(ctx, gone, NotificationID(id.Calendar, gone))
+			}
 			m.Shares[id] = append(m.Shares[id][:existing], m.Shares[id][existing+1:]...)
 		case sharee.Access == AccessNoAccess:
 		case existing >= 0:
 			created := m.Shares[id][existing].Principal == "" && sharee.Principal != ""
 			m.Shares[id][existing] = sharee
 			changes = append(changes, m.change(id, sharee, created))
+		case sharee.Principal == "":
+			// An address that names no principal is never stored anew.
 		default:
 			m.Shares[id] = append(m.Shares[id], sharee)
 			changes = append(changes, m.change(id, sharee, true))
+			added = true
 		}
+	}
+	if added && len(m.Shares[id]) > MaxSharees {
+		m.Shares[id] = before
+		return nil, TooManySharees()
 	}
 	return changes, nil
 }
@@ -244,10 +263,16 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 	if err != nil {
 		return dav.ErrBadRequest("%s", err)
 	}
-	// Resolve local principals by calendar user address.
-	for i := range sharees {
-		sharees[i].Principal = principalForAddress(r.Context(), p.server, sharees[i].Href)
+	// A request naming more entries than a calendar may have sharees cannot
+	// be meant; each entry costs lookups under the calendar's sharing lock.
+	if len(sharees) > MaxSharees {
+		return dav.ErrForbidden("A share request may name at most %d sharees; this one names %d", MaxSharees, len(sharees))
 	}
+	roster, err := sharing.Invites(r.Context(), calNode.Info.ID)
+	if err != nil {
+		return err
+	}
+	sharees = p.admitSharees(r.Context(), calNode.Owner(), roster, sharees)
 	changes, err := sharing.UpdateInvites(r.Context(), calNode.Info.ID, sharees)
 	if err != nil {
 		return err
@@ -263,14 +288,17 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 			if c.Principal == "" || c.Principal == calNode.Owner() {
 				continue
 			}
+			// One notification per (calendar, sharee), however the request
+			// spelled their address, and the sharer's text capped: the
+			// {cs}summary is otherwise bounded only by the request body limit.
 			err := notif.AddNotification(r.Context(), c.Principal, InviteNotification{
-				ID:           notificationID(calPath, c.Href),
+				ID:           NotificationID(calNode.Info.ID.Calendar, c.Principal),
 				DTStamp:      p.now(),
 				HostURL:      calPath,
 				Organizer:    calNode.Owner(),
 				Access:       c.Access,
 				InviteStatus: InviteNoResponse,
-				Summary:      c.Comment,
+				Summary:      capComment(c.Comment),
 			})
 			if err != nil {
 				slog.Warn("share invite notification not stored",
@@ -300,6 +328,99 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 	w.Header().Set("X-Sabre-Status", "everything-went-well")
 	w.WriteHeader(http.StatusOK)
 	return nil
+}
+
+// admitSharees resolves each entry of a share request to a local principal
+// and drops the ones that may not become sharees. A new sharee has to be a
+// principal of the calendar owner's own email domain, the scope listings, the
+// directory search, free-busy and delegation already have: otherwise any user
+// could put a calendar, with a name, events and alarms of their choosing,
+// into the home of any account on the server, and put it back each time it
+// was declined. An address that belongs to another domain's account is
+// handled exactly as one that belongs to nobody, and neither is stored, so
+// nothing the owner can read afterwards tells the two apart or says whether
+// an address is an account here.
+//
+// A sharee the calendar already has may stay: its entry is let through so
+// its access can be changed, and a share made before this rule does not
+// block editing the roster; it just cannot be made anew. That includes a
+// stored entry for an address that never resolved. Removals are always let
+// through. Admins are not restricted to the owner's domain.
+func (p *SharingPlugin) admitSharees(ctx context.Context, owner string, roster, sharees []Sharee) []Sharee {
+	admin := p.requesterIsAdmin(ctx)
+	ownerDomain := principalEmailDomain(ctx, p.server, owner)
+	onRoster := func(match func(Sharee) bool) bool {
+		for _, cur := range roster {
+			if (cur.Access == AccessRead || cur.Access == AccessReadWrite) && match(cur) {
+				return true
+			}
+		}
+		return false
+	}
+	out := make([]Sharee, 0, len(sharees))
+	for _, s := range sharees {
+		s.Principal = principalForAddress(ctx, p.server, s.Href)
+		if s.Access == AccessNoAccess {
+			out = append(out, s)
+			continue
+		}
+		if s.Principal != "" && !admin &&
+			(ownerDomain == "" || principalEmailDomain(ctx, p.server, s.Principal) != ownerDomain) &&
+			!onRoster(func(cur Sharee) bool { return cur.Principal == s.Principal }) {
+			s.Principal = "" // from here on, an address that names nobody
+		}
+		if s.Principal == "" && !onRoster(func(cur Sharee) bool { return strings.EqualFold(cur.Href, s.Href) }) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// requesterIsAdmin reports whether the request comes from one of the ACL
+// plugin's admin principals.
+func (p *SharingPlugin) requesterIsAdmin(ctx context.Context) bool {
+	current := dav.Principal(ctx)
+	for plugin := range dav.Hooks[*acl.Plugin](p.server) {
+		if slices.Contains(plugin.AdminPrincipals, current) {
+			return true
+		}
+	}
+	return false
+}
+
+// principalEmailDomain is the email domain (acl.EmailDomain) of a principal
+// path, or "" when the principal does not exist or has no address.
+func principalEmailDomain(ctx context.Context, s *dav.Server, principalPath string) string {
+	node, err := s.Tree.NodeForPath(ctx, principalPath)
+	if err != nil {
+		return ""
+	}
+	pn, ok := node.(dav.PropNode)
+	if !ok {
+		return ""
+	}
+	emailName := xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}
+	props, err := pn.Props(ctx, []xml.Name{emailName})
+	if err != nil {
+		return ""
+	}
+	email, _ := props[emailName].(string)
+	return acl.EmailDomain(email)
+}
+
+// MaxSharees caps how many sharees one calendar has, and how many entries
+// one share request names. Without a limit a single request stored thousands
+// of rows, and every later request re-read them all under the calendar's
+// sharing lock. A hundred is far past any real shared calendar.
+const MaxSharees = 100
+
+// TooManySharees is the refusal a SharingSupport backend returns from
+// UpdateInvites when the request would leave the calendar with more than
+// MaxSharees sharees. The backend makes the check, under its own lock, so
+// concurrent requests cannot pass it together.
+func TooManySharees() error {
+	return dav.ErrForbidden("A calendar can be shared with at most %d people; remove some sharees first", MaxSharees)
 }
 
 // finalSharees reduces a share request to its final effect per sharee, in

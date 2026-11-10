@@ -179,12 +179,35 @@ type enqueueOpts struct {
 	maxAttempts int
 	scheduledAt time.Time
 	credential  []byte
+	// pendingOwner / pendingMax come from WithPendingLimit; zero means no cap.
+	pendingOwner string
+	pendingMax   int
+}
+
+// ErrPendingLimit is returned by Enqueue when WithPendingLimit's cap is
+// reached. Nothing was queued.
+var ErrPendingLimit = errors.New("jobs: too many pending jobs for this principal")
+
+// WithPendingLimit refuses the enqueue (ErrPendingLimit) when the worker
+// already has max pending jobs whose args.principal is principal, so one
+// account cannot fill the table: an iMIP job's args hold a whole framed
+// message. The args must carry that same principal for the job to count
+// against later enqueues. The count is taken just before the insert, not
+// under a lock, so concurrent enqueues can overshoot by their number; a job
+// that would only supersede a pending one is refused too once the cap is hit.
+func WithPendingLimit(principal string, max int) Opt {
+	return func(o *enqueueOpts) { o.pendingOwner, o.pendingMax = principal, max }
 }
 
 // WithCredential attaches a submission password to a per-user job; the queue
 // encrypts it before insert (D12). Requires a Keyring — Enqueue errors without
 // one, so callers must fall back to a synchronous send / D5b when no key is set.
 func WithCredential(pw []byte) Opt { return func(o *enqueueOpts) { o.credential = pw } }
+
+// HasCredential reports whether opts include WithCredential. A stand-in for
+// the queue (a test double behind a narrow interface) cannot otherwise tell a
+// per-user enqueue from a relay one, since options are opaque.
+func HasCredential(opts ...Opt) bool { return applyOpts(opts).credential != nil }
 
 // WithQueue routes the job to a named queue (default "default").
 func WithQueue(name string) Opt { return func(o *enqueueOpts) { o.queue = name } }
@@ -200,13 +223,22 @@ func WithDelay(d time.Duration) Opt {
 // Enqueue persists a job for worker with the given args (marshalled to JSONB;
 // it MUST NOT contain a secret — D8). A per-user job passes WithCredential; the
 // password is AEAD-encrypted into dedicated columns, never into args. Enqueue
-// coalesces per (uid, recipient, method): a newer revision supersedes a pending
-// job, an older/equal re-issue is a no-op (D10).
+// coalesces per (uid, recipient, method, sender): a newer revision supersedes a
+// pending job, an older/equal re-issue is a no-op (D10).
 func (q *Queue) Enqueue(ctx context.Context, worker string, args any, opts ...Opt) error {
 	o := applyOpts(opts)
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return fmt.Errorf("jobs: marshal args: %w", err)
+	}
+	if o.pendingMax > 0 {
+		n, err := q.store.pendingFor(ctx, worker, o.pendingOwner, o.pendingMax)
+		if err != nil {
+			return fmt.Errorf("jobs: count pending: %w", err)
+		}
+		if n >= o.pendingMax {
+			return ErrPendingLimit
+		}
 	}
 	var cred *encCredential
 	if o.credential != nil {
@@ -468,9 +500,13 @@ func (q *Queue) sweepLoop(ctx context.Context) {
 
 func (q *Queue) sweep(ctx context.Context) {
 	now := time.Now()
-	if n, err := q.store.reclaimOrphans(ctx, now.Add(-q.cfg.ReclaimAfter)); err != nil {
+	// Not either/or: the reclaim goes row by row, so some orphans can be
+	// reclaimed on a pass that could not reclaim others.
+	n, err := q.store.reclaimOrphans(ctx, now.Add(-q.cfg.ReclaimAfter))
+	if err != nil {
 		q.log.Warn("jobs: reclaim sweep failed", "err", err)
-	} else if n > 0 {
+	}
+	if n > 0 {
 		q.log.Info("jobs: reclaimed orphaned jobs", "count", n)
 	}
 	// Order matters: reclaimOrphans runs first so a job that was executing at

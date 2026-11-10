@@ -32,6 +32,9 @@ func sharedSharingBase(base string) (backend *caldav.MockSharingBackend, servers
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{dn: "User One", email: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{dn: "User Two", email: "user2@example.org"}},
+		{URI: "principals/user3", Props: map[xmlNM]any{dn: "User Three", email: "user3@example.org"}},
+		// An account of another customer's domain on the same server.
+		{URI: "principals/outsider", Props: map[xmlNM]any{dn: "Out Sider", email: "outsider@elsewhere.example"}},
 	}}
 	backend = &caldav.MockSharingBackend{Shares: map[caldav.CalendarID][]caldav.Sharee{}}
 	backend.Calendars = []caldav.CalendarInfo{{
@@ -54,6 +57,7 @@ func sharedSharingBase(base string) (backend *caldav.MockSharingBackend, servers
 	return backend, map[string]*dav.Server{
 		"principals/user1": build("principals/user1"),
 		"principals/user2": build("principals/user2"),
+		"principals/admin": build("principals/admin"),
 	}
 }
 
@@ -245,13 +249,16 @@ func TestShareResolvesThroughAddressResolver(t *testing.T) {
 // TestInvitePropertyListsSharees: after sharing a calendar read-write with one
 // person and read-only with another, a PROPFIND of {cs}invite on the owner's
 // calendar must return a <cs:user> per sharee with the right access level, so
-// the owner's client can show who has access.
+// the owner's client can show who has access. An address that is no account
+// (guest@) is not stored, so it is not listed either: it used to appear as an
+// invalid invite, which told the owner which addresses are accounts.
 func TestInvitePropertyListsSharees(t *testing.T) {
 	_, servers := sharedSharing()
 	user1 := servers["principals/user1"]
 
 	share := `<?xml version="1.0"?><cs:share xmlns:cs="http://calendarserver.org/ns/" xmlns:d="DAV:">
 	  <cs:set><d:href>mailto:user2@example.org</d:href><cs:common-name>User Two</cs:common-name><cs:read-write/></cs:set>
+	  <cs:set><d:href>mailto:user3@example.org</d:href></cs:set>
 	  <cs:set><d:href>mailto:guest@example.org</d:href></cs:set>
 	</cs:share>`
 	if w := req(t, user1, "POST", "/calendars/user1/cal1", share, "Content-Type", "text/xml"); w.Code != 200 {
@@ -268,12 +275,15 @@ func TestInvitePropertyListsSharees(t *testing.T) {
 	for _, want := range []string{
 		"<cs:invite>", "mailto:user2@example.org", "User Two",
 		`<read-write xmlns="http://calendarserver.org/ns/">`,
-		"mailto:guest@example.org", `<read xmlns="http://calendarserver.org/ns/">`,
+		"mailto:user3@example.org", `<read xmlns="http://calendarserver.org/ns/">`,
 		`<invite-noresponse xmlns="http://calendarserver.org/ns/">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("invite property missing %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "guest@example.org") || strings.Contains(body, "invite-invalid") {
+		t.Errorf("an address that is no account must not be listed:\n%s", body)
 	}
 	if strings.Count(body, `<user xmlns="http://calendarserver.org/ns/">`) != 2 {
 		t.Errorf("want 2 {cs}user entries, got:\n%s", body)

@@ -206,16 +206,44 @@ func TestCalendarSharing(t *testing.T) {
 		t.Error("bob downgraded to read but calendar is not marked read-only")
 	}
 
-	// --- Phase 3: an unresolved principal is recorded as an invalid invite. -
+	// --- Phase 3: an unresolved address is not recorded. --------------------
+	// It used to be stored as an invalid invite, which told the owner that
+	// the address is not an account here and let a request store any number
+	// of rows.
 	_, err = backend.UpdateInvites(t.Context(), calID, []caldav.Sharee{
 		{Href: danHref, Principal: "", CommonName: "Dan D", Access: caldav.AccessRead},
 	})
 	if err != nil {
 		t.Fatalf("UpdateInvites invalid: %v", err)
 	}
-	dan := findInvite(t, mustInvites(t, backend, calID), danHref)
-	if dan.InviteStatus != caldav.InviteInvalid {
+	for _, s := range mustInvites(t, backend, calID) {
+		if s.Href == danHref {
+			t.Fatalf("unresolved address was stored: %+v", s)
+		}
+	}
+	// A row of that kind stored before the change is still listed, can still
+	// be updated by its address, and can be removed.
+	unresolvedRow(t, backend, calID, danHref)
+	if dan := findInvite(t, mustInvites(t, backend, calID), danHref); dan.InviteStatus != caldav.InviteInvalid {
 		t.Errorf("dan invite status = %d, want invalid (%d)", dan.InviteStatus, caldav.InviteInvalid)
+	}
+	if _, err = backend.UpdateInvites(t.Context(), calID, []caldav.Sharee{
+		{Href: danHref, CommonName: "Dan D", Access: caldav.AccessReadWrite},
+	}); err != nil {
+		t.Fatalf("UpdateInvites on a stored unresolved row: %v", err)
+	}
+	if dan := findInvite(t, mustInvites(t, backend, calID), danHref); dan.Access != caldav.AccessReadWrite || dan.CommonName != "Dan D" {
+		t.Errorf("stored unresolved row after update = %+v, want read-write and named", dan)
+	}
+	if _, err = backend.UpdateInvites(t.Context(), calID, []caldav.Sharee{
+		{Href: danHref, Access: caldav.AccessNoAccess},
+	}); err != nil {
+		t.Fatalf("UpdateInvites removing a stored unresolved row: %v", err)
+	}
+	for _, s := range mustInvites(t, backend, calID) {
+		if s.Href == danHref {
+			t.Fatalf("stored unresolved row survived removal: %+v", s)
+		}
 	}
 
 	// --- Phase 4: removing a sharee drops their instance row entirely. ------

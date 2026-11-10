@@ -188,6 +188,30 @@ func TestDeliverAsUserRelaysResourceReply(t *testing.T) {
 	}
 }
 
+// The relay exemption is for a resource's replies. A REQUEST (or CANCEL) in a
+// resource's name comes from whoever can write to its calendar, and would
+// reach every external attendee through the unmetered relay.
+func TestDeliverAsUserResourceRelayIsReplyOnly(t *testing.T) {
+	for _, method := range []string{"REQUEST", "CANCEL"} {
+		sub := &spyUserMailer{}
+		relay := &spyMailer{}
+		p := sendAsUserPlugin(sub, relay)
+		msg := sendAsUserMsg("mailto:room1@example.org", "mailto:guest@remote.example")
+		msg.Method = method
+		r := userRequest("principals/alice", "alice@example.org", "hunter2")
+
+		if !p.DeliverExternal(r, msg) {
+			t.Fatalf("%s: DeliverExternal returned false; want handled", method)
+		}
+		if relay.msg != nil || sub.called {
+			t.Errorf("%s in a resource's name was sent (relay=%v, submission=%v)", method, relay.msg != nil, sub.called)
+		}
+		if !strings.HasPrefix(msg.ScheduleStatus, "5.3") {
+			t.Errorf("%s: status = %q, want 5.3 (not authorized)", method, msg.ScheduleStatus)
+		}
+	}
+}
+
 func TestDeliverAsUserNoCredential(t *testing.T) {
 	sub := &spyUserMailer{}
 	p := sendAsUserPlugin(sub, &spyMailer{})
@@ -482,7 +506,11 @@ func TestIMipSendAsUserOutcomes(t *testing.T) {
 	run := func(sub *spyUserMailer, sender string, r *http.Request) {
 		p := sendAsUserPlugin(sub, &spyMailer{})
 		p.Metrics = set
-		p.DeliverExternal(r, sendAsUserMsg(sender, "mailto:guest@example.com"))
+		msg := sendAsUserMsg(sender, "mailto:guest@example.com")
+		if sender == "mailto:room1@example.org" {
+			msg.Method = "REPLY" // the only thing a resource sends through the relay
+		}
+		p.DeliverExternal(r, msg)
 	}
 	alice := func() *http.Request { return userRequest("principals/alice", "alice@example.org", "hunter2") }
 	noCred := httptest.NewRequest("PUT", "/", nil).WithContext(

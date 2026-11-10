@@ -467,6 +467,12 @@ func (c *Calendar) Props(ctx context.Context, names []xml.Name) (map[xml.Name]an
 // level. Returns ok=false
 // when the backend does not support sharing (the property is then omitted); an
 // empty (but supported) roster yields ok=true with no <cs:user> children.
+//
+// The whole roster is the owner's to read. A sharee's view of the calendar
+// carries only the organizer and the sharee's own entry: the roster is keyed
+// by the calendar, not the viewer, so serving it on every view showed any
+// sharee, a read-only one included, the address, name, access and status of
+// everyone else the calendar is shared with.
 func (c *Calendar) inviteProperty(ctx context.Context) (davxml.Raw, bool) {
 	sharing, ok := c.backend.(SharingSupport)
 	if !ok {
@@ -476,10 +482,18 @@ func (c *Calendar) inviteProperty(ctx context.Context) (davxml.Raw, bool) {
 	if err != nil {
 		return nil, false
 	}
+	owned := c.ownedInstance()
+	var organizer []inviteOrganizerXML // at most one
 	var users []inviteUserXML
 	for _, s := range sharees {
 		// The owner's own row (and any not-shared marker) is not a sharee.
 		if s.Access == AccessSharedOwner || s.Access == AccessNotShared {
+			if !owned && s.Access == AccessSharedOwner && s.Href != "" && len(organizer) == 0 {
+				organizer = append(organizer, inviteOrganizerXML{Href: s.Href, CommonName: s.CommonName})
+			}
+			continue
+		}
+		if !owned && (s.Principal == "" || s.Principal != c.Info.PrincipalURI) {
 			continue
 		}
 		users = append(users, inviteUserXML{
@@ -487,11 +501,25 @@ func (c *Calendar) inviteProperty(ctx context.Context) (davxml.Raw, bool) {
 			Status: statusXML(s.InviteStatus), Access: accessXML(s.Access),
 		})
 	}
-	raw, err := xml.Marshal(users)
+	// Slices marshal as their elements in a row, with no wrapper: the
+	// property itself is the enclosing element.
+	raw, err := xml.Marshal(organizer)
 	if err != nil {
 		return nil, false
 	}
-	return davxml.Raw(raw), true
+	rawUsers, err := xml.Marshal(users)
+	if err != nil {
+		return nil, false
+	}
+	return davxml.Raw(append(raw, rawUsers...)), true
+}
+
+// inviteOrganizerXML names the calendar's owner on a sharee's view, by the
+// href the roster reports for the owner's row.
+type inviteOrganizerXML struct {
+	XMLName    xml.Name `xml:"http://calendarserver.org/ns/ organizer"`
+	Href       string   `xml:"DAV: href"`
+	CommonName string   `xml:"http://calendarserver.org/ns/ common-name,omitempty"`
 }
 
 // inviteUserXML is one sharee of the {cs}invite property.

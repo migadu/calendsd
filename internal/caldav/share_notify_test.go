@@ -8,12 +8,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"mime"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"net/textproto"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/auth"
@@ -104,10 +108,75 @@ func TestShareNoticeOnlyForNewLocalShares(t *testing.T) {
 		}
 	}
 
-	// Removed above, so sharing again is a genuinely new share.
+	// Removed above, so sharing again is a genuinely new share and the plugin
+	// reports it. Whether it is mailed again is the mailer's decision.
 	sharePOST(t, srv, setUser2)
 	if len(c.notices) != 2 {
 		t.Fatalf("re-share after removal: notices = %d, want 2", len(c.notices))
+	}
+}
+
+// TestReShareIsNotMailedAgain: a set/remove/set cycle makes a new share each
+// time, and each one used to send a new mail. Behind the real mailer the
+// sharee now gets one notice per calendar in 24 hours, however often the
+// share is removed and made again.
+func TestReShareIsNotMailedAgain(t *testing.T) {
+	f := newShareFixture()
+	principals := f.mailer.Principals.(*acl.MemoryBackend)
+	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	principals.Principals = append(principals.Principals,
+		acl.Principal{URI: "principals/user1", Props: map[xmlNM]any{email: "user1@example.org"}},
+		acl.Principal{URI: "principals/user2", Props: map[xmlNM]any{email: "user2@example.org"}})
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	f.mailer.Now = func() time.Time { return now }
+	srv := shareServer(t, f.mailer)
+
+	for i := 0; i < 5; i++ {
+		sharePOST(t, srv, setUser2)
+		sharePOST(t, srv, rmUser2)
+	}
+	if len(f.queue.calls) != 1 {
+		t.Fatalf("five set/remove cycles queued %d notices, want 1", len(f.queue.calls))
+	}
+	if got := shareCount(t, f.metrics, "rate_limited"); got != 4 {
+		t.Fatalf("rate_limited = %v, want 4", got)
+	}
+
+	// A day later the same share may be announced again.
+	now = now.Add(24*time.Hour + time.Minute)
+	sharePOST(t, srv, setUser2)
+	if len(f.queue.calls) != 2 {
+		t.Fatalf("a share a day later queued %d notices in total, want 2", len(f.queue.calls))
+	}
+}
+
+// TestShareNoticeDailyTotal: one owner's notices are capped per day across
+// sharees and calendars.
+func TestShareNoticeDailyTotal(t *testing.T) {
+	f := newShareFixture()
+	principals := f.mailer.Principals.(*acl.MemoryBackend)
+	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	const n = caldav.MaxSharees + 5
+	for i := 0; i < n; i++ {
+		principals.Principals = append(principals.Principals, acl.Principal{
+			URI: fmt.Sprintf("principals/p%d", i), Props: map[xmlNM]any{email: fmt.Sprintf("p%d@example.org", i)},
+		})
+	}
+	for i := 0; i < n; i++ {
+		notice := f.notice
+		notice.Principal = fmt.Sprintf("principals/p%d", i)
+		f.mailer.NotifyShare(httptest.NewRequest("POST", "/", nil), notice)
+	}
+	if len(f.queue.calls) != caldav.MaxSharees {
+		t.Fatalf("%d shares queued %d notices, want the daily cap of %d", n, len(f.queue.calls), caldav.MaxSharees)
+	}
+
+	// Another owner is not affected.
+	other := f.notice
+	other.OwnerPrincipal = "principals/room1"
+	f.mailer.NotifyShare(httptest.NewRequest("POST", "/", nil), other)
+	if len(f.queue.calls) != caldav.MaxSharees+1 {
+		t.Fatalf("another owner's notice was not queued")
 	}
 }
 
@@ -349,13 +418,19 @@ func TestShareWorkerFramesAndSends(t *testing.T) {
 	for _, want := range []string{
 		"Alice Example (alice@example.org) shared the calendar \u201cWork\u201d with you.",
 		"You can view events.",
-		"Please add the rota",
 		"Open it: https://calendar.example.org/cal/calendar?cal=abc-123",
 		"choose Decline.",
+		"Alice Example wrote (this text is theirs, not from the calendar service):",
+		"> Please add the rota",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q:\n%s", want, body)
 		}
+	}
+	// The sharer's comment comes after the genuine link and the server's own
+	// text, marked as theirs: above the link it passed for the server's words.
+	if strings.Index(body, "Please add the rota") < strings.Index(body, "choose Decline.") {
+		t.Errorf("the sharer's comment must follow the link and the server's text:\n%s", body)
 	}
 	if got := shareCount(t, f.metrics, "sent"); got != 1 {
 		t.Fatalf("sent = %v", got)
@@ -490,5 +565,53 @@ func TestShareEmailHeaderSafety(t *testing.T) {
 	}
 	if !strings.Contains(body, strings.Repeat("x", 500)+"\u2026") {
 		t.Fatalf("comment not truncated to 500 runes:\n%s", body)
+	}
+}
+
+// TestShareEmailCapsNamesAndFoldsHeaders: the sharer's display name and the
+// calendar's name are free text. Uncapped, a 5000-character calendar name
+// made a Subject line of over 6000 octets, past the 998 RFC 5322 allows, and
+// either name could carry a message of its own in the From name and subject.
+func TestShareEmailCapsNamesAndFoldsHeaders(t *testing.T) {
+	for _, filler := range []string{"n", "\u00e9"} {
+		f := newShareFixture()
+		f.mailer.Durable = nil
+		p, _ := f.mailer.Principals.PrincipalByPath(t.Context(), "principals/alice")
+		p.Props[xmlNM{Space: "DAV:", Local: "displayname"}] = "Alice " + strings.Repeat(filler, 5000)
+		f.shares.inst.CalendarName = "Work " + strings.Repeat(filler, 5000)
+		f.mailer.NotifyShare(httptest.NewRequest("POST", "/", nil), f.notice)
+		if f.spy.msg == nil {
+			t.Fatal("no email sent")
+		}
+
+		head, body, _ := strings.Cut(string(f.spy.msg), "\r\n\r\n")
+		for _, line := range strings.Split(head, "\r\n") {
+			if len(line) > 998 {
+				t.Errorf("header line of %d octets: %.60s...", len(line), line)
+			}
+		}
+		m, err := mail.ReadMessage(strings.NewReader(string(f.spy.msg)))
+		if err != nil {
+			t.Fatalf("the folded message does not parse: %v", err)
+		}
+		subject, err := new(mime.WordDecoder).DecodeHeader(m.Header.Get("Subject"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, err := mail.ParseAddress(m.Header.Get("From"))
+		if err != nil {
+			t.Fatalf("From does not parse: %v", err)
+		}
+		// 80 runes of each name, an ellipsis, and the fixed words around them.
+		if n := utf8.RuneCountInString(subject); n > 2*81+len(" shared \u201c\u201d with you") {
+			t.Errorf("subject is %d runes:\n%s", n, subject)
+		}
+		wantName := "Alice " + strings.Repeat(filler, 74) + "\u2026 via Calendar"
+		if from.Name != wantName || from.Address != "calendar@server.example" {
+			t.Errorf("From = %q <%s>, want the name capped at 80 runes", from.Name, from.Address)
+		}
+		if strings.Contains(body, strings.Repeat(filler, 100)) {
+			t.Errorf("the body carries an uncapped name:\n%.300s", body)
+		}
 	}
 }

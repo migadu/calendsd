@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/migadu/calendsd/internal/caldav/ical"
 	"github.com/migadu/calendsd/internal/dav"
@@ -164,13 +165,24 @@ type imipJob struct {
 	EnvelopeFrom string `json:"envelope_from"`      // MAIL FROM: user address (per-user) or SenderEmail (relay)
 	Username     string `json:"username,omitempty"` // SendAs login for per-user; empty for relay
 	Recipient    string `json:"recipient"`          // bare address (SendAs/Mailer recipient + coalesce key)
-	Method       string `json:"method"`
-	UID          string `json:"uid"`
-	Sequence     string `json:"sequence"`
-	DTStamp      string `json:"dtstamp"`
-	Outcome      string `json:"outcome"`               // success metric label (sent / sent_as_user / resource_relay)
-	ObjectPath   string `json:"object_path,omitempty"` // stored object to write SCHEDULE-STATUS back onto; "" = none
-	MessageB64   string `json:"message_b64"`           // fully-framed RFC822, base64 (D4)
+	// Attendee is the recipient's calendar-user address exactly as the object
+	// spells it (scheme case, spaces), which the status write-back matches on;
+	// Recipient is the parsed address and may differ from it. Empty on rows
+	// enqueued before the field existed, which carried "mailto:"+Recipient.
+	Attendee   string `json:"attendee,omitempty"`
+	Method     string `json:"method"`
+	UID        string `json:"uid"`
+	Sequence   string `json:"sequence"`
+	DTStamp    string `json:"dtstamp"`
+	Outcome    string `json:"outcome"`               // success metric label (sent / sent_as_user / resource_relay)
+	ObjectPath string `json:"object_path,omitempty"` // stored object to write SCHEDULE-STATUS back onto; "" = none
+	MessageB64 string `json:"message_b64"`           // fully-framed RFC822, base64 (D4)
+	// Principal is the authenticated principal whose request enqueued the job.
+	// It is part of the queue's coalesce identity, so one user's job never
+	// replaces or swallows another's for the same UID and recipient (the
+	// relay's envelope_from is the same for everyone), and it is what the
+	// pending-job cap counts. Empty on rows enqueued before the field existed.
+	Principal string `json:"principal,omitempty"`
 	// Identity says which sender the job was enqueued for: identityUser (SendAs
 	// with the stored credential, metered) or identityRelay (the server's own
 	// mailer). The handler trusts this, not the presence of a credential: the
@@ -214,6 +226,33 @@ const (
 	statusCredentialPurged = "5.1;Credential expired before delivery; save the event again to resend"
 	statusAuthFailed       = "5.3;Submission authentication failed"
 	statusRateLimited      = "5.3;Temporarily rejected by the submission server (sending limit or transient policy); message not sent"
+	statusTooLarge         = "5.3;Event is too large to send by email"
+	statusQueueFull        = "5.3;Too many invitations are waiting to be sent; try again later"
+	statusBadRecipient     = "5.3;Recipient was not a valid email address"
+)
+
+const (
+	// maxIMipMessageBytes caps the iCalendar body of one scheduling mail. Every
+	// external attendee gets a queue row holding the whole framed message, so a
+	// single PUT with the largest allowed object and the largest allowed
+	// attendee list wrote several hundred times its own size into the jobs
+	// table. No invitation a person reads comes near 1 MiB; over it the
+	// recipients get statusTooLarge and nothing is queued or sent.
+	maxIMipMessageBytes = 1 << 20
+	// maxPendingIMipJobs caps one principal's sends waiting in the queue, for
+	// the same reason across requests: the size cap bounds a row, this bounds
+	// the rows. A thousand is four full attendee lists in flight at once; over
+	// it new sends get statusQueueFull until the queue drains.
+	maxPendingIMipJobs = 1000
+	// maxSubjectRunes and maxDisplayNameRunes cap the event summary and the
+	// sender's name in the headers. Both are free text from calendar data;
+	// uncapped they made header lines of any length.
+	maxSubjectRunes     = 200
+	maxDisplayNameRunes = 80
+	// maxAddressBytes is the longest recipient accepted (RFC 5321 allows a
+	// 256-octet path). An address cannot be folded, so a longer one would
+	// make a To line over the 998-octet limit on its own.
+	maxAddressBytes = 254
 )
 
 // classifySendError maps a terminal submission failure to the SCHEDULE-STATUS
@@ -298,7 +337,9 @@ func (p *IMipPlugin) logDelivery(outcome string, msg *ical.Message, err error) {
 	case "sent", "sent_as_user", "resource_relay":
 		p.logger().Info("imip delivered", attrs...)
 	case "queued":
-		p.logger().Warn("imip queued for retry", attrs...)
+		// The ordinary first enqueue of every background send, not a problem:
+		// a real retry is logged at Warn by the worker when it reschedules.
+		p.logger().Info("imip queued", attrs...)
 	case "skipped":
 		p.logger().Debug("imip skipped", attrs...)
 	default:
@@ -366,7 +407,9 @@ func (p *IMipPlugin) deliverExternal(r *http.Request, msg *ical.Message, backgro
 		p.logDelivery("skipped", msg, nil)
 		return false
 	}
-	if !strings.HasPrefix(msg.Sender, "mailto:") || !strings.HasPrefix(msg.Recipient, "mailto:") {
+	sender, senderOK := trimMailto(msg.Sender)
+	rawRecipient, recipientOK := trimMailto(msg.Recipient)
+	if !senderOK || !recipientOK {
 		// Undeliverable by email (urn:uuid: or other non-mailto calendar-user
 		// address). Still counted: an invitation that silently isn't sent is
 		// exactly what this metric exists to surface.
@@ -374,12 +417,14 @@ func (p *IMipPlugin) deliverExternal(r *http.Request, msg *ical.Message, backgro
 		p.logDelivery("unsupported", msg, nil)
 		return false
 	}
-	sender := strings.TrimPrefix(msg.Sender, "mailto:")
-	recipient := strings.TrimPrefix(msg.Recipient, "mailto:")
-	// Reject a recipient that is not a syntactically valid address, so
-	// malformed attendee data can't reach the SMTP layer.
-	if _, err := mail.ParseAddress(recipient); err != nil {
-		msg.ScheduleStatus = "5.3;Recipient was not a valid email address"
+	// Reject a recipient that is not exactly one bare address, so malformed
+	// attendee data can't reach the SMTP layer. The parsed address is what is
+	// used from here on (RCPT TO, the To header, the queue's coalesce key);
+	// validating one string and sending another let "Bob <victim@ext.example>"
+	// or an address with an RFC 822 comment through verbatim.
+	recipient, ok := bareAddress(rawRecipient)
+	if !ok {
+		msg.ScheduleStatus = statusBadRecipient
 		p.Metrics.IMipDelivery("invalid_recipient")
 		p.logDelivery("invalid_recipient", msg, nil)
 		return true
@@ -402,6 +447,12 @@ func (p *IMipPlugin) deliverExternal(r *http.Request, msg *ical.Message, backgro
 	// METHOD). framedEmail strips CR/LF so a crafted event cannot inject extra
 	// headers (Bcc, a forged body) into the outgoing message.
 	body := ical.EncodeLenient(msg.Calendar)
+	if len(body) > maxIMipMessageBytes {
+		msg.ScheduleStatus = statusTooLarge
+		p.Metrics.IMipDelivery("too_large")
+		p.logDelivery("too_large", msg, nil)
+		return true
+	}
 
 	// With Submission configured, apply the Core rule: the logged-in user is
 	// always the sender. Otherwise fall back to the legacy shared relay for
@@ -409,7 +460,32 @@ func (p *IMipPlugin) deliverExternal(r *http.Request, msg *ical.Message, backgro
 	if p.Submission != nil {
 		return p.deliverAsUser(r, msg, sender, recipient, subject, body, background, objectPath)
 	}
-	return p.deliverViaRelay(msg, sender, recipient, subject, body, "sent", background, objectPath)
+	return p.deliverViaRelay(msg, sender, recipient, subject, body, "sent", background, objectPath, dav.Principal(r.Context()))
+}
+
+// trimMailto strips the mailto: scheme, matched case-insensitively as local
+// address resolution does, and reports whether it was there.
+func trimMailto(address string) (string, bool) {
+	const scheme = "mailto:"
+	if len(address) < len(scheme) || !strings.EqualFold(address[:len(scheme)], scheme) {
+		return "", false
+	}
+	return address[len(scheme):], true
+}
+
+// bareAddress accepts exactly one addr-spec, surrounding spaces aside: no
+// display name, no comment, no list. It returns the address as net/mail
+// parsed it.
+func bareAddress(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > maxAddressBytes {
+		return "", false
+	}
+	addr, err := mail.ParseAddress(s)
+	if err != nil || addr.Name != "" || addr.Address != s {
+		return "", false
+	}
+	return addr.Address, true
 }
 
 // deliverAsUser routes one message under the Core rule (send-as-logged-in-user):
@@ -421,10 +497,13 @@ func (p *IMipPlugin) deliverAsUser(r *http.Request, msg *ical.Message, sender, r
 	switch {
 	case p.senderOwnedByPrincipal(r.Context(), msg.Sender, dav.Principal(r.Context())):
 		// fall through to the per-user submission below.
-	case p.IsResourceSender != nil && p.IsResourceSender(r.Context(), msg.Sender):
+	case strings.EqualFold(msg.Method, "REPLY") && p.IsResourceSender != nil && p.IsResourceSender(r.Context(), msg.Sender):
 		// A resource (room) answering a remote organizer: no interactive login,
-		// so relay through the shared server sender. The one sanctioned relay.
-		return p.deliverViaRelay(msg, sender, recipient, subject, body, "resource_relay", background, objectPath)
+		// so relay through the shared server sender. The one sanctioned relay,
+		// and for replies only: a resource does not organize, so a REQUEST or
+		// CANCEL in its name comes from whoever can write to its calendar and
+		// would reach every external attendee through the unmetered relay.
+		return p.deliverViaRelay(msg, sender, recipient, subject, body, "resource_relay", background, objectPath, dav.Principal(r.Context()))
 	default:
 		// The sender is not the logged-in user and not a resource — a delegated
 		// human organizer. We hold only the logged-in user's credential and must
@@ -459,7 +538,7 @@ func (p *IMipPlugin) deliverAsUser(r *http.Request, msg *ical.Message, sender, r
 	// durable queue or a key, fall through to a synchronous attempt — the send
 	// still goes out, it just blocks the request (the pre-queue behavior).
 	if background && p.Durable != nil && p.Durable.EncryptsCredentials() {
-		if p.enqueueDurable(msg, sender, username, recipient, "sent_as_user", objectPath, email, []byte(password)) {
+		if p.enqueueDurable(msg, dav.Principal(r.Context()), sender, username, recipient, "sent_as_user", objectPath, email, []byte(password)) {
 			return true
 		}
 	}
@@ -477,8 +556,9 @@ func (p *IMipPlugin) deliverAsUser(r *http.Request, msg *ical.Message, sender, r
 
 // deliverViaRelay sends through the shared server relay (Mailer): the legacy
 // path when Submission is nil, and the resource-reply path. successOutcome is
-// the metric recorded on success ("sent" or "resource_relay").
-func (p *IMipPlugin) deliverViaRelay(msg *ical.Message, sender, recipient, subject string, body []byte, successOutcome string, background bool, objectPath string) bool {
+// the metric recorded on success ("sent" or "resource_relay"). principal is
+// the authenticated principal the send is queued for.
+func (p *IMipPlugin) deliverViaRelay(msg *ical.Message, sender, recipient, subject string, body []byte, successOutcome string, background bool, objectPath, principal string) bool {
 	// The envelope sender (MAIL FROM) is always the server's own address. In
 	// SendAsOrganizer mode the visible From is the scheduling sender instead — a
 	// split sender — so Reply-To would only duplicate it. Fall back to the
@@ -495,9 +575,14 @@ func (p *IMipPlugin) deliverViaRelay(msg *ical.Message, sender, recipient, subje
 	if sendAsOrganizer {
 		leading = []string{"From: " + formatAddress(msg.SenderName, sender)}
 	} else {
+		// The address is the server's, so the name beside it must not read as
+		// the server speaking: the CN is free text from the event, and a bare
+		// "Migadu Billing" <server address> is a ready-made phish. "via
+		// Calendar" marks it as a calendar user's name, as the share notice
+		// does.
 		leading = []string{
 			"Reply-To: " + formatAddress(msg.SenderName, sender),
-			"From: " + formatAddress(msg.SenderName, p.SenderEmail),
+			"From: " + renderAddress(viaCalendar(msg.SenderName), p.SenderEmail),
 		}
 	}
 	email := p.framedEmail(leading, msg, recipient, subject, body)
@@ -512,7 +597,7 @@ func (p *IMipPlugin) deliverViaRelay(msg *ical.Message, sender, recipient, subje
 	// durable queue — restart-surviving for free. Without a durable queue (an
 	// in-memory server), send synchronously.
 	if background {
-		if p.enqueueDurable(msg, p.SenderEmail, "", recipient, successOutcome, objectPath, email, nil) {
+		if p.enqueueDurable(msg, principal, p.SenderEmail, "", recipient, successOutcome, objectPath, email, nil) {
 			return true
 		}
 	}
@@ -536,10 +621,15 @@ func (p *IMipPlugin) deliverViaRelay(msg *ical.Message, sender, recipient, subje
 // pending (1.0), off the request path. cred is nil for a relay job or the
 // plaintext submission password for a per-user job (the queue encrypts it — D12;
 // it never enters args). envelopeFrom is the MAIL FROM the worker will use;
-// username is the SendAs login (empty for relay). Returns false when there is no
-// durable queue or the enqueue failed, so the caller can fall back to a
-// synchronous send. Runs on the request goroutine, so it owns msg.
-func (p *IMipPlugin) enqueueDurable(msg *ical.Message, envelopeFrom, username, recipient, outcome, objectPath string, email, cred []byte) bool {
+// username is the SendAs login (empty for relay); principal is the authenticated
+// principal, which the queue's coalesce identity and the pending cap key on.
+// Returns false when there is no durable queue or the enqueue failed, so the
+// caller can fall back to a synchronous send. Returns true with a terminal
+// statusQueueFull, and nothing queued, when the principal is over
+// maxPendingIMipJobs: falling back to a synchronous send there would turn the
+// cap into a way to hold the request open instead. Runs on the request
+// goroutine, so it owns msg.
+func (p *IMipPlugin) enqueueDurable(msg *ical.Message, principal, envelopeFrom, username, recipient, outcome, objectPath string, email, cred []byte) bool {
 	if p.Durable == nil {
 		return false
 	}
@@ -549,9 +639,11 @@ func (p *IMipPlugin) enqueueDurable(msg *ical.Message, envelopeFrom, username, r
 	}
 	args := imipJob{
 		Identity:     identity,
+		Principal:    principal,
 		EnvelopeFrom: envelopeFrom,
 		Username:     username,
 		Recipient:    recipient,
+		Attendee:     msg.Recipient,
 		Method:       msg.Method,
 		UID:          msg.UID,
 		Sequence:     eventSequence(msg),
@@ -568,7 +660,17 @@ func (p *IMipPlugin) enqueueDurable(msg *ical.Message, envelopeFrom, username, r
 	if cred != nil {
 		opts = append(opts, jobs.WithCredential(cred))
 	}
-	if err := p.Durable.Enqueue(ctx, imipWorker, args, opts...); err != nil {
+	if principal != "" {
+		opts = append(opts, jobs.WithPendingLimit(principal, maxPendingIMipJobs))
+	}
+	err := p.Durable.Enqueue(ctx, imipWorker, args, opts...)
+	if errors.Is(err, jobs.ErrPendingLimit) {
+		msg.ScheduleStatus = statusQueueFull
+		p.Metrics.IMipDelivery("queue_full")
+		p.logDelivery("queue_full", msg, nil)
+		return true
+	}
+	if err != nil {
 		p.logger().Warn("imip: durable enqueue failed; leaving send unqueued",
 			"err", err, "method", msg.Method, "recipient", msg.Recipient)
 		return false
@@ -665,7 +767,11 @@ func (p *IMipPlugin) writeBackStatus(ctx context.Context, a imipJob, status stri
 	if a.ObjectPath == "" || p.WriteBack == nil {
 		return
 	}
-	p.WriteBack(ctx, a.ObjectPath, a.Method, "mailto:"+a.Recipient, status)
+	attendee := a.Attendee
+	if attendee == "" {
+		attendee = "mailto:" + a.Recipient
+	}
+	p.WriteBack(ctx, a.ObjectPath, a.Method, attendee, status)
 }
 
 // senderOwnedByPrincipal reports whether the full msg.Sender (a "mailto:" URI)
@@ -705,19 +811,82 @@ func (p *IMipPlugin) framedEmail(leading []string, msg *ical.Message, recipient,
 	}
 	headers := append(leading,
 		"To: "+formatAddress(msg.RecipientName, recipient),
-		"Subject: "+mime.QEncoding.Encode("utf-8", stripHeaderChars(subject)),
+		"Subject: "+mime.QEncoding.Encode("utf-8", truncateRunes(stripHeaderChars(subject), maxSubjectRunes)),
 		"Date: "+now().Format(time.RFC1123Z),
 		"Message-ID: "+newMessageID(p.SenderEmail),
 		"MIME-Version: 1.0",
 		"Content-Type: text/calendar; charset=UTF-8; method="+stripHeaderChars(msg.Method),
 	)
-	return []byte(strings.Join(headers, "\r\n") + "\r\n\r\n" + string(body))
+	return []byte(joinHeaders(headers) + "\r\n\r\n" + string(body))
 }
 
-// formatAddress renders a mailbox header value. A malformed address (a
-// mis-provisioned principal) is written bare: net/mail would turn it into a
-// meaningless "<local@>".
+// joinHeaders folds each header line and joins them with CRLF.
+func joinHeaders(headers []string) string {
+	folded := make([]string, len(headers))
+	for i, h := range headers {
+		folded[i] = foldHeader(h)
+	}
+	return strings.Join(folded, "\r\n")
+}
+
+// foldHeader folds one "Name: value" line at its spaces (RFC 5322 §2.2.3) so
+// that no physical line passes 78 octets where a space allows it. The hard
+// limit is 998: mime's Q encoding writes a long non-ASCII value as many
+// encoded-words on one line, which a long name or subject took far past it.
+// Each encoded-word is at most 75 octets and the callers cap the unbroken
+// runs they pass (names, subjects, addresses), so a line that cannot be
+// folded at 78 still stays well inside 998.
+func foldHeader(line string) string {
+	const limit = 78
+	if len(line) <= limit {
+		return line
+	}
+	var b strings.Builder
+	n := 0
+	for i, word := range strings.Split(line, " ") {
+		switch {
+		case i == 0:
+		case n+1+len(word) > limit:
+			b.WriteString("\r\n ")
+			n = 1
+		default:
+			b.WriteByte(' ')
+			n++
+		}
+		b.WriteString(word)
+		n += len(word)
+	}
+	return b.String()
+}
+
+// truncateRunes cuts s to at most n runes, marking a cut with an ellipsis.
+func truncateRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "…"
+}
+
+// viaCalendar frames a calendar user's free-text name for a From header whose
+// address is the server's: collapsed to one line, capped, and marked as sent
+// through the calendar. An empty name stays empty.
+func viaCalendar(name string) string {
+	name = truncateRunes(oneLine(stripHeaderChars(name)), maxDisplayNameRunes)
+	if name == "" {
+		return ""
+	}
+	return name + " via Calendar"
+}
+
+// formatAddress renders a mailbox header value with the display name capped.
+// A malformed address (a mis-provisioned principal) is written bare: net/mail
+// would turn it into a meaningless "<local@>".
 func formatAddress(name, addr string) string {
+	return renderAddress(truncateRunes(stripHeaderChars(name), maxDisplayNameRunes), addr)
+}
+
+// renderAddress is formatAddress for a name the caller has already capped.
+func renderAddress(name, addr string) string {
 	name, addr = stripHeaderChars(name), stripHeaderChars(addr)
 	if _, err := mail.ParseAddress(addr); err != nil {
 		return addr

@@ -27,6 +27,7 @@ type fakeDurable struct {
 	mu       sync.Mutex
 	enq      []fakeEnq
 	encrypts bool
+	err      error // returned by Enqueue instead of recording, when set
 }
 
 type fakeEnq struct {
@@ -42,9 +43,12 @@ func (f *fakeDurable) Enqueue(_ context.Context, worker string, args any, opts .
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// The delivery paths pass exactly one option — WithCredential — for a per-user
-	// job and none for a relay job, so the option count is a faithful cred proxy.
-	f.enq = append(f.enq, fakeEnq{worker: worker, args: raw, hasCred: len(opts) > 0})
+	if f.err != nil {
+		return f.err
+	}
+	// The delivery paths pass WithCredential for a per-user job and never for a
+	// relay job; the pending-limit option rides along on both.
+	f.enq = append(f.enq, fakeEnq{worker: worker, args: raw, hasCred: jobs.HasCredential(opts...)})
 	return nil
 }
 

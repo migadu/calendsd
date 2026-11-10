@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -26,11 +27,20 @@ type encCredential struct {
 }
 
 // enqueue inserts a job, or — when a pending job already exists for the same
-// (uid, recipient, method) — supersedes it iff the incoming revision is newer
-// by (SEQUENCE, DTSTAMP), else no-ops (D10). A missing SEQUENCE sorts as 0 and
-// a missing DTSTAMP as the empty string, so a re-issued PUT with identical args
-// is an older-or-equal no-op. Rows whose args lack those keys never collide
-// (all-NULL index tuple), so a future non-iMIP worker just always inserts.
+// (uid, recipient, method, sender) — supersedes it iff the incoming revision is
+// newer by (SEQUENCE, DTSTAMP), else no-ops (D10). A missing SEQUENCE sorts as 0
+// and a missing DTSTAMP as the empty string, so a re-issued PUT with identical
+// args is an older-or-equal no-op. Rows whose args lack uid, recipient or method
+// never collide (a NULL in the index tuple), so a non-iMIP worker just always
+// inserts.
+//
+// The sender (args.principal, args.envelope_from) is part of the identity
+// because UID, recipient and SEQUENCE are all chosen by the client: without it
+// one user's job for the same UID and recipient replaced another user's pending
+// mail, or made their enqueue a silent no-op. The recipient is compared
+// lower-cased so two spellings of one mailbox coalesce. The conflict target
+// must stay in step with jobs_coalesce_ix (migration 0006) and with
+// reconcileRevision below.
 func (s *store) enqueue(ctx context.Context, queue, worker string, args json.RawMessage, maxAttempts int, scheduledAt time.Time, cred *encCredential) error {
 	var ct, nonce []byte
 	var keyID any
@@ -41,7 +51,9 @@ func (s *store) enqueue(ctx context.Context, queue, worker string, args json.Raw
 INSERT INTO jobs (queue, worker, args, state, max_attempts, scheduled_at,
                   enc_credential, enc_nonce, key_id)
 VALUES ($1, $2, $3, 'available', $4, $5, $6, $7, $8)
-ON CONFLICT ((args->>'uid'), (args->>'recipient'), (args->>'method')) WHERE state = 'available'
+ON CONFLICT ((args->>'uid'), lower(args->>'recipient'), (args->>'method'),
+             COALESCE(args->>'principal', ''), COALESCE(args->>'envelope_from', ''))
+    WHERE state = 'available'
 DO UPDATE SET
     args           = EXCLUDED.args,
     enc_credential = EXCLUDED.enc_credential,
@@ -83,6 +95,22 @@ DO UPDATE SET
 WHERE (EXCLUDED.args->>'generation')::bigint > (jobs.args->>'generation')::bigint`,
 		queue, worker, []byte(args), key, generation, maxAttempts, scheduledAt)
 	return err
+}
+
+// pendingFor counts worker's pending jobs enqueued for principal
+// (args.principal), stopping at limit: the caller only needs to know whether
+// the limit is reached. The predicate repeats jobs_pending_principal_ix's so
+// the count is answered from that index and never reads a job's args, which
+// hold a whole framed message each.
+func (s *store) pendingFor(ctx context.Context, worker, principal string, limit int) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `
+SELECT count(*) FROM (
+    SELECT 1 FROM jobs
+     WHERE worker = $1 AND args->>'principal' = $2
+       AND state = 'available' AND args ? 'principal'
+     LIMIT $3) pending`, worker, principal, limit).Scan(&n)
+	return n, err
 }
 
 // isUniqueViolation reports a Postgres unique_violation (23505).
@@ -170,10 +198,11 @@ WHERE id = $1 AND state = 'executing' AND attempt = $2`, c.id, c.attempt))
 // reschedule returns a transiently-failed job to the queue, due after backoff,
 // keeping its credential for the next attempt.
 //
-// A latest-wins job (args.coalesce_key) may meet a pending sibling that was
-// enqueued while it executed; only one may be 'available' (jobs_latest_ix). The
-// higher generation survives — a pending sibling wins a tie, being the fresher
-// enqueue — and the other is discarded as superseded. A sibling inserted
+// The job may meet a pending sibling that was enqueued while it executed, and
+// only one may be 'available' per coalesce identity (jobs_latest_ix for a
+// latest-wins job, jobs_coalesce_ix for an iMIP revision). The newer of the two
+// survives — a pending sibling wins a tie, being the fresher enqueue — and the
+// other is discarded as superseded (reconcilePending). A sibling inserted
 // between the check and the update surfaces as a unique violation; the whole
 // decision is simply retried.
 func (s *store) reschedule(ctx context.Context, c *claimed, runAt time.Time, lastErr string) error {
@@ -194,33 +223,27 @@ func (s *store) rescheduleOnce(ctx context.Context, c *claimed, runAt time.Time,
 	defer tx.Rollback()
 
 	id := c.id
-	var worker string
-	var key sql.NullString
-	var gen sql.NullInt64
+	var locked int64
 	err = tx.QueryRowContext(ctx, `
-SELECT worker, args->>'coalesce_key', (args->>'generation')::bigint FROM jobs
- WHERE id = $1 AND state = 'executing' AND attempt = $2 FOR UPDATE`,
-		id, c.attempt).Scan(&worker, &key, &gen)
+SELECT id FROM jobs WHERE id = $1 AND state = 'executing' AND attempt = $2 FOR UPDATE`,
+		id, c.attempt).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errStaleClaim
 	}
 	if err != nil {
 		return err
 	}
-	if key.Valid {
-		superseded, err := reconcileSibling(ctx, tx, worker, key.String, id, gen.Int64,
-			"superseded by a newer generation awaiting retry")
-		if err != nil {
-			return err
-		}
-		if superseded {
-			if _, err := tx.ExecContext(ctx, `
+	superseded, err := reconcilePending(ctx, tx, id, "superseded by a newer generation awaiting retry")
+	if err != nil {
+		return err
+	}
+	if superseded {
+		if _, err := tx.ExecContext(ctx, `
 UPDATE jobs SET state = 'discarded', completed_at = now(), last_error = $2
 WHERE id = $1`, id, "superseded by a newer pending job; last error: "+lastErr); err != nil {
-				return err
-			}
-			return tx.Commit()
+			return err
 		}
+		return tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE jobs SET state = 'available', scheduled_at = $2, last_error = $3
@@ -228,6 +251,68 @@ WHERE id = $1`, id, runAt, lastErr); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// reconcilePending settles job id, which is about to become pending, against
+// the pending job that shares its coalesce identity, if any. It reports
+// superseded when that sibling is the same revision or newer: the caller must
+// then discard id instead of requeueing it. An older sibling is discarded
+// here, with siblingErr as its last_error. Run in tx with id locked.
+//
+// A latest-wins job (args.coalesce_key) is compared by generation; any other
+// job by its iMIP revision. A job with neither identity has no sibling.
+func reconcilePending(ctx context.Context, tx *sql.Tx, id int64, siblingErr string) (superseded bool, err error) {
+	var worker string
+	var key sql.NullString
+	var gen sql.NullInt64
+	err = tx.QueryRowContext(ctx, `
+SELECT worker, args->>'coalesce_key', (args->>'generation')::bigint FROM jobs WHERE id = $1`,
+		id).Scan(&worker, &key, &gen)
+	if err != nil {
+		return false, err
+	}
+	if key.Valid {
+		return reconcileSibling(ctx, tx, worker, key.String, id, gen.Int64, siblingErr)
+	}
+	return reconcileRevision(ctx, tx, id, siblingErr)
+}
+
+// reconcileRevision is reconcilePending for an iMIP job: the sibling is the
+// pending job with the same (uid, recipient, method, sender), the identity
+// jobs_coalesce_ix keeps unique, and the order is (SEQUENCE, DTSTAMP) as in
+// enqueue. Without this an older revision that failed transiently could not
+// return to 'available' while a newer one was pending: the update hit the
+// unique index, the job stayed 'executing', and every reclaim pass failed on
+// it again.
+func reconcileRevision(ctx context.Context, tx *sql.Tx, id int64, siblingErr string) (superseded bool, err error) {
+	var otherID int64
+	var otherWins bool
+	err = tx.QueryRowContext(ctx, `
+SELECT o.id,
+       (COALESCE((o.args->>'sequence')::bigint, 0), COALESCE(o.args->>'dtstamp', ''))
+    >= (COALESCE((j.args->>'sequence')::bigint, 0), COALESCE(j.args->>'dtstamp', ''))
+  FROM jobs j
+  JOIN jobs o
+    ON o.id <> j.id AND o.state = 'available'
+   AND o.args->>'uid' = j.args->>'uid'
+   AND lower(o.args->>'recipient') = lower(j.args->>'recipient')
+   AND o.args->>'method' = j.args->>'method'
+   AND COALESCE(o.args->>'principal', '') = COALESCE(j.args->>'principal', '')
+   AND COALESCE(o.args->>'envelope_from', '') = COALESCE(j.args->>'envelope_from', '')
+ WHERE j.id = $1
+   FOR UPDATE OF o`, id).Scan(&otherID, &otherWins)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	case otherWins:
+		return true, nil
+	}
+	_, err = tx.ExecContext(ctx, `
+UPDATE jobs SET state = 'discarded', completed_at = now(), last_error = $2
+WHERE id = $1`, otherID, siblingErr)
+	return false, err
 }
 
 // reconcileSibling settles a latest-wins job (id, generation gen) that is about
@@ -271,69 +356,107 @@ WHERE id = $1 AND state = 'executing' AND attempt = $2`, c.id, c.attempt, lastEr
 // they are out of attempts. Without this the durability goal half-fails for the
 // jobs a crash was meant to save (D9). Returns the number reclaimed.
 //
-// Latest-wins jobs (args.coalesce_key) are first reduced so the bulk reset
-// cannot put two pending rows on one key (jobs_latest_ix): of the orphans that
-// would return to 'available' and any pending sibling, only the highest
-// generation survives (a pending sibling wins a tie); the rest are discarded as
-// superseded.
+// Each orphan is reclaimed in its own transaction, oldest first. One that
+// returns to 'available' is first settled against the pending job with its
+// coalesce identity, exactly as a reschedule is (reconcilePending), so only
+// the newest stays pending: an orphan outranked by a pending sibling is
+// discarded as superseded, and a pending sibling older than the orphan yields
+// to it. A single statement over all orphans failed as a whole when one row
+// collided with a unique index, and then no orphan on the node was reclaimed
+// on any pass; here a row that cannot be reclaimed is reported in the returned
+// error and the others still are.
 func (s *store) reclaimOrphans(ctx context.Context, cutoff time.Time) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	ids, err := s.orphanIDs(ctx, cutoff)
 	if err != nil {
 		return 0, err
+	}
+	var n int64
+	var failed []error
+	for _, id := range ids {
+		reclaimed, err := s.reclaimOrphan(ctx, id, cutoff)
+		if err != nil {
+			failed = append(failed, fmt.Errorf("job %d: %w", id, err))
+			continue
+		}
+		if reclaimed {
+			n++
+		}
+	}
+	return n, errors.Join(failed...)
+}
+
+func (s *store) orphanIDs(ctx context.Context, cutoff time.Time) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id FROM jobs WHERE state = 'executing' AND attempted_at < $1 ORDER BY id`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// reclaimOrphan reclaims one orphan, retrying when a sibling enqueued between
+// the check and the update turns up as a unique violation (as reschedule does).
+func (s *store) reclaimOrphan(ctx context.Context, id int64, cutoff time.Time) (bool, error) {
+	var err error
+	for try := 0; try < 3; try++ {
+		var reclaimed bool
+		if reclaimed, err = s.reclaimOrphanOnce(ctx, id, cutoff); !isUniqueViolation(err) {
+			return reclaimed, err
+		}
+	}
+	return false, err
+}
+
+func (s *store) reclaimOrphanOnce(ctx context.Context, id int64, cutoff time.Time) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
 	}
 	defer tx.Rollback()
 
-	// An orphan is outranked by a pending sibling of at least its generation,
-	// or by another returning orphan of a higher (generation, id).
-	if _, err := tx.ExecContext(ctx, `
-UPDATE jobs j
-   SET state = 'discarded', completed_at = now(),
-       last_error = 'reclaimed: superseded by a newer job for the same key'
- WHERE j.state = 'executing' AND j.attempted_at < $1 AND j.attempt < j.max_attempts
-   AND j.args ? 'coalesce_key'
-   AND EXISTS (
-     SELECT 1 FROM jobs o
-      WHERE o.id <> j.id AND o.worker = j.worker AND o.args ? 'coalesce_key'
-        AND o.args->>'coalesce_key' = j.args->>'coalesce_key'
-        AND (
-          (o.state = 'available'
-             AND (o.args->>'generation')::bigint >= (j.args->>'generation')::bigint)
-          OR (o.state = 'executing' AND o.attempted_at < $1 AND o.attempt < o.max_attempts
-             AND ((o.args->>'generation')::bigint, o.id) > ((j.args->>'generation')::bigint, j.id))
-        ))`, cutoff); err != nil {
-		return 0, err
+	var exhausted bool
+	err = tx.QueryRowContext(ctx, `
+SELECT attempt >= max_attempts FROM jobs
+ WHERE id = $1 AND state = 'executing' AND attempted_at < $2 FOR UPDATE`, id, cutoff).Scan(&exhausted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil // settled, or claimed again, since it was listed
 	}
-	// A pending sibling older than a surviving orphan yields to it.
-	if _, err := tx.ExecContext(ctx, `
-UPDATE jobs o
-   SET state = 'discarded', completed_at = now(),
-       last_error = 'superseded by a newer generation reclaimed for retry'
- WHERE o.state = 'available' AND o.args ? 'coalesce_key'
-   AND EXISTS (
-     SELECT 1 FROM jobs j
-      WHERE j.state = 'executing' AND j.attempted_at < $1 AND j.attempt < j.max_attempts
-        AND j.worker = o.worker AND j.args ? 'coalesce_key'
-        AND j.args->>'coalesce_key' = o.args->>'coalesce_key'
-        AND (j.args->>'generation')::bigint > (o.args->>'generation')::bigint)`, cutoff); err != nil {
-		return 0, err
-	}
-	res, err := tx.ExecContext(ctx, `
-UPDATE jobs
-   SET state        = CASE WHEN attempt >= max_attempts THEN 'discarded' ELSE 'available' END,
-       -- A reclaimed job is due now (retry promptly); a fresh scheduled_at also
-       -- keeps its credential from being immediately purge-eligible.
-       scheduled_at = CASE WHEN attempt >= max_attempts THEN scheduled_at ELSE now() END,
-       last_error   = 'reclaimed: worker vanished mid-send',
-       completed_at = CASE WHEN attempt >= max_attempts THEN now() ELSE completed_at END
- WHERE state = 'executing' AND attempted_at < $1`, cutoff)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
-	n, err := res.RowsAffected()
+	lastErr := "reclaimed: worker vanished mid-send"
+	superseded := false
+	if !exhausted {
+		superseded, err = reconcilePending(ctx, tx, id, "superseded by a newer generation reclaimed for retry")
+		if err != nil {
+			return false, err
+		}
+		if superseded {
+			lastErr = "reclaimed: superseded by a newer job for the same key"
+		}
+	}
+	if exhausted || superseded {
+		_, err = tx.ExecContext(ctx, `
+UPDATE jobs SET state = 'discarded', completed_at = now(), last_error = $2 WHERE id = $1`, id, lastErr)
+	} else {
+		// A reclaimed job is due now (retry promptly); a fresh scheduled_at also
+		// keeps its credential from being immediately purge-eligible.
+		_, err = tx.ExecContext(ctx, `
+UPDATE jobs SET state = 'available', scheduled_at = now(), last_error = $2 WHERE id = $1`, id, lastErr)
+	}
 	if err != nil {
-		return 0, err
+		return false, err
 	}
-	return n, tx.Commit()
+	return true, tx.Commit()
 }
 
 // purgeCredentials clears a stored credential once the job no longer needs it —

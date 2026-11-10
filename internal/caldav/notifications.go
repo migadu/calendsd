@@ -192,6 +192,14 @@ func (m *MemoryNotificationsBackend) AddNotification(ctx context.Context, princi
 	if m.Notifications == nil {
 		m.Notifications = map[string][]InviteNotification{}
 	}
+	// Keyed by id, like the stored inbox: a second invite for the same share
+	// refreshes the first.
+	for i, item := range m.Notifications[principalURI] {
+		if item.ID == n.ID {
+			m.Notifications[principalURI][i] = n
+			return nil
+		}
+	}
 	m.Notifications[principalURI] = append(m.Notifications[principalURI], n)
 	return nil
 }
@@ -207,9 +215,14 @@ func (m *MemoryNotificationsBackend) DeleteNotification(ctx context.Context, pri
 	return nil
 }
 
-// notificationID derives a stable id from the calendar and sharee.
-func notificationID(calendarPath, sharee string) string {
-	sum := md5.Sum([]byte(calendarPath + "|" + sharee))
+// NotificationID is the id of the invite notification for a share: one per
+// (calendar id, sharee principal). It used to be derived from the calendar's
+// path and the address the sharer typed, so each spelling of an address left
+// another notification in the sharee's inbox, and nothing could find the
+// notification again to remove it with the share. Backends use it to delete
+// the notification when the share is removed or declined.
+func NotificationID(calendarID, principal string) string {
+	sum := md5.Sum([]byte(calendarID + "|" + principal))
 	return hex.EncodeToString(sum[:])
 }
 
