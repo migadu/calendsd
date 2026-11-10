@@ -165,3 +165,18 @@ func TestVerifyAny(t *testing.T) {
 		t.Error("Matched = true for empty hash list, want false")
 	}
 }
+
+// A password past MaxPasswordLength never matches and is never hashed:
+// SHA-crypt's cost is quadratic in the password length.
+func TestVerifyRefusesOverlongPassword(t *testing.T) {
+	long := strings.Repeat("a", MaxPasswordLength+1)
+	for _, h := range []string{sha512CryptHash, sha256CryptHash, "{SHA512-CRYPT}" + sha512CryptHash} {
+		if err := Verify(h, long); !errors.Is(err, ErrMismatch) {
+			t.Errorf("Verify(%.12s…, over-long) = %v, want ErrMismatch", h, err)
+		}
+	}
+	// At the limit it is still verified normally.
+	if err := Verify(sha512CryptHash, strings.Repeat("a", MaxPasswordLength)); !errors.Is(err, ErrMismatch) {
+		t.Errorf("password at the limit: %v, want ErrMismatch", err)
+	}
+}

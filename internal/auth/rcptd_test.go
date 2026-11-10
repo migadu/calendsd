@@ -396,3 +396,73 @@ func TestRcptdCacheStorePurgesExpired(t *testing.T) {
 		t.Error("fresh login was not cached")
 	}
 }
+
+// A password too long to be anyone's is refused without a lookup: SHA-crypt
+// is quadratic in the password length, so verifying it would hold a core.
+func TestRcptdRefusesOverlongPassword(t *testing.T) {
+	f := &fakeRcptd{users: map[string][]string{
+		"user@example.com": {"$6$Zx9.saltsalt$9Uq3l32gUnpxduLogyYsUQaSQH5hrAQs5R5tKEbMTST9TZOL1kKP0PgIPV6eKpkkKp93XSWWjzB2q6Vt5u4W1."},
+	}}
+	b, _ := newBackend(t, f, time.Minute)
+	start := time.Now()
+	_, ok, reason := check(b, basicReq(t, "user@example.com", strings.Repeat("a", 200_000)))
+	if ok || reason != "Username or password was incorrect" {
+		t.Errorf("over-long password: ok=%v reason=%q, want the generic rejection", ok, reason)
+	}
+	if hits := atomic.LoadInt32(&f.hits); hits != 0 {
+		t.Errorf("over-long password reached rcptd (%d lookups)", hits)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("rejection took %v", d)
+	}
+}
+
+// The unknown-user dummy follows the scheme of the deployment's real hashes.
+func TestRcptdDummyFollowsHashScheme(t *testing.T) {
+	b := NewRcptdBackend("Realm", "http://unused", "", 0)
+	if b.lastKind != kindUnseen {
+		t.Fatalf("initial kind = %v", b.lastKind)
+	}
+	b.noteShape([]string{"{SHA512-CRYPT}$6$rounds=7000$somesalt$abc"})
+	if b.lastKind != kindShaCrypt || b.lastCrypt != "$6$rounds=7000$unknownuserdummy$!" {
+		t.Errorf("after SHA512-CRYPT: kind %v, dummy %q", b.lastKind, b.lastCrypt)
+	}
+	b.payUnknownUser("whatever") // must not panic on the dummy
+	b.noteShape([]string{"$5$somesalt$abc"})
+	if b.lastCrypt != "$5$unknownuserdummy$!" {
+		t.Errorf("after bare $5$: dummy %q", b.lastCrypt)
+	}
+	b.noteShape([]string{"$6$rounds=999999999$somesalt$abc"})
+	if b.lastCrypt != "$6$rounds=1000000$unknownuserdummy$!" {
+		t.Errorf("dummy rounds not capped: %q", b.lastCrypt)
+	}
+	// A cheaper account never pulls the dummy down: probing one before
+	// each guess would otherwise bring the timing difference back.
+	b.noteShape([]string{"{SSHA512}AAAA"})
+	if b.lastKind != kindShaCrypt {
+		t.Errorf("after SSHA512: kind %v, want it to stay SHA-crypt", b.lastKind)
+	}
+	b.noteShape([]string{"{BLF-CRYPT}" + bcryptHashT(t, "x")})
+	if b.lastKind != kindBcrypt || b.lastCost != bcrypt.MinCost {
+		t.Errorf("after bcrypt: kind %v cost %d", b.lastKind, b.lastCost)
+	}
+	b.noteShape([]string{"$6$somesalt$abc"})
+	b.noteShape(nil)
+	if b.lastKind != kindBcrypt {
+		t.Errorf("a cheaper or empty answer changed the kind to %v", b.lastKind)
+	}
+
+	fast := NewRcptdBackend("Realm", "http://unused", "", 0)
+	fast.noteShape([]string{"{SSHA512}AAAA"})
+	if fast.lastKind != kindFast {
+		t.Errorf("only plain digests seen: kind %v, want fast", fast.lastKind)
+	}
+
+	// A hash passwd.Verify rejects as malformed costs nothing to verify,
+	// so it must not buy a dummy at the maximum rounds.
+	for _, bad := range []string{"$6$rounds=5k$salt$abc", "$6$rounds=5000", "$1$salt$abc", "plain"} {
+		if d := shaCryptDummy(bad); d != "" {
+			t.Errorf("shaCryptDummy(%q) = %q, want none", bad, d)
+		}
+	}
+}

@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/migadu/calendsd/internal/logging"
@@ -52,7 +54,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	proxy := httputil.NewSingleHostReverseProxy(targetURL)
+	proxy := newProxy(targetURL)
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		// Strip the auth challenge on proxied 401s. The JS login form owns
 		// authentication, and a WWW-Authenticate: Basic header makes the
@@ -118,6 +120,52 @@ func main() {
 		slog.Error("listen", "err", err)
 		os.Exit(1)
 	}
+}
+
+// newProxy reverse-proxies to target like httputil.NewSingleHostReverseProxy
+// (same path and query joining, the client's Host header kept), except for
+// how it reports the client address; see forwardClientAddress. Using Rewrite
+// for that has two side effects of its own: the inbound Forwarded,
+// X-Forwarded-Host and X-Forwarded-Proto headers are not passed on (calendsd
+// reads none of them), and a query string that does not parse (a stray "%",
+// ";" separators) is re-encoded without the offending parameters.
+func newProxy(target *url.URL) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = pr.In.Host
+			forwardClientAddress(pr)
+		},
+	}
+}
+
+// forwardClientAddress sets the outbound X-Forwarded-For, which calendsd
+// keys its login throttle on (it takes the last entry). In production
+// calclient sits behind a front proxy on loopback, which has already put the
+// real client address there: that header is passed on, as one line so its
+// last entry stays the front proxy's. Appending our own peer, as ReverseProxy
+// does by default, would make the front proxy's 127.0.0.1 the last entry for
+// every user, so anyone's failed logins would throttle them all. A loopback
+// peer that sent no header gets none: calendsd then throttles by username
+// alone rather than bucketing every such caller as 127.0.0.1. A request that
+// reaches calclient from elsewhere gets its connection's address, and
+// whatever X-Forwarded-For it sent is dropped.
+//
+// Only a loopback peer is taken for the front proxy, as in calendsd. A front
+// proxy on another host would be reported as the client itself.
+func forwardClientAddress(pr *httputil.ProxyRequest) {
+	// Rewrite starts with the forwarding headers removed from pr.Out.
+	host, _, err := net.SplitHostPort(pr.In.RemoteAddr)
+	if err != nil {
+		return
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if prior := pr.In.Header.Values("X-Forwarded-For"); len(prior) > 0 {
+			pr.Out.Header.Set("X-Forwarded-For", strings.Join(prior, ", "))
+		}
+		return
+	}
+	pr.Out.Header.Set("X-Forwarded-For", host)
 }
 
 // spaFallback serves real asset files as-is and rewrites every other /cal/ path

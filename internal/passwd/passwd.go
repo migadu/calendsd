@@ -24,10 +24,20 @@ var ErrUnsupportedScheme = errors.New("unsupported hash scheme")
 // it to tell "wrong password" apart from "unusable stored hash".
 var ErrMismatch = errors.New("password does not match")
 
+// MaxPasswordLength is the longest password Verify will hash; a longer one
+// never matches. SHA-crypt hashes the password once per password byte, so
+// its cost is quadratic in the length: without a bound, one login carrying a
+// megabyte password keeps a core busy for minutes.
+const MaxPasswordLength = 1024
+
 // Verify checks a password against a Dovecot-style hash. It returns nil on a
-// match, ErrMismatch on a plain mismatch, ErrUnsupportedScheme for unknown
-// schemes, and any other error for a structurally invalid hash.
+// match, ErrMismatch on a plain mismatch (including any password longer than
+// MaxPasswordLength), ErrUnsupportedScheme for unknown schemes, and any other
+// error for a structurally invalid hash.
 func Verify(hashedPassword, password string) error {
+	if len(password) > MaxPasswordLength {
+		return ErrMismatch
+	}
 	// A bare crypt-format bcrypt hash has no {SCHEME} prefix.
 	if strings.HasPrefix(hashedPassword, "$2a$") ||
 		strings.HasPrefix(hashedPassword, "$2b$") ||

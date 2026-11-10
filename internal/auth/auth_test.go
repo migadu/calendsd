@@ -176,10 +176,23 @@ func TestDigestBackendRejections(t *testing.T) {
 	}
 
 	// An unknown user gets the same generic message as a wrong password.
-	r.Header.Set("Authorization",
-		`Digest username="ghost", realm="SabreDAV", nonce="abc", uri="/", qop=auth, nc=00000001, cnonce="x", response="y"`)
-	if _, ok, reason := check(b, r); ok || reason != "Username or password was incorrect" {
-		t.Errorf("unknown user: ok=%v reason=%q, want the generic message", ok, reason)
+	digestAs := func(user, nonce string) *http.Request {
+		r := httptest.NewRequest("PROPFIND", "/", nil)
+		r.Header.Set("Authorization", fmt.Sprintf(
+			`Digest username="%s", realm="SabreDAV", nonce="%s", uri="/", qop=auth, nc=00000001, cnonce="x", response="y"`,
+			user, nonce))
+		return r
+	}
+	nonce := issueNonce(t, b)
+	_, _, known := check(b, digestAs("admin", nonce))
+	if _, ok, reason := check(b, digestAs("ghost", nonce)); ok || reason != "Username or password was incorrect" || reason != known {
+		t.Errorf("unknown user: ok=%v reason=%q, want the generic message a known user gets (%q)", ok, reason, known)
+	}
+	// So does every failure that precedes the password check: a made-up
+	// nonce or a foreign uri must not answer differently for a real account.
+	_, _, known = check(b, digestAs("admin", "abc"))
+	if _, _, reason := check(b, digestAs("ghost", "abc")); reason != known || reason != "Invalid digest nonce" {
+		t.Errorf("forged nonce: unknown user %q, known user %q; want both the nonce error", reason, known)
 	}
 
 	// The qop-less RFC 2069 form is a downgrade path and must be rejected as

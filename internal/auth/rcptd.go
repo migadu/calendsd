@@ -85,10 +85,32 @@ type RcptdBackend struct {
 	verifySem chan struct{}
 	// dummies holds one bcrypt hash per cost seen in real answers, so an
 	// unknown user's attempt pays the same verification as a wrong password
-	// instead of returning straight from rcptd's 404.
-	dummies  map[int]string
-	lastCost int
+	// instead of returning straight from rcptd's 404. lastKind and lastCrypt
+	// follow the scheme of the last real answer, for deployments whose
+	// hashes are not bcrypt (see noteShape).
+	dummies   map[int]string
+	lastCost  int
+	lastKind  hashKind
+	lastCrypt string
+
+	// swept is when cacheStore last dropped expired entries.
+	swept time.Time
 }
+
+// hashKind is the cost class of a stored hash, which the unknown-user dummy
+// imitates.
+type hashKind int
+
+const (
+	kindUnseen   hashKind = iota // no real hash seen yet: assume bcrypt
+	kindBcrypt                   // bcrypt at lastCost
+	kindShaCrypt                 // SHA-crypt with lastCrypt's rounds
+	kindFast                     // a plain digest (SSHA512, SHA512) or nothing usable
+)
+
+// maxDummyRounds bounds the SHA-crypt dummy's rounds, as maxDummyCost bounds
+// bcrypt's.
+const maxDummyRounds = 1000000
 
 // defaultDummyCost is the bcrypt cost used for the unknown-user dummy until
 // a real hash has shown the deployment's cost.
@@ -108,18 +130,104 @@ func (b *RcptdBackend) sem() chan struct{} {
 	return b.verifySem
 }
 
-// noteCost records the bcrypt cost of a real hash so the dummy matches it.
-func (b *RcptdBackend) noteCost(hashes []string) {
+// noteShape records what verifying a real answer costs — the bcrypt cost, or
+// the SHA-crypt variant and rounds, of its first such hash — so the dummy an
+// unknown user pays matches it. The kind only ever moves to a costlier one
+// (fast, then SHA-crypt, then bcrypt): if a cheap account could pull the
+// dummy down, probing one before each guess would bring the timing
+// difference back. So where accounts use different schemes, an unknown user
+// looks like one with the costliest scheme, and the cheaper accounts remain
+// distinguishable from it.
+func (b *RcptdBackend) noteShape(hashes []string) {
+	if len(hashes) == 0 {
+		return
+	}
+	kind, cost, crypt := kindFast, 0, ""
 	for _, h := range hashes {
 		raw := h
 		if i := strings.Index(raw, "}"); strings.HasPrefix(raw, "{") && i > 0 {
 			raw = raw[i+1:]
 		}
-		if cost, err := bcrypt.Cost([]byte(raw)); err == nil {
-			b.mu.Lock()
-			b.lastCost = cost
-			b.mu.Unlock()
-			return
+		if c, err := bcrypt.Cost([]byte(raw)); err == nil {
+			kind, cost = kindBcrypt, c
+			break
+		}
+		if d := shaCryptDummy(raw); d != "" {
+			kind, crypt = kindShaCrypt, d
+			break
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if kind.rank() < b.lastKind.rank() {
+		return
+	}
+	b.lastKind = kind
+	switch kind {
+	case kindBcrypt:
+		// Within bcrypt the cost follows the last hash seen, as before.
+		b.lastCost = cost
+	case kindShaCrypt:
+		b.lastCrypt = crypt
+	}
+}
+
+// rank orders the kinds by what a verification costs.
+func (k hashKind) rank() int {
+	switch k {
+	case kindBcrypt:
+		return 3
+	case kindShaCrypt:
+		return 2
+	case kindFast:
+		return 1
+	}
+	return 0
+}
+
+// shaCryptDummy returns a SHA-crypt hash no password matches, with the
+// variant and rounds of raw, or "" if raw is not a SHA-crypt hash that
+// passwd.Verify would compute (a malformed one is rejected at once, so it
+// has no cost to imitate).
+func shaCryptDummy(raw string) string {
+	var prefix string
+	switch {
+	case strings.HasPrefix(raw, "$5$"):
+		prefix = "$5$"
+	case strings.HasPrefix(raw, "$6$"):
+		prefix = "$6$"
+	default:
+		return ""
+	}
+	if r, ok := strings.CutPrefix(raw[len(prefix):], "rounds="); ok {
+		n, _, found := strings.Cut(r, "$")
+		rounds, err := strconv.ParseUint(n, 10, 64)
+		switch {
+		case !found, err != nil && !errors.Is(err, strconv.ErrRange):
+			return ""
+		case err != nil, rounds > maxDummyRounds:
+			rounds = maxDummyRounds
+		}
+		prefix += "rounds=" + strconv.FormatUint(rounds, 10) + "$"
+	}
+	// "!" is outside the crypt alphabet, so the digest can never be produced.
+	return prefix + "unknownuserdummy$!"
+}
+
+// payUnknownUser spends what verifying a wrong password for a real user
+// costs, so the time to a rejection does not say whether the user exists.
+func (b *RcptdBackend) payUnknownUser(password string) {
+	b.mu.Lock()
+	kind, crypt := b.lastKind, b.lastCrypt
+	b.mu.Unlock()
+	switch kind {
+	case kindFast:
+		// Real verifications are a single digest; nothing worth imitating.
+	case kindShaCrypt:
+		_ = passwd.Verify(crypt, password)
+	default:
+		if dummy := b.dummyHash(); dummy != "" {
+			_ = bcrypt.CompareHashAndPassword([]byte(dummy), []byte(password))
 		}
 	}
 }
@@ -203,6 +311,12 @@ func (b *RcptdBackend) Check(r *http.Request) (string, error) {
 		return "", errNoBasic
 	}
 	username = strings.ToLower(username)
+	if len(password) > passwd.MaxPasswordLength {
+		// passwd.Verify would refuse it anyway; stopping here also keeps it
+		// out of the cache MAC and the unknown-user dummy.
+		b.Metrics.AuthAttempt(b.name(), "bad_credentials")
+		return "", ErrBadCredentials
+	}
 	start := time.Now()
 	outcome, err := b.verify(r.Context(), username, password)
 	b.Metrics.ObserveAuthCheck(b.name(), time.Since(start).Seconds())
@@ -266,14 +380,10 @@ func (b *RcptdBackend) verify(ctx context.Context, username, password string) (o
 	}
 	switch status {
 	case http.StatusOK:
-		b.noteCost(hashes)
+		b.noteShape(hashes)
 		// fall through to verification
 	case http.StatusNotFound:
-		// Pay the same bcrypt work as a wrong password, so the time to a
-		// rejection does not say whether the user exists.
-		if dummy := b.dummyHash(); dummy != "" {
-			_ = bcrypt.CompareHashAndPassword([]byte(dummy), []byte(password))
-		}
+		b.payUnknownUser(password)
 		return "bad_credentials", ErrBadCredentials
 	case http.StatusServiceUnavailable:
 		// Transient CDB fault on rcptd's side; retryable, not a definitive no.
@@ -380,11 +490,15 @@ func (b *RcptdBackend) cacheStore(email, password string) {
 	now := time.Now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// Opportunistically drop expired entries so a churn of distinct logins
-	// can't grow the map without bound.
-	for k, e := range b.cache {
-		if now.After(e.expiry) {
-			delete(b.cache, k)
+	// Drop expired entries so a churn of distinct logins can't grow the map
+	// without bound — once per TTL, not per store: the scan holds the lock
+	// every login's cache check takes.
+	if now.Sub(b.swept) >= b.ttl {
+		b.swept = now
+		for k, e := range b.cache {
+			if now.After(e.expiry) {
+				delete(b.cache, k)
+			}
 		}
 	}
 	b.cache[email] = cacheEntry{mac: b.mac(email, password), expiry: now.Add(b.ttl)}

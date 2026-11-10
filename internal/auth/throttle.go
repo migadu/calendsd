@@ -12,6 +12,12 @@ package auth
 // loopback listener without X-Forwarded-For — the contacts API, where every
 // webmail user arrives as 127.0.0.1 — only the username key applies, so one
 // user's failures cannot lock the whole address book.
+//
+// The username key alone would let anyone who knows an address lock its owner
+// out by failing on purpose. So a client address that has logged a user in
+// recently, and the loopback callers that have no address at all, are held
+// to a budget of their own for that user instead (see Limiter.ByPair): the
+// owner's devices keep working while guesses from elsewhere stay limited.
 
 import (
 	"errors"
@@ -19,6 +25,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -61,12 +68,25 @@ func (t *Throttle) refilled(key string, now time.Time) *bucket {
 	return b
 }
 
+// maxKeyLength bounds a bucket key. Keys come from the request (a username,
+// a forwarded address), and a megabyte key per bucket would make the map's
+// entry bound meaningless; longer keys share the bucket of their prefix.
+const maxKeyLength = 512
+
+func boundKey(key string) string {
+	if len(key) > maxKeyLength {
+		return key[:maxKeyLength]
+	}
+	return key
+}
+
 // RetryAfter reports how long key must wait before another attempt is
 // allowed; zero means it may try now.
 func (t *Throttle) RetryAfter(key string) time.Duration {
 	if t == nil || t.Burst <= 0 || key == "" {
 		return 0
 	}
+	key = boundKey(key)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	b := t.refilled(key, t.now())
@@ -85,6 +105,7 @@ func (t *Throttle) Fail(key string) {
 	if t == nil || t.Burst <= 0 || key == "" {
 		return
 	}
+	key = boundKey(key)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
@@ -114,14 +135,31 @@ func (t *Throttle) prune(now time.Time) {
 			delete(t.buckets, k)
 		}
 	}
-	if len(t.buckets) >= limit {
-		// Still full of live buckets: evict arbitrary ones rather than grow
-		// without bound. An attacker who fills this map is already throttled.
-		for k := range t.buckets {
+	if len(t.buckets) < limit {
+		return
+	}
+	// Still full of live buckets: drop the fuller half rather than grow
+	// without bound. The buckets with the most tokens left have failed the
+	// least, so a flood of one-failure keys (many addresses, many usernames)
+	// evicts itself and cannot reset the nearly empty bucket of an account
+	// under attack. The loop above has refilled every bucket to now.
+	tokens := make([]float64, 0, len(t.buckets))
+	for _, b := range t.buckets {
+		tokens = append(tokens, b.tokens)
+	}
+	sort.Float64s(tokens)
+	cut := tokens[len(tokens)/2]
+	for k, b := range t.buckets {
+		if b.tokens > cut {
 			delete(t.buckets, k)
-			if len(t.buckets) < limit/2 {
-				break
-			}
+		}
+	}
+	for k, b := range t.buckets {
+		if len(t.buckets) <= limit/2 {
+			break
+		}
+		if b.tokens == cut {
+			delete(t.buckets, k)
 		}
 	}
 }
@@ -152,6 +190,89 @@ type Limiter struct {
 	// ByAddress throttles per client address; ByUser per attempted username.
 	// Either nil disables that key.
 	ByAddress, ByUser *Throttle
+	// ByPair throttles a (username, origin) pair that ByUser does not gate:
+	// a client address that logged the user in within trustTTL, or the
+	// loopback callers without an address (the contacts API behind webmail).
+	// Such a pair waits on its own bucket instead of the username's, so
+	// failures from other addresses cannot lock the user's own devices out.
+	// Its failures still count against ByUser and ByAddress as well, and its
+	// own budget is the same size, so the pair is no faster way to guess: an
+	// attacker sharing the owner's address gets one more username budget,
+	// not an unlimited one. Nil gates every attempt by ByUser.
+	ByPair *Throttle
+	// Now is the clock for the trusted pairs; nil means time.Now.
+	Now func() time.Time
+
+	// trusted holds the (username, address) pairs that logged in within
+	// trustTTL, by expiry.
+	mu      sync.RWMutex
+	trusted map[string]time.Time
+}
+
+// trustTTL is how long a successful login moves its (username, address)
+// pair from the username throttle to the pair's own.
+const trustTTL = 24 * time.Hour
+
+// localOrigin stands in for the address in the pair key of a caller that
+// has none. It is not a valid address, so no client can be keyed as it.
+const localOrigin = "local"
+
+// maxTrusted bounds the trusted pairs; past it, expired pairs are dropped
+// and, if none are, all of them (losing the exemption is the safe side).
+const maxTrusted = 100000
+
+// MaxLoginLength bounds the username an attempt may present: longer than any
+// address the users table can hold. Without it a client could park megabyte
+// usernames in the throttle's keys.
+const MaxLoginLength = 320
+
+func (l *Limiter) now() time.Time {
+	if l.Now != nil {
+		return l.Now()
+	}
+	return time.Now()
+}
+
+func (l *Limiter) isTrusted(pair string) bool {
+	if pair == "" {
+		return false
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	expiry, ok := l.trusted[pair]
+	return ok && l.now().Before(expiry)
+}
+
+// trust records a successful login by pair. Nearly every request of a
+// syncing client lands here with the pair already trusted, so the entry is
+// only rewritten once an hour of its lifetime has gone.
+func (l *Limiter) trust(pair string) {
+	if pair == "" {
+		return
+	}
+	now := l.now()
+	l.mu.RLock()
+	expiry, known := l.trusted[pair]
+	l.mu.RUnlock()
+	if known && expiry.Sub(now) > trustTTL-time.Hour {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.trusted == nil {
+		l.trusted = map[string]time.Time{}
+	}
+	if _, known := l.trusted[pair]; !known && len(l.trusted) >= maxTrusted {
+		for k, expiry := range l.trusted {
+			if !now.Before(expiry) {
+				delete(l.trusted, k)
+			}
+		}
+		if len(l.trusted) >= maxTrusted {
+			clear(l.trusted)
+		}
+	}
+	l.trusted[pair] = now.Add(trustTTL)
 }
 
 // NewLimiter wraps backends with the default budgets: 10 failures per minute
@@ -161,6 +282,7 @@ func NewLimiter(backends ...Backend) *Limiter {
 		Backends:  backends,
 		ByAddress: &Throttle{Rate: 10.0 / 60, Burst: 20},
 		ByUser:    &Throttle{Rate: 20.0 / 300, Burst: 20},
+		ByPair:    &Throttle{Rate: 20.0 / 300, Burst: 20},
 	}
 }
 
@@ -173,7 +295,14 @@ func NewLimiter(backends ...Backend) *Limiter {
 //
 // Of a multi-entry X-Forwarded-For the LAST entry is used: a reverse proxy
 // appends the address it saw to whatever the client sent, so only the last
-// entry is the proxy's own observation; the first is attacker-chosen.
+// entry is the proxy's own observation; the first is attacker-chosen. This
+// assumes ONE proxy hop between the client and this server. A second hop
+// that appended its own view would put the first proxy's address last and
+// bucket every client together, so calclient, which runs behind the front
+// proxy, passes the header through instead (cmd/calclient).
+//
+// An IPv6 address is keyed by its /64: one host is routinely handed the
+// whole prefix, so keying on the full address would give it 2^64 buckets.
 func ClientAddress(r *http.Request) (string, bool) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -185,9 +314,11 @@ func ClientAddress(r *http.Request) (string, bool) {
 		if host == "" {
 			return "", false
 		}
-		return host, true
+		return addressKey(host), true
 	}
-	xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+	// Every X-Forwarded-For line counts: a proxy may add a line of its own
+	// rather than extend the client's, and then only the last line is its.
+	xff := strings.TrimSpace(strings.Join(r.Header.Values("X-Forwarded-For"), ","))
 	if xff == "" {
 		return "", false
 	}
@@ -199,21 +330,59 @@ func ClientAddress(r *http.Request) (string, bool) {
 	if last == "" {
 		return "", false
 	}
-	return last, true
+	return addressKey(last), true
+}
+
+// addressKey is the throttle key for a client address: an IPv4 address as
+// is, an IPv6 one as its /64, anything unparsable verbatim.
+func addressKey(host string) string {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return host
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
 // Check implements Backend.
 func (l *Limiter) Check(r *http.Request) (string, error) {
 	user, presented := attemptedLogin(r)
-	var addrKey, userKey string
+	var addrKey, userKey, pair, pairKey string
 	if presented {
 		if a, ok := ClientAddress(r); ok {
 			addrKey = a
 		}
-		userKey = strings.ToLower(strings.TrimSpace(user))
 		wait := l.ByAddress.RetryAfter(addrKey)
-		if w := l.ByUser.RetryAfter(userKey); w > wait {
-			wait = w
+		if len(user) > MaxLoginLength {
+			// No account has such a name. Refused here so it never becomes a
+			// throttle key or a lookup, and counted against the address only.
+			if wait > 0 {
+				return "", &ThrottledError{RetryAfter: wait}
+			}
+			l.ByAddress.Fail(addrKey)
+			return "", ErrBadCredentials
+		}
+		userKey = strings.ToLower(strings.TrimSpace(user))
+		// pair is what a success makes trusted; pairKey is set when this
+		// attempt is gated by the pair's bucket rather than the username's.
+		switch {
+		case userKey == "" || l.ByPair == nil:
+		case addrKey == "":
+			pairKey = userKey + "\x00" + localOrigin
+		default:
+			pair = userKey + "\x00" + addrKey
+			if l.isTrusted(pair) {
+				pairKey = pair
+			}
+		}
+		gate := l.ByUser.RetryAfter(userKey)
+		if pairKey != "" {
+			gate = l.ByPair.RetryAfter(pairKey)
+		}
+		if gate > wait {
+			wait = gate
 		}
 		if wait > 0 {
 			return "", &ThrottledError{RetryAfter: wait}
@@ -223,6 +392,7 @@ func (l *Limiter) Check(r *http.Request) (string, error) {
 	for _, b := range l.Backends {
 		principal, err := b.Check(r)
 		if err == nil {
+			l.trust(pair)
 			return principal, nil
 		}
 		errs = append(errs, err)
@@ -235,6 +405,7 @@ func (l *Limiter) Check(r *http.Request) (string, error) {
 	if presented && errors.Is(err, ErrBadCredentials) {
 		l.ByAddress.Fail(addrKey)
 		l.ByUser.Fail(userKey)
+		l.ByPair.Fail(pairKey)
 	}
 	if len(errs) == 1 {
 		return "", errs[0]

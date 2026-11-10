@@ -65,19 +65,9 @@ func (b *DigestBackend) Check(r *http.Request) (string, error) {
 		b.Metrics.AuthAttempt("digest", "error")
 		return "", errors.New("Unsupported digest qop value")
 	}
-	a1, err := b.HashA1(r.Context(), b.Realm, username)
-	if err != nil {
-		// An outage, not wrong credentials: "error", so it doesn't read as a
-		// brute force.
-		b.Metrics.AuthAttempt("digest", "error")
-		return "", &serverError{msg: "Authentication backend unavailable",
-			err: errors.Join(ErrUnavailable, err)}
-	}
-	if a1 == "" {
-		b.Metrics.AuthAttempt("digest", "bad_credentials")
-		return "", ErrBadCredentials
-	}
-
+	// The nonce and uri are checked before the user lookup, like qop: every
+	// answer that does not depend on the password must be the same for known
+	// and unknown users, or it enumerates accounts.
 	issued, valid := b.verifyNonce(params["nonce"])
 	if !valid {
 		b.Metrics.AuthAttempt("digest", "error")
@@ -89,6 +79,18 @@ func (b *DigestBackend) Check(r *http.Request) (string, error) {
 	if uri != r.RequestURI && uri != r.URL.RequestURI() {
 		b.Metrics.AuthAttempt("digest", "error")
 		return "", errors.New("Digest uri does not match the request")
+	}
+	a1, err := b.HashA1(r.Context(), b.Realm, username)
+	if err != nil {
+		// An outage, not wrong credentials: "error", so it doesn't read as a
+		// brute force.
+		b.Metrics.AuthAttempt("digest", "error")
+		return "", &serverError{msg: "Authentication backend unavailable",
+			err: errors.Join(ErrUnavailable, err)}
+	}
+	if a1 == "" {
+		b.Metrics.AuthAttempt("digest", "bad_credentials")
+		return "", ErrBadCredentials
 	}
 	a2 := md5hex(r.Method + ":" + uri)
 	expected := md5hex(strings.Join([]string{
