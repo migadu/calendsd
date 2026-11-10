@@ -156,33 +156,86 @@ func (s *Server) reserveBody(r *http.Request, limit int64) (release func(), err 
 		}
 		return func() { b.release(owner, held) }, nil
 	}
-	metered := &meteredBody{ReadCloser: r.Body, budget: b, owner: owner}
+	metered := &meteredBody{ReadCloser: r.Body, meter: &MemoryMeter{budget: b, owner: owner}}
 	r.Body = metered
-	return metered.release, nil
+	return metered.meter.Release, nil
 }
 
 // meteredBody charges a body of unknown length to the budget as it is read.
 type meteredBody struct {
 	io.ReadCloser
-	budget *bodyBudget
-	owner  string
-	read   int64
-	held   int64
+	meter *MemoryMeter
 }
 
 func (m *meteredBody) Read(p []byte) (int, error) {
 	n, err := m.ReadCloser.Read(p)
-	m.read += int64(n)
-	for m.read > smallBody+m.held {
-		if !m.budget.tryAcquire(m.owner, bodyStep) {
-			return n, errServerBusy()
-		}
-		m.held += bodyStep
+	if busy := m.meter.Add(int64(n)); busy != nil {
+		return n, busy
 	}
 	return n, err
 }
 
-func (m *meteredBody) release() {
+// MemoryMeter charges memory that grows as a request is handled to the
+// budget, under the requester's share: a body of unknown length as it is
+// read, and the calendar data a handler gathers into a report or an export.
+// Such a response is capped on its own (a report stops at a fixed size), but
+// nothing bounded how many of them one user had in the making at once; with
+// the meter they share the user's part of the budget and the excess is told
+// the server is busy.
+//
+// It counts what the handler keeps, as it keeps it, so it lags the true
+// peak: what was loaded to decide whether to keep an item, and the encoded
+// copy of the response, are not in it. It bounds how far one user's
+// requests can add up, not each request's exact footprint.
+//
+// The handler gives the memory back with Release once the response is
+// written. That is not tied to the request's context on purpose: the
+// context ends when the client disconnects, which can be long before the
+// handler has let go of the data.
+type MemoryMeter struct {
+	budget *bodyBudget
+	owner  string
+	mu     sync.Mutex
+	used   int64
+	held   int64
+}
+
+// MemoryMeter returns a meter for the request ctx belongs to. The caller
+// must Release it.
+func (s *Server) MemoryMeter(ctx context.Context) *MemoryMeter {
+	return &MemoryMeter{budget: s.budget(), owner: Principal(ctx)}
+}
+
+// Add counts n more bytes held. The first smallBody is free and the rest is
+// taken a step at a time without waiting; once the budget or the owner's
+// share is used up the answer is a 503. A step is never larger than the
+// share, so a small configured budget slows a large response down to
+// nothing rather than making every one of them fail.
+func (m *MemoryMeter) Add(n int64) error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.used += n
+	step := min(int64(bodyStep), m.budget.share)
+	for m.used > smallBody+m.held {
+		if step <= 0 || !m.budget.tryAcquire(m.owner, step) {
+			return errServerBusy()
+		}
+		m.held += step
+	}
+	return nil
+}
+
+// Release gives back everything the meter holds. It may be called more
+// than once.
+func (m *MemoryMeter) Release() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.budget.release(m.owner, m.held)
 	m.held = 0
 }

@@ -48,7 +48,14 @@ func componentSize(comp *goical.Component) int {
 // floating times (the calendar's timezone). The result is bounded by
 // MaxExpandedBytes; past it the error is ErrExpansionTooLarge.
 func Expand(cal *goical.Calendar, start, end time.Time, loc *time.Location) (*goical.Calendar, error) {
-	budget := MaxExpandedBytes
+	return ExpandWithin(cal, start, end, loc, MaxExpandedBytes, nil)
+}
+
+// ExpandWithin is Expand with the caller's own bound on the instances
+// produced, in bytes. charge, when not nil, is told the size of each
+// instance before it is built and can stop the expansion by returning an
+// error, which ExpandWithin returns.
+func ExpandWithin(cal *goical.Calendar, start, end time.Time, loc *time.Location, budget int, charge func(size int) error) (*goical.Calendar, error) {
 	// Resolve Outlook-style non-IANA TZIDs from any embedded VTIMEZONE before
 	// expanding, since go-ical cannot load them by name.
 	ResolveNonIANATZIDs(cal)
@@ -109,7 +116,7 @@ func Expand(cal *goical.Calendar, start, end time.Time, loc *time.Location) (*go
 
 	for _, uid := range uidOrder {
 		g := groups[uid]
-		instances, err := expandGroup(g.master, g.overrides, start, end, loc, &budget)
+		instances, err := expandGroup(g.master, g.overrides, start, end, loc, &budget, charge)
 		if errors.Is(err, ErrExpansionTooLarge) {
 			return nil, err
 		}
@@ -126,11 +133,14 @@ func Expand(cal *goical.Calendar, start, end time.Time, loc *time.Location) (*go
 
 // expandGroup expands one event (a master and its overrides). Each instance
 // it builds is charged to budget before it is copied.
-func expandGroup(master *goical.Component, overrides map[int64]*goical.Component, start, end time.Time, loc *time.Location, budget *int) ([]*goical.Component, error) {
+func expandGroup(master *goical.Component, overrides map[int64]*goical.Component, start, end time.Time, loc *time.Location, budget *int, onCharge func(size int) error) ([]*goical.Component, error) {
 	// charge takes an instance's size out of the budget.
 	charge := func(size int) error {
 		if *budget -= size; *budget < 0 {
 			return ErrExpansionTooLarge
+		}
+		if onCharge != nil {
+			return onCharge(size)
 		}
 		return nil
 	}

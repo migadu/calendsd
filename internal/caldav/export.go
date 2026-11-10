@@ -61,8 +61,8 @@ func (p *Plugin) handleExport(w http.ResponseWriter, r *http.Request) (bool, err
 		// The window is not held to maxExpandSpanDays as a report's is: the
 		// pinned sabre/dav corpus exports with expand over decades and
 		// expects an answer. What an export can expand to is bounded in
-		// bytes instead (ical.MaxExpandedBytes), which is the bound that
-		// matters for memory.
+		// bytes instead (maxExportExpandedBytes), charged to the
+		// requester's memory share as it is built.
 		expand = true
 		componentType = "VEVENT"
 	}
@@ -78,7 +78,9 @@ func (p *Plugin) handleExport(w http.ResponseWriter, r *http.Request) (bool, err
 		format = "application/calendar+json"
 	}
 
-	blobs, err := p.exportBlobs(r.Context(), calNode, path, start, end, componentType)
+	meter := p.server.MemoryMeter(r.Context())
+	defer meter.Release()
+	blobs, err := p.exportBlobs(r.Context(), calNode, path, start, end, componentType, meter)
 	if err != nil {
 		return true, err
 	}
@@ -87,7 +89,8 @@ func (p *Plugin) handleExport(w http.ResponseWriter, r *http.Request) (bool, err
 		return true, err
 	}
 	if expand {
-		merged, err = ical.Expand(merged, start, end, p.calendarTimeZone(r.Context(), path))
+		merged, err = ical.ExpandWithin(merged, start, end, p.calendarTimeZone(r.Context(), path), maxExportExpandedBytes,
+			func(size int) error { return meter.Add(int64(size)) })
 		if errors.Is(err, ical.ErrExpansionTooLarge) {
 			return true, errCalendarDataTooLarge()
 		}
@@ -159,6 +162,12 @@ func errTooManyToExport() error {
 		maxExportObjects)
 }
 
+// maxExportExpandedBytes bounds the instances an export with expand=1 may
+// produce. An export has no cap on its time window (see handleExport), so
+// this is what limits it; it is smaller than a report's bound because
+// nothing else holds an export's window down.
+const maxExportExpandedBytes = 16 << 20
+
 // exportBlobs collects the calendar objects to merge, filtered when
 // start/end/componentType are given.
 //
@@ -167,7 +176,7 @@ func errTooManyToExport() error {
 // MetaLister): a whole-calendar export over the object or byte limit is
 // refused from the listing alone, and the payloads are then read a batch at
 // a time, each object dropped again unless it is part of the export.
-func (p *Plugin) exportBlobs(ctx context.Context, calNode *Calendar, path string, start, end time.Time, componentType string) ([][]byte, error) {
+func (p *Plugin) exportBlobs(ctx context.Context, calNode *Calendar, path string, start, end time.Time, componentType string, meter *dav.MemoryMeter) ([][]byte, error) {
 	var listed []ObjectInfo
 	var err error
 	lister, lazy := calNode.backend.(MetaLister)
@@ -232,6 +241,9 @@ func (p *Plugin) exportBlobs(ctx context.Context, calNode *Calendar, path string
 		}
 		if total += len(data); total > maxCalendarDataBytes {
 			return errCalendarDataTooLarge()
+		}
+		if err := meter.Add(int64(len(data))); err != nil {
+			return err
 		}
 		out = append(out, data)
 		return nil

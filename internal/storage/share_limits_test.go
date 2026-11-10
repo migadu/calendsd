@@ -6,6 +6,7 @@ package storage_test
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -99,5 +100,49 @@ func TestShareNotificationRemovedWithShare(t *testing.T) {
 	}
 	if n := inbox("principals/carol"); n != 0 {
 		t.Errorf("carol's inbox holds %d notification(s) after she declined, want 0", n)
+	}
+}
+
+// Notifications stored before the id was derived from the calendar and the
+// sharee cannot be found by id. They are found by the calendar they are
+// about, in every form its path has been stored in, and a notification
+// about another calendar is left alone.
+func TestOldFormatShareNotificationsAreRemovedWithShare(t *testing.T) {
+	backend := sharingDB(t, "calserver_share_notif_legacy")
+	calID := ownerCalID(t, backend)
+	mustUpdate(t, backend, calID, bobSet(caldav.AccessRead))
+
+	for id, host := range map[string]string{
+		"legacy-bare":     "calendars/alice/default",
+		"legacy-slashes":  "/calendars/alice/default/",
+		"legacy-absolute": "https://cal.example/dav/calendars/alice/default",
+		"other-calendar":  "calendars/alice/other",
+		"other-suffix":    "calendars/malice/default",
+		"other-sharer":    "calendars/alice/default",
+	} {
+		organizer := "principals/alice"
+		if id == "other-sharer" {
+			organizer = "principals/carol"
+		}
+		if err := backend.AddNotification(t.Context(), "principals/bob", caldav.InviteNotification{
+			ID: id, DTStamp: time.Now(), HostURL: host, Organizer: organizer,
+			Access: caldav.AccessRead, InviteStatus: caldav.InviteNoResponse,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustUpdate(t, backend, calID, caldav.Sharee{Href: bobHref, Principal: "principals/bob", Access: caldav.AccessNoAccess})
+
+	items, err := backend.NotificationsForPrincipal(t.Context(), "principals/bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, n := range items {
+		left = append(left, n.ID)
+	}
+	slices.Sort(left)
+	if want := []string{"other-calendar", "other-sharer", "other-suffix"}; !slices.Equal(left, want) {
+		t.Errorf("notifications left after the share was removed = %v, want %v", left, want)
 	}
 }

@@ -197,3 +197,49 @@ func TestBodyBudgetMetersChunkedBodies(t *testing.T) {
 		t.Errorf("budget after releases: free %d, held %v", b.free, b.held)
 	}
 }
+
+// A handler's own buffered data counts against the requester's share like a
+// request body does: one user's parallel exports and reports cannot add up
+// past it, another user's are unaffected, and Release gives it back.
+func TestMemoryMeterSharesTheBodyBudget(t *testing.T) {
+	s := NewServer("/", testRoot())
+	s.MaxBufferedBodyBytes = bodyShare * 2 * bodyStep // two steps per principal
+	ctxA, endA := context.WithCancel(ContextWithPrincipal(t.Context(), "principals/a"))
+	a := s.MemoryMeter(ctxA)
+	if err := a.Add(smallBody); err != nil {
+		t.Fatalf("the uncounted first megabyte: %v", err)
+	}
+	if err := a.Add(2 * bodyStep); err != nil {
+		t.Fatalf("up to the principal's share: %v", err)
+	}
+	second := s.MemoryMeter(ContextWithPrincipal(t.Context(), "principals/a"))
+	if err := second.Add(smallBody + 1); err == nil || AsError(err).Status != http.StatusServiceUnavailable {
+		t.Errorf("a second response of the same principal past the share: %v, want 503", err)
+	}
+	if err := s.MemoryMeter(ContextWithPrincipal(t.Context(), "principals/b")).Add(smallBody + 1); err != nil {
+		t.Errorf("another principal while a holds its share: %v", err)
+	}
+	// A client that goes away does not free what the handler still holds.
+	endA()
+	time.Sleep(20 * time.Millisecond)
+	if got := s.budget().held["principals/a"]; got != 2*bodyStep {
+		t.Errorf("held after the client disconnected = %d, want it kept until Release", got)
+	}
+	a.Release()
+	a.Release() // harmless twice
+	if got := s.budget().held["principals/a"]; got != 0 {
+		t.Errorf("held after Release = %d, want 0", got)
+	}
+}
+
+// With a budget so small that a share is less than one step, a response
+// over a megabyte still gets through alone instead of failing for good.
+func TestMemoryMeterStepFitsASmallShare(t *testing.T) {
+	s := NewServer("/", testRoot())
+	s.MaxBufferedBodyBytes = 8 << 20 // a 2 MiB share, half a step
+	m := s.MemoryMeter(t.Context())
+	defer m.Release()
+	if err := m.Add(smallBody + 1); err != nil {
+		t.Errorf("a response just over the free megabyte with a small budget: %v", err)
+	}
+}

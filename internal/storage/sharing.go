@@ -10,7 +10,10 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -182,6 +185,12 @@ func matchSharee(current []shareeRow, s caldav.Sharee) *shareeRow {
 // sharing transaction and returns one ShareChange per sharee instance left in
 // place.
 func applyShareeChanges(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, final []caldav.Sharee, current []shareeRow) ([]caldav.ShareChange, error) {
+	// The calendar's owner, looked up once, the first time a removal has a
+	// notification to clear.
+	var (
+		sharer      shareOwner
+		sharerKnown bool
+	)
 	var changes []caldav.ShareChange
 	// Rows a set in this request granted or updated. A removal never deletes
 	// them: re-sharing someone under a new address while removing a stale
@@ -221,7 +230,14 @@ func applyShareeChanges(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, f
 				// goes with it; it used to stay there for good.
 				for _, r := range current {
 					if r.id == rowID && r.principal != "" {
-						if err := deleteShareNotification(ctx, tx, id.Calendar, r.principal); err != nil {
+						if !sharerKnown {
+							var err error
+							if sharer, err = shareOwnerOf(ctx, tx, id.Calendar); err != nil {
+								return nil, err
+							}
+							sharerKnown = true
+						}
+						if err := deleteShareNotification(ctx, tx, id.Calendar, r.principal, sharer); err != nil {
 							return nil, err
 						}
 					}
@@ -321,12 +337,63 @@ RETURNING id, uri`,
 	return changes, nil
 }
 
-// deleteShareNotification removes the invite notification a share left in
-// the sharee's inbox (caldav.NotificationID).
-func deleteShareNotification(ctx context.Context, tx *sql.Tx, calendarID, principal string) error {
-	_, err := tx.ExecContext(ctx,
-		`DELETE FROM notifications WHERE principaluri = $1 AND entryid = $2`,
-		principal, caldav.NotificationID(calendarID, principal))
+// shareOwner is the owner's side of a shared calendar: who shares it and
+// under which path. Old invite notifications are found by it.
+type shareOwner struct {
+	principal string // "principals/alice"
+	uri       string // the calendar's name in the owner's home
+}
+
+// shareOwnerOf looks up the owner of calendarID; the zero value when the
+// calendar has no owner instance.
+func shareOwnerOf(ctx context.Context, tx *sql.Tx, calendarID string) (shareOwner, error) {
+	var o shareOwner
+	id, err := strconv.ParseInt(calendarID, 10, 64)
+	if err != nil {
+		return o, nil
+	}
+	err = tx.QueryRowContext(ctx,
+		`SELECT principaluri, uri FROM calendarinstances WHERE calendarid = $1 AND access = 1`,
+		id).Scan(&o.principal, &o.uri)
+	if errors.Is(err, sql.ErrNoRows) {
+		return shareOwner{}, nil
+	}
+	return o, err
+}
+
+// deleteShareNotification removes the invite notifications a share left in
+// the sharee's inbox.
+//
+// A notification is found by its id (caldav.NotificationID) or, for the
+// ones stored before the id was derived from the calendar and the sharee,
+// by what it is about: an invitation from this owner to this calendar.
+// Their ids came from the calendar's path and the address the sharer typed
+// and cannot be recomputed, but every notification records the sharer and
+// the shared calendar's path (hosturl). That path has been stored bare,
+// with slashes around it and as a full URL, with the owner's name written
+// plainly or percent-encoded; all of those end in one of two spellings.
+func deleteShareNotification(ctx context.Context, tx *sql.Tx, calendarID, principal string, owner shareOwner) error {
+	var paths, suffixes []string
+	if owner.principal != "" {
+		name := strings.TrimPrefix(owner.principal, "principals/")
+		for _, p := range []string{
+			"calendars/" + name + "/" + owner.uri,
+			"calendars/" + url.PathEscape(name) + "/" + url.PathEscape(owner.uri),
+		} {
+			if !slices.Contains(paths, p) {
+				paths = append(paths, p)
+				suffixes = append(suffixes, "%/"+escapeLike(p))
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, `
+DELETE FROM notifications
+ WHERE principaluri = $1
+   AND (entryid = $2
+        OR (organizer = $3
+            AND (trim(both '/' from hosturl) = ANY($4)
+                 OR rtrim(hosturl, '/') LIKE ANY($5))))`,
+		principal, caldav.NotificationID(calendarID, principal), owner.principal, paths, suffixes)
 	return err
 }
 
@@ -426,7 +493,8 @@ func (b *CalDAV) ShareReply(ctx context.Context, principalURI, href string, stat
 				return err
 			}
 			// A declined invitation is answered: take it out of the inbox.
-			return deleteShareNotification(ctx, tx, strconv.FormatInt(calendarID, 10), principalURI)
+			return deleteShareNotification(ctx, tx, strconv.FormatInt(calendarID, 10), principalURI,
+				shareOwner{principal: ownerPrincipal, uri: ownerURI})
 		}
 
 		if _, err := tx.ExecContext(ctx,

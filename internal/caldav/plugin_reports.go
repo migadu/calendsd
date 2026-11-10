@@ -375,6 +375,8 @@ func (p *Plugin) writeObjectResponses(ctx context.Context, w http.ResponseWriter
 	// The calendar data gathered so far, counted as it goes into the
 	// multistatus (after expansion or conversion to jCal).
 	dataBytes := 0
+	meter := p.server.MemoryMeter(ctx)
+	defer meter.Release()
 	for _, ref := range refs {
 		if ref.path == "" {
 			ms.Responses = append(ms.Responses, davxml.Response{Href: ref.href, Status: http.StatusNotFound})
@@ -411,8 +413,12 @@ func (p *Plugin) writeObjectResponses(ctx context.Context, w http.ResponseWriter
 					return err
 				}
 			}
-			if dataBytes += calendarDataSize(&resp); dataBytes > maxCalendarDataBytes {
+			size := calendarDataSize(&resp)
+			if dataBytes += size; dataBytes > maxCalendarDataBytes {
 				return errCalendarDataTooLarge()
+			}
+			if err := meter.Add(int64(size)); err != nil {
+				return err
 			}
 			ms.Responses = append(ms.Responses, resp)
 		}
