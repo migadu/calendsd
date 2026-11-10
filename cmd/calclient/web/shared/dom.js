@@ -18,7 +18,7 @@
 
 import { esc, Raw, render } from './escape.js';
 
-export { esc, raw } from './escape.js';
+export { esc, raw, safeUrl, safeImageSrc, safeDownloadType } from './escape.js';
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 

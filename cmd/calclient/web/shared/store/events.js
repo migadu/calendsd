@@ -3,6 +3,7 @@
 // moves) and iCal date parsing shared with freebusy/invites.
 
 import * as dav from '../dav.js';
+import { safeDownloadType } from '../escape.js';
 import * as ical from '../ical.js';
 import { DAY, HOUR, localDate } from '../time.js';
 import { state, emit, myEmail } from './core.js';
@@ -64,7 +65,7 @@ export function instanceFrom(ev, href, calHref, etag) {
   const attachments = ev.props.filter(p => p.name === 'ATTACH').map(p => {
     const name = p.params['FILENAME'] || p.params['X-APPLE-FILENAME'] || '';
     if ((p.params['ENCODING'] || '').toUpperCase() === 'BASE64' || (p.params['VALUE'] || '').toUpperCase() === 'BINARY') {
-      return { url: `data:${p.params['FMTTYPE'] || 'application/octet-stream'};base64,${p.value}`, name: name || 'attachment', inline: true };
+      return { url: `data:${safeDownloadType(p.params['FMTTYPE'])};base64,${p.value.replace(/[^A-Za-z0-9+/=]/g, '')}`, name: name || 'attachment', inline: true };
     }
     return { url: p.value, name: name || p.value.replace(/[?#].*$/, '').replace(/^.*\//, '') || 'link', inline: false };
   });

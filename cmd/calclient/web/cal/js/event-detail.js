@@ -4,7 +4,7 @@
 // straight into editing.
 
 import * as store from '/shared/store.js';
-import { $, html, frag } from '/shared/dom.js';
+import { $, html, frag, safeUrl } from '/shared/dom.js';
 import { icon } from '/shared/icons.js';
 import { fmtRange, linkify, toast, showError, scheduleStatusTag } from './ui.js';
 import * as router from './router.js';
@@ -40,15 +40,26 @@ export function openEventDetail(inst, onClose) {
   row('When', frag`${fmtRange(inst)}${inst.recurring && frag` <span class="type-tag">repeats</span>`}`);
   row('Calendar', frag`<span class="cal-dot" style="background:${color}"></span>${cal?.displayName || cal?.name || ''}`);
   if (inst.url) {
-    row('Meeting', frag`<a class="join-btn" href="${inst.url}" target="_blank" rel="noreferrer noopener">Join</a>
-      <a href="${inst.url}" target="_blank" rel="noreferrer noopener" class="join-url">${inst.url}</a>`);
+    // The link is the event's own data, on a shared calendar somebody
+    // else's: only an ordinary web, mail or phone link becomes clickable.
+    const link = safeUrl(inst.url);
+    row('Meeting', link
+      ? frag`<a class="join-btn" href="${link}" target="_blank" rel="noreferrer noopener">Join</a>
+      <a href="${link}" target="_blank" rel="noreferrer noopener" class="join-url">${link}</a>`
+      : inst.url);
   }
   if (inst.location) row('Location', linkify(inst.location));
   if (inst.description) row('Notes', linkify(inst.description));
   if (inst.attachments?.length) {
-    row('Attachments', inst.attachments.map(a => a.inline
-      ? frag`<div><a href="${a.url}" download="${a.name}">${a.name}</a></div>`
-      : frag`<div><a href="${a.url}" target="_blank" rel="noreferrer noopener">${a.name}</a></div>`));
+    row('Attachments', inst.attachments.map(a => {
+      // An inline attachment is a data: URL the store built with a media
+      // type that can only be saved; a linked one must be a web link.
+      if (a.inline) return frag`<div><a href="${a.url}" download="${a.name}">${a.name}</a></div>`;
+      const link = safeUrl(a.url, ['http', 'https']);
+      return link
+        ? frag`<div><a href="${link}" target="_blank" rel="noreferrer noopener">${a.name}</a></div>`
+        : frag`<div>${a.name}</div>`;
+    }));
   }
   if (inst.organizer) row('Organizer', inst.organizer);
   if (inst.attendees?.length) {

@@ -9,6 +9,42 @@ export function esc(s) {
   return String(s).replace(/[&<>"]/g, ch => ESC[ch]);
 }
 
+// Escaping keeps a value from breaking out of its attribute, but an href or
+// src is itself an instruction to the browser: href="javascript:…" runs
+// script when clicked, and a src that points at another server fetches from
+// it. Event links, attachments, contact websites and photos are data, and on
+// a shared calendar they are data somebody else wrote, so the two helpers
+// below decide what may be used as a link or an image at all.
+
+// safeUrl returns url if it may be used as a link target: an absolute URL
+// whose scheme is one of `schemes`. Anything else, including a scheme hidden
+// behind control characters, gives ''. Callers show the value as text then.
+export function safeUrl(url, schemes = ['http', 'https', 'mailto', 'tel']) {
+  const s = String(url ?? '').trim();
+  const m = /^([a-z][a-z0-9+.-]*):/i.exec(s);
+  return m && schemes.includes(m[1].toLowerCase()) ? s : '';
+}
+
+// safeImageSrc returns src if it is an embedded bitmap (a base64 data: URL
+// of a raster image type), '' otherwise. A photo given as a URL is not
+// loaded: displaying a contact would tell a third-party server who is
+// looking at it, and when.
+export function safeImageSrc(src) {
+  const s = String(src ?? '');
+  return /^data:image\/(png|jpe?g|gif|webp|bmp);base64,[a-z0-9+/=\s]*$/i.test(s) ? s : '';
+}
+
+// safeDownloadType returns a media type an inline attachment may be offered
+// under. The type comes from the event (FMTTYPE); one a browser would render
+// as a document or run (HTML, SVG, XML, scripts) is replaced by the opaque
+// default, so the attachment can only be saved, never opened as a page.
+export function safeDownloadType(type) {
+  const t = String(type ?? '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(t)) return 'application/octet-stream';
+  if (/html|xml|svg|script|ecmascript/.test(t)) return 'application/octet-stream';
+  return t;
+}
+
 // Raw wraps a string of markup that must NOT be escaped again. toString()
 // returns the markup so a Raw can also be used where a string is expected
 // (innerHTML assignments, request bodies, string concatenation).

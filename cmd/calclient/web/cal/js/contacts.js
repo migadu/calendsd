@@ -4,7 +4,7 @@
 
 import * as store from '/shared/store.js';
 import { icalUnescape, buildPhotoLine, isPhotoLine } from '/shared/ical.js';
-import { $, html, frag, brJoin } from '/shared/dom.js';
+import { $, html, frag, brJoin, safeUrl, safeImageSrc } from '/shared/dom.js';
 import { icon } from '/shared/icons.js';
 import { toast, showError, busyWhile, STORAGE_PATH } from './ui.js';
 import { confirmDialog, promptDialog, openOverlay, submitOnEnter } from '/shared/dialogs.js';
@@ -255,8 +255,10 @@ function initials(fn) {
 // avatar-lg for the detail head).
 function avatarEl(c, extra = '') {
   const cls = `avatar${extra ? ' ' + extra : ''}`;
-  return c.photo
-    ? html`<img class="${cls} avatar-img" src="${c.photo}" alt="" aria-hidden="true">`
+  // Only an embedded picture is shown; see safeImageSrc.
+  const src = safeImageSrc(c.photo);
+  return src
+    ? html`<img class="${cls} avatar-img" src="${src}" alt="" aria-hidden="true">`
     : html`<span class="${cls}" aria-hidden="true">${initials(c.fn)}</span>`;
 }
 
@@ -279,7 +281,10 @@ async function contactDetail(c) {
   const a = c.adr || {};
   const addr = [a.street, [a.postal, a.city].filter(Boolean).join(' '), a.region, a.country].filter(Boolean);
   if (addr.length) line('Address', brJoin(addr));
-  if (c.url) line('Website', frag`<a href="${c.url}" target="_blank" rel="noreferrer noopener">${c.url}</a>`);
+  if (c.url) {
+    const link = safeUrl(c.url, ['http', 'https']);
+    line('Website', link ? frag`<a href="${link}" target="_blank" rel="noreferrer noopener">${link}</a>` : c.url);
+  }
   if (c.bday) line('Birthday', formatBday(c.bday));
   if (c.note) line('Notes', brJoin(c.note.split('\n')));
   const body = rows.length ? rows : frag`<p class="empty" style="margin:1rem 0">No other details.</p>`;
@@ -741,9 +746,12 @@ function contactDialog(c) {
   const prev = q('#cd-photo-prev'), delBtn = q('#cd-photo-del');
   const reduceBtn = q('#cd-photo-reduce'), sizeNote = q('#cd-photo-size');
   const renderPhoto = () => {
-    prev.classList.toggle('avatar-img', !!photoUrl);
-    prev.style.backgroundImage = photoUrl ? `url("${photoUrl}")` : '';
-    prev.textContent = photoUrl ? '' : initials(q('#cd-fn').value || `${q('#cd-first').value} ${q('#cd-last').value}`.trim());
+    // The preview shows what safeImageSrc lets through, which also keeps
+    // anything that could close the url("…") out of the style value.
+    const shown = safeImageSrc(photoUrl);
+    prev.classList.toggle('avatar-img', !!shown);
+    prev.style.backgroundImage = shown ? `url("${shown}")` : '';
+    prev.textContent = shown ? '' : initials(q('#cd-fn').value || `${q('#cd-first').value} ${q('#cd-last').value}`.trim());
     delBtn.hidden = !photoUrl;
     // A photo saved by another client can be megabytes (photos chosen here are
     // resized on the way in): say how big it is and offer to shrink it.

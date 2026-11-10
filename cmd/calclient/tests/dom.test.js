@@ -39,3 +39,37 @@ test('conditional markup composes with && without leaking "false"', () => {
 test('brJoin escapes each line and joins with <br>', () => {
   assert.equal(String(brJoin(['a<b', 'c'])), 'a&lt;b<br>c');
 });
+
+test('safeUrl lets only ordinary link schemes through', async () => {
+  const { safeUrl } = await import('../web/shared/dom.js');
+  assert.equal(safeUrl('https://meet.example/abc'), 'https://meet.example/abc');
+  assert.equal(safeUrl('  HTTP://example.org/x '), 'HTTP://example.org/x');
+  assert.equal(safeUrl('mailto:a@example.org'), 'mailto:a@example.org');
+  assert.equal(safeUrl('tel:+41441234567'), 'tel:+41441234567');
+  for (const bad of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', ' javascript:alert(1)',
+    'java\tscript:alert(1)', '\u0001javascript:alert(1)', 'data:text/html,<script>1</script>',
+    'vbscript:x', 'file:///etc/passwd', '//evil.example/x', '/relative', 'example.org', '', null, undefined]) {
+    assert.equal(safeUrl(bad), '', String(bad));
+  }
+  assert.equal(safeUrl('mailto:a@example.org', ['http', 'https']), '');
+});
+
+test('safeImageSrc shows only embedded bitmaps', async () => {
+  const { safeImageSrc } = await import('../web/shared/dom.js');
+  assert.equal(safeImageSrc('data:image/jpeg;base64,AAAA'), 'data:image/jpeg;base64,AAAA');
+  assert.equal(safeImageSrc('data:image/PNG;base64,AA+/='), 'data:image/PNG;base64,AA+/=');
+  for (const bad of ['https://tracker.example/p.png', 'data:image/svg+xml;base64,AAAA',
+    'data:text/html;base64,AAAA', 'data:image/png;base64,AA");background:url(x', 'javascript:1', '', null]) {
+    assert.equal(safeImageSrc(bad), '', String(bad));
+  }
+});
+
+test('safeDownloadType never offers a type a browser would render', async () => {
+  const { safeDownloadType } = await import('../web/shared/dom.js');
+  assert.equal(safeDownloadType('application/pdf'), 'application/pdf');
+  assert.equal(safeDownloadType('IMAGE/PNG'), 'image/png');
+  for (const bad of ['text/html', 'image/svg+xml', 'application/xhtml+xml', 'text/javascript',
+    'text/html;charset=utf-8', 'x', '', undefined, 'text/plain,<script>']) {
+    assert.equal(safeDownloadType(bad), 'application/octet-stream', String(bad));
+  }
+});
