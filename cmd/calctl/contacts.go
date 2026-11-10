@@ -24,6 +24,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/migadu/calendsd/internal/quota"
 	"github.com/migadu/calendsd/internal/storage"
 )
 
@@ -44,20 +45,22 @@ func handleContacts(ctx context.Context, args []string) {
 // importOptions is the parsed command line, kept in one place so the worker
 // pool and the per-principal call cannot disagree about a flag.
 type importOptions struct {
-	bundleDir      string
-	only           stringList
-	shards         stringList
-	bookURI        string
-	bookName       string
-	workers        int
-	limit          int
-	resume         bool
-	dryRun         bool
-	forceOverwrite bool
-	forceVersion   bool
-	verifyShards   bool
-	reportPath     string
-	jsonOutput     bool
+	maxUserBytes    string
+	maxContactBytes string
+	bundleDir       string
+	only            stringList
+	shards          stringList
+	bookURI         string
+	bookName        string
+	workers         int
+	limit           int
+	resume          bool
+	dryRun          bool
+	forceOverwrite  bool
+	forceVersion    bool
+	verifyShards    bool
+	reportPath      string
+	jsonOutput      bool
 }
 
 // stringList collects a repeatable flag.
@@ -75,6 +78,8 @@ func handleContactsImport(ctx context.Context, args []string) {
 	flags.Var(&opts.shards, "shard", "Import just this shard, e.g. 07f; repeatable")
 	flags.StringVar(&opts.bookURI, "book-uri", "webmail", "Address book uri every migrated card lands in")
 	flags.StringVar(&opts.bookName, "book-name", "Webmail contacts", "Address book display name")
+	flags.StringVar(&opts.maxUserBytes, "max-user-bytes", "", "Hold the import to this total per user instead of [limits] max_user_bytes from the config file (a byte count or K/M/G; 0 = no limit)")
+	flags.StringVar(&opts.maxContactBytes, "max-contact-bytes", "", "Hold the import to this size per contact instead of [limits] max_contact_bytes from the config file (a byte count or K/M/G; 0 = no limit)")
 	flags.IntVar(&opts.workers, "workers", 4, "Principals imported concurrently")
 	flags.IntVar(&opts.limit, "limit", 0, "Stop after this many principals (0 = no limit)")
 	flags.BoolVar(&opts.resume, "resume", true, "Skip a principal whose ledger row already matches the bundle; --resume=false re-verifies card by card instead")
@@ -104,7 +109,27 @@ func handleContactsImport(ctx context.Context, args []string) {
 	// ([limits] in the config file): a principal whose bundle would take
 	// them past one is refused and reported, and `calctl quota set` is how
 	// an operator makes room for one that should be let through.
+	//
+	// calctl knows the limits in the config file only. A server whose
+	// limits are set by flags, or an import that has to bring in cards
+	// larger than the server takes from clients, says so with the two flags.
 	limits := quotaLimits()
+	for _, o := range []struct {
+		flag, value string
+		into        *int64
+	}{
+		{"max-user-bytes", opts.maxUserBytes, &limits.MaxUserBytes},
+		{"max-contact-bytes", opts.maxContactBytes, &limits.MaxContactBytes},
+	} {
+		if o.value == "" {
+			continue
+		}
+		n, err := quota.ParseSize(o.value)
+		if err != nil {
+			fatalf("--%s: %v", o.flag, err)
+		}
+		*o.into = n
+	}
 	importer := &storage.ContactImport{DB: db, Limits: &limits}
 
 	run, err := newImportRun(b, importer, opts)

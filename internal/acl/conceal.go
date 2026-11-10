@@ -206,10 +206,18 @@ func missingChildError(ctx context.Context, coll dav.Collection, name string) er
 	return &missing
 }
 
-// emailDomainOf is principalEmailDomain that tells "has none" (an empty
-// domain) from "could not be read" (an error).
+// emailDomainOf is PrincipalEmailDomain on the plugin's server.
 func (p *Plugin) emailDomainOf(ctx context.Context, principalPath string) (string, error) {
-	node, err := p.server.Tree.NodeForPath(ctx, principalPath)
+	return PrincipalEmailDomain(ctx, p.server, principalPath)
+}
+
+// PrincipalEmailDomain is the email domain (EmailDomain) of the principal at
+// principalPath: "" when it does not exist or has no address, an error when
+// that could not be read. It is the one lookup behind every rule that
+// scopes by domain (listings, search, delegation, sharing, scheduling,
+// concealment), so they cannot come to disagree about whose domain is what.
+func PrincipalEmailDomain(ctx context.Context, s *dav.Server, principalPath string) (string, error) {
+	node, err := s.Tree.NodeForPath(ctx, principalPath)
 	if err != nil {
 		if dav.IsNotFound(err) {
 			return "", nil

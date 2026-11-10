@@ -120,6 +120,8 @@ type shareLimiter struct {
 	last map[string]time.Time
 	// sent holds the times of each owner's notices within the interval.
 	sent map[string][]time.Time
+	// swept is when everybody's aged-out entries were last dropped.
+	swept time.Time
 }
 
 // allow reports whether a notice from owner to principal for calendarID may
@@ -131,32 +133,45 @@ func (l *shareLimiter) allow(owner, principal, calendarID string, now time.Time)
 	if l.last == nil {
 		l.last, l.sent = map[string]time.Time{}, map[string][]time.Time{}
 	}
-	// Forget what has aged out, so the maps hold a day of notices and no more.
-	for k, t := range l.last {
-		if !t.After(cutoff) {
-			delete(l.last, k)
-		}
-	}
-	for k, times := range l.sent {
-		kept := times[:0]
-		for _, t := range times {
-			if t.After(cutoff) {
-				kept = append(kept, t)
+	// Forget what has aged out, so the maps hold a day of notices and no
+	// more. Everybody's entries are swept at most once a minute: the scan
+	// holds the lock every share request takes. What matters for this
+	// decision, the owner's own entries, is brought up to date every time.
+	if now.Sub(l.swept) >= time.Minute || now.Before(l.swept) {
+		l.swept = now
+		for k, t := range l.last {
+			if !t.After(cutoff) {
+				delete(l.last, k)
 			}
 		}
-		if len(kept) == 0 {
-			delete(l.sent, k)
-		} else {
-			l.sent[k] = kept
+		for k := range l.sent {
+			l.prune(k, cutoff)
 		}
 	}
+	l.prune(owner, cutoff)
 	key := owner + "|" + principal + "|" + calendarID
-	if _, recent := l.last[key]; recent || len(l.sent[owner]) >= shareNoticeDailyMax {
+	if t, seen := l.last[key]; (seen && t.After(cutoff)) || len(l.sent[owner]) >= shareNoticeDailyMax {
 		return false
 	}
 	l.last[key] = now
 	l.sent[owner] = append(l.sent[owner], now)
 	return true
+}
+
+// prune drops owner's notices at or before cutoff. Called with the lock held.
+func (l *shareLimiter) prune(owner string, cutoff time.Time) {
+	times := l.sent[owner]
+	kept := times[:0]
+	for _, t := range times {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) == 0 {
+		delete(l.sent, owner)
+	} else {
+		l.sent[owner] = kept
+	}
 }
 
 // refund gives back what allow counted at when, for a notice that then

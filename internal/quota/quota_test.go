@@ -708,3 +708,47 @@ func TestParseAndFormatSize(t *testing.T) {
 		t.Error("Limit.Available")
 	}
 }
+
+// Forget marks the figure to be summed again; it does not drop it. A write
+// decided before that sum is still held to the remembered usage, which a
+// removal can only have made too high: dropping it left the write nothing
+// to be held to, and deleting a collection was a way to open that window.
+func TestForgetKeepsTheFigureUntilItIsSummedAgain(t *testing.T) {
+	ctx := context.Background()
+	store := newStore()
+	store.collection(alice, cal, 600, 400) // at the limit
+	e, _ := enforcer(store, quota.Limits{MaxUserBytes: 1000})
+	if _, err := e.AddObject(ctx, cal, 1, noMov); err == nil {
+		t.Fatal("a create at the limit was admitted")
+	}
+	sumsBefore, _ := store.reads()
+
+	e.Forget(alice)
+	// Still refused, and on a fresh sum: the Forget asked for one.
+	if _, err := e.AddObject(ctx, cal, 1, noMov); err == nil {
+		t.Fatal("a create at the limit was admitted right after Forget")
+	}
+	if sumsAfter, _ := store.reads(); sumsAfter <= sumsBefore {
+		t.Errorf("usage was not summed again after Forget (%d sums before, %d after)", sumsBefore, sumsAfter)
+	}
+	if u, _ := e.Usage(ctx, alice); u.Bytes != 1000 {
+		t.Errorf("usage after Forget = %d bytes, want the 1000 that are stored", u.Bytes)
+	}
+}
+
+// An account over its limit is refused an overwriting copy before anything
+// is removed for it: the write after the removal would be refused, and the
+// destination would have been lost for nothing.
+func TestOverLimitOverwriteIsRefusedUpFront(t *testing.T) {
+	ctx := context.Background()
+	store := newStore()
+	store.collection(alice, cal, 800, 400) // 1200 held against a limit of 1000
+	e, _ := enforcer(store, quota.Limits{MaxUserBytes: 1000})
+	if err := e.CheckAddObject(ctx, cal, 300, noMov, 400); err == nil {
+		t.Error("a copy that leaves the account over its limit passed the pre-check")
+	}
+	// One that brings the account within its limit is fine.
+	if err := e.CheckAddObject(ctx, cal, 100, noMov, 400); err != nil {
+		t.Errorf("a copy that brings the account under its limit: %v", err)
+	}
+}

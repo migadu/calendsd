@@ -9,6 +9,7 @@ import (
 
 	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/dav"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // SchedulingObjectInfo is one message in a principal's schedule inbox.
@@ -112,16 +113,19 @@ func (i *Inbox) ChildExists(ctx context.Context, name string) (bool, error) {
 	return dav.Found(err)
 }
 
-// CreateFile stores a scheduling message in the inbox. Nothing larger than
-// a message the server would deliver is taken: inbox items are not counted
-// toward the storage quota, and the owner may write here too, so without
-// the bound the inbox would be room outside the quota.
+// CreateFile stores a scheduling message in the inbox. From a client,
+// nothing larger than a default-sized message is taken: inbox items are not
+// counted toward the storage quota, and the owner may write here, so
+// without the bound the inbox would be room outside the quota. The server's
+// own deliveries (quota.Exempt) are not held to it: what it decided to
+// deliver, a large configured event size or the cancellation of an old
+// oversized event, must arrive, and delivery has its own bound.
 func (i *Inbox) CreateFile(ctx context.Context, name string, data io.Reader) (string, error) {
 	raw, err := io.ReadAll(data)
 	if err != nil {
 		return "", err
 	}
-	if len(raw) > maxSchedulingMessageBytes {
+	if len(raw) > maxSchedulingMessageBytes && !quota.IsExempt(ctx) {
 		return "", dav.ErrForbidden("A scheduling message may be at most %d bytes long", maxSchedulingMessageBytes)
 	}
 	return "", i.backend.CreateSchedulingObject(ctx, i.principalURI, name, raw)

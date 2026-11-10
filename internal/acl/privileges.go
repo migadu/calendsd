@@ -2,14 +2,12 @@ package acl
 
 import (
 	"context"
-	"encoding/xml"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/migadu/calendsd/internal/dav"
-	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/pathutil"
 )
 
@@ -297,23 +295,12 @@ func (p *Plugin) sameDomainPrincipals(ctx context.Context, principals []string) 
 }
 
 // principalEmailDomain returns the lowercased domain of a principal's
-// {sabredav}email-address property, or "" when there is none.
+// {sabredav}email-address property, or "" when there is none or it could
+// not be read (see PrincipalEmailDomain for the lookup that tells the two
+// apart).
 func (p *Plugin) principalEmailDomain(ctx context.Context, principalPath string) string {
-	node, err := p.server.Tree.NodeForPath(ctx, principalPath)
-	if err != nil {
-		return ""
-	}
-	pn, ok := node.(dav.PropNode)
-	if !ok {
-		return ""
-	}
-	emailName := xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}
-	props, err := pn.Props(ctx, []xml.Name{emailName})
-	if err != nil {
-		return ""
-	}
-	email, _ := props[emailName].(string)
-	return EmailDomain(email)
+	domain, _ := PrincipalEmailDomain(ctx, p.server, principalPath)
+	return domain
 }
 
 // CheckPrivileges verifies the current principal holds every listed

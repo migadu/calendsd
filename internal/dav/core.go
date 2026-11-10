@@ -700,6 +700,15 @@ func (c *CorePlugin) validateCopy(r *http.Request, sourcePath, destination strin
 	if !isFile {
 		return nil
 	}
+	// The copy of the source is held in memory like a request body, which
+	// a COPY or MOVE has none of, so it is charged to the same budget.
+	meter := c.server.MemoryMeter(r.Context())
+	defer meter.Release()
+	if size := file.Size(); size > 0 {
+		if err := meter.Add(size); err != nil {
+			return err
+		}
+	}
 	body, err := file.Get(r.Context())
 	if err != nil {
 		return err

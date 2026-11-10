@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/migadu/calendsd/internal/caldav/ical"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // A notice that could not be queued or sent gives its slot back, so a
@@ -67,5 +68,24 @@ func TestFirstUIDToleratesLegacyObjects(t *testing.T) {
 	}
 	if got := firstUID(cal); got != "a" {
 		t.Errorf("firstUID = %q, want the first component's", got)
+	}
+}
+
+// A client may not park more than a default-sized message in an inbox,
+// which is outside the quota; the server's own delivery is not held to
+// that, or a large event could not be cancelled for its attendees.
+func TestInboxSizeBoundIsForClientsOnly(t *testing.T) {
+	backend := &MockSchedulingBackend{}
+	inbox := &Inbox{backend: backend, principalURI: "principals/user1"}
+	big := strings.Repeat("x", maxSchedulingMessageBytes+1)
+
+	if _, err := inbox.CreateFile(t.Context(), "client.ics", strings.NewReader(big)); err == nil {
+		t.Error("a client's oversized inbox item was stored")
+	}
+	if _, err := inbox.CreateFile(quota.Exempt(t.Context()), "delivery.ics", strings.NewReader(big)); err != nil {
+		t.Errorf("the server's own delivery of a large message: %v", err)
+	}
+	if n := len(backend.Scheduling["principals/user1"]); n != 1 {
+		t.Errorf("inbox holds %d items, want the one delivery", n)
 	}
 }

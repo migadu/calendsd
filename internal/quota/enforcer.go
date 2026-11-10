@@ -80,8 +80,11 @@ type account struct {
 	loaded time.Time
 	usage  Usage
 	// forgets counts the Forget calls: a sum that was running across one
-	// must not stamp its answer current.
+	// must not stamp its answer current. stale says the figure is to be
+	// summed again before it is relied on for an answer; until then it
+	// stays in use for refusing, see Forget.
 	forgets int
+	stale   bool
 	// limit is the limit the last prepare read for this account, kept here
 	// so the decision that follows (admitPrepared, which may not query) is
 	// made against the same one, whatever happens to the limit cache in
@@ -263,12 +266,10 @@ func (e *Enforcer) load(ctx context.Context, principalURI string, force bool) (*
 		e.accounts[principalURI] = acc
 	}
 	acc.usage, acc.loaded = u, e.now()
-	if acc.forgets != forgets {
-		// Forgotten while the query ran: the figures may predate what the
-		// Forget was about (a calendar deleted with everything in it).
-		// They serve this request, and the next one sums again.
-		acc.loaded = time.Time{}
-	}
+	// Forgotten while the query ran: the figures may predate what the
+	// Forget was about (a calendar deleted with everything in it). They
+	// serve this request, and the next one sums again.
+	acc.stale = acc.forgets != forgets
 	acc.sums++
 	for r := range acc.pending {
 		acc.apply(r, 1)
@@ -287,7 +288,7 @@ func (e *Enforcer) load(ctx context.Context, principalURI string, force bool) (*
 // fresh reports whether the account's usage has been summed and is still
 // within ttl.
 func (a *account) fresh(now time.Time, ttl time.Duration) bool {
-	return !a.loaded.IsZero() && now.Before(a.loaded.Add(ttl))
+	return !a.stale && !a.loaded.IsZero() && now.Before(a.loaded.Add(ttl))
 }
 
 // sweep makes room in a full accounts map: it drops the accounts that have
@@ -316,8 +317,20 @@ func (e *Enforcer) sweep(now time.Time) {
 
 // rememberOwner records who owns c. Called with the lock held.
 func (e *Enforcer) rememberOwner(c Collection, principalURI string) {
-	if e.owners == nil || len(e.owners) >= maxOwners {
+	if e.owners == nil {
 		e.owners = map[Collection]string{}
+	}
+	// A full map is thinned, not emptied: a write that looked its owner up
+	// a moment ago relies on finding it again inside its transaction.
+	if len(e.owners) >= maxOwners {
+		drop := maxOwners / 10
+		for k := range e.owners {
+			if drop == 0 {
+				break
+			}
+			delete(e.owners, k)
+			drop--
+		}
 	}
 	e.owners[c] = principalURI
 }
@@ -659,12 +672,18 @@ func (e *Enforcer) Forget(principalURI string) {
 	delete(e.limitsBy, principalURI)
 	if acc := e.accounts[principalURI]; acc != nil {
 		// Not removed: writes in flight settle against it, and a sum in
-		// flight is about to fill it. Marked never-summed instead, so the
-		// next read sums again; the count tells a sum that is running now
-		// not to call its answer current.
-		acc.loaded = time.Time{}
+		// flight is about to fill it. Marked stale instead, so the next
+		// read sums again; the count tells a sum that is running now not to
+		// call its answer current.
+		//
+		// The figure itself is kept. What is forgotten is a removal, so
+		// the remembered usage is at worst too high, and a write decided on
+		// it before the next sum can only be refused wrongly, never let
+		// through wrongly. Dropping it instead left a window in which a
+		// write found nothing to be held to and was admitted unchecked, and
+		// a user could open that window at will by deleting a collection.
+		acc.stale = true
 		acc.forgets++
-		acc.hasLimit = false
 	}
 }
 

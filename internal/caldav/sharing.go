@@ -415,24 +415,11 @@ func (p *SharingPlugin) requesterIsAdmin(ctx context.Context) bool {
 	return false
 }
 
-// principalEmailDomain is the email domain (acl.EmailDomain) of a principal
-// path, or "" when the principal does not exist or has no address.
+// principalEmailDomain is the email domain of a principal path, or "" when
+// the principal does not exist, has no address, or could not be read.
 func principalEmailDomain(ctx context.Context, s *dav.Server, principalPath string) string {
-	node, err := s.Tree.NodeForPath(ctx, principalPath)
-	if err != nil {
-		return ""
-	}
-	pn, ok := node.(dav.PropNode)
-	if !ok {
-		return ""
-	}
-	emailName := xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}
-	props, err := pn.Props(ctx, []xml.Name{emailName})
-	if err != nil {
-		return ""
-	}
-	email, _ := props[emailName].(string)
-	return acl.EmailDomain(email)
+	domain, _ := acl.PrincipalEmailDomain(ctx, s, principalPath)
+	return domain
 }
 
 // MaxSharees caps how many sharees one calendar has, and how many entries

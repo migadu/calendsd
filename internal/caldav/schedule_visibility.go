@@ -226,9 +226,6 @@ func (p *SchedulePlugin) allowedEntry(ctx context.Context, href, ownerDomain str
 
 // principalDomain returns a principal's lower-cased mail domain, or "".
 func (p *SchedulePlugin) principalDomain(ctx context.Context, principalURI string) string {
-	node, err := p.server.Tree.NodeForPath(ctx, principalURI)
-	if err != nil {
-		return ""
-	}
-	return acl.EmailDomain(principalEmail(ctx, node))
+	domain, _ := acl.PrincipalEmailDomain(ctx, p.server, principalURI)
+	return domain
 }
