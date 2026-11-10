@@ -13,6 +13,7 @@ import (
 
 	"github.com/migadu/calendsd/internal/caldav"
 	"github.com/migadu/calendsd/internal/caldav/ical"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // objectColumns surfaces a legacy row's NULL etag as the md5 of its data, the
@@ -185,11 +186,22 @@ func occurrenceBound(v *int64) *int64 {
 	return &clamped
 }
 
+// calendarOf names a calendar to the quota code.
+func calendarOf(id caldav.CalendarID) quota.Collection {
+	return quota.Collection{Kind: quota.Calendars, ID: id.Calendar}
+}
+
 // CreateCalendarObject inserts the object and records the change in one
-// transaction (see docs/design/PLAN.md §5).
+// transaction (see docs/design/PLAN.md §5). The object is admitted against
+// its owner's quota first and counted from then on, so a second create
+// arriving before this one commits is already held to it.
 func (b *CalDAV) CreateCalendarObject(ctx context.Context, id caldav.CalendarID, objectURI string, data []byte) (string, error) {
 	defer b.Metrics.DBOpTimer("create_object")()
 	d, err := ical.Denormalize(data)
+	if err != nil {
+		return "", err
+	}
+	admitted, err := b.Quota.AddObject(ctx, calendarOf(id), d.Size, transferOf(ctx))
 	if err != nil {
 		return "", err
 	}
@@ -204,10 +216,54 @@ VALUES ($1, $2, $3, extract(epoch from now())::int, $4, $5, $6, $7, $8, $9)`,
 		}
 		return recordChange(ctx, tx, calendarLog, id.Calendar, objectURI, 1)
 	})
+	admitted.Done(err == nil)
 	if err != nil {
 		return "", err
 	}
 	return `"` + d.ETag + `"`, nil
+}
+
+// updateObject is the UPDATE both update paths run. The subquery locks the
+// row and hands back the size being replaced, which the quota decision
+// needs and which is only exact when read by the statement that replaces
+// it; match narrows it further (the If-Match form).
+const updateObject = `
+UPDATE calendarobjects o
+   SET calendardata = $1, lastmodified = extract(epoch from now())::int,
+       etag = $2, size = $3, componenttype = $4,
+       firstoccurence = $5, lastoccurence = $6, uid = $7
+  FROM (SELECT id, size FROM calendarobjects WHERE calendarid = $8 AND uri = $9%s FOR UPDATE) old
+ WHERE o.id = old.id
+RETURNING old.size`
+
+// updateCalendarObject replaces an object and records the change, unless
+// the update would take its owner's total past their quota, in which case
+// the transaction is rolled back and nothing changes. missing is returned
+// when no row matched.
+func (b *CalDAV) updateCalendarObject(ctx context.Context, id caldav.CalendarID, objectURI string, data []byte, d *ical.Denormalized, match string, missing error, extra ...any) error {
+	if err := b.Quota.PrepareResize(ctx, calendarOf(id), d.Size); err != nil {
+		return err
+	}
+	var admitted *quota.Reservation
+	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		args := append([]any{data, d.ETag, d.Size, d.ComponentType,
+			occurrenceBound(d.FirstOccurrence), occurrenceBound(d.LastOccurrence),
+			d.UID, id.Calendar, objectURI}, extra...)
+		var oldSize int64
+		err := tx.QueryRowContext(ctx, fmt.Sprintf(updateObject, match), args...).Scan(&oldSize)
+		if errors.Is(err, sql.ErrNoRows) {
+			return missing
+		}
+		if err != nil {
+			return err
+		}
+		if admitted, err = b.Quota.ResizeObject(ctx, calendarOf(id), oldSize, d.Size); err != nil {
+			return err
+		}
+		return recordChange(ctx, tx, calendarLog, id.Calendar, objectURI, 2)
+	})
+	admitted.Done(err == nil)
+	return err
 }
 
 func (b *CalDAV) UpdateCalendarObject(ctx context.Context, id caldav.CalendarID, objectURI string, data []byte) (string, error) {
@@ -216,23 +272,10 @@ func (b *CalDAV) UpdateCalendarObject(ctx context.Context, id caldav.CalendarID,
 	if err != nil {
 		return "", err
 	}
-	err = withTx(ctx, b.DB, func(tx *sql.Tx) error {
-		// A vanished object is ErrNotFound, with no change row: logging a
-		// modify for a uri that no longer exists would tell sync clients to
-		// fetch something that 404s.
-		if err := affectedOne(tx.ExecContext(ctx, `
-UPDATE calendarobjects
-   SET calendardata = $1, lastmodified = extract(epoch from now())::int,
-       etag = $2, size = $3, componenttype = $4,
-       firstoccurence = $5, lastoccurence = $6, uid = $7
- WHERE calendarid = $8 AND uri = $9`,
-			data, d.ETag, d.Size, d.ComponentType, occurrenceBound(d.FirstOccurrence), occurrenceBound(d.LastOccurrence),
-			d.UID, id.Calendar, objectURI)); err != nil {
-			return err
-		}
-		return recordChange(ctx, tx, calendarLog, id.Calendar, objectURI, 2)
-	})
-	if err != nil {
+	// A vanished object is ErrNotFound, with no change row: logging a
+	// modify for a uri that no longer exists would tell sync clients to
+	// fetch something that 404s.
+	if err := b.updateCalendarObject(ctx, id, objectURI, data, d, "", ErrNotFound); err != nil {
 		return "", err
 	}
 	return `"` + d.ETag + `"`, nil
@@ -248,37 +291,31 @@ func (b *CalDAV) UpdateCalendarObjectIfMatch(ctx context.Context, id caldav.Cale
 	if err != nil {
 		return "", err
 	}
-	expected := strings.Trim(expectedETag, `"`)
-	err = withTx(ctx, b.DB, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-UPDATE calendarobjects
-   SET calendardata = $1, lastmodified = extract(epoch from now())::int,
-       etag = $2, size = $3, componenttype = $4,
-       firstoccurence = $5, lastoccurence = $6, uid = $7
- WHERE calendarid = $8 AND uri = $9 AND etag = $10`,
-			data, d.ETag, d.Size, d.ComponentType, occurrenceBound(d.FirstOccurrence), occurrenceBound(d.LastOccurrence),
-			d.UID, id.Calendar, objectURI, expected)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return caldav.ErrETagMismatch
-		}
-		return recordChange(ctx, tx, calendarLog, id.Calendar, objectURI, 2)
-	})
-	if err != nil {
+	if err := b.updateCalendarObject(ctx, id, objectURI, data, d, " AND etag = $10",
+		caldav.ErrETagMismatch, strings.Trim(expectedETag, `"`)); err != nil {
 		return "", err
 	}
 	return `"` + d.ETag + `"`, nil
 }
 
+// DeleteCalendarObject removes the object and takes its size out of the
+// owner's remembered usage, so the room is there for their next write.
 func (b *CalDAV) DeleteCalendarObject(ctx context.Context, id caldav.CalendarID, objectURI string) error {
-	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
-		if err := affectedOne(tx.ExecContext(ctx,
-			`DELETE FROM calendarobjects WHERE calendarid = $1 AND uri = $2`,
-			id.Calendar, objectURI)); err != nil {
+	var size int64
+	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx,
+			`DELETE FROM calendarobjects WHERE calendarid = $1 AND uri = $2 RETURNING size`,
+			id.Calendar, objectURI).Scan(&size)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
 			return err
 		}
 		return recordChange(ctx, tx, calendarLog, id.Calendar, objectURI, 3)
 	})
+	if err == nil {
+		b.Quota.RemoveObject(calendarOf(id), size)
+	}
+	return err
 }

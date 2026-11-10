@@ -101,6 +101,10 @@ calctl principal edit bob --name "Robert"        # --email "" clears; --password
 calctl principal remove bob --confirm            # refuses while collections exist
 calctl principal auth bob --password-stdin < pw  # verify a password; exit 0 on match
 calctl principal purge-expired                   # purge soft-deleted principals (run daily)
+calctl quota show bob                            # usage, limit, and where the limit comes from
+calctl quota set bob 200M                        # per-user storage limit; --domain D for a domain
+calctl quota unset bob                           # back to the domain's limit or the default
+calctl quota top                                 # the users storing the most
 ```
 
 `calctl help` lists everything else (jobs, iMIP resends, contact import).

@@ -19,6 +19,7 @@ import (
 	"github.com/migadu/calendsd/internal/dav"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/pathutil"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // SchedulePlugin implements CalDAV scheduling (RFC 6638): scheduling
@@ -539,7 +540,12 @@ func (p *SchedulePlugin) patchScheduleStatus(ctx context.Context, path, method, 
 
 // patchScheduleStatuses is patchScheduleStatus for several participants of
 // one object in a single write.
+//
+// The write is the server's own (quota.Exempt): the parameters it adds are
+// a few bytes the organizer did not send, and an organizer at their quota
+// must not be left with statuses that say "pending" forever.
 func (p *SchedulePlugin) patchScheduleStatuses(ctx context.Context, path string, messages []*ical.Message) {
+	ctx = quota.Exempt(ctx)
 	unlock := p.writeBackLocker().Lock(ctx, path)
 	defer unlock()
 	for attempt := 1; attempt <= writeBackAttempts; attempt++ {

@@ -3,6 +3,7 @@ package contactsapi
 import (
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -215,8 +216,6 @@ func (h *Handler) readCard(w http.ResponseWriter, r *http.Request) ([]byte, pars
 	data := normalizeCRLF([]byte(strings.TrimSpace(body.VCard) + "\n"))
 	p, err := parseSubmittedCard(data)
 	switch {
-	case errors.Is(err, carddav.ErrCardTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, "vcard is too large")
 	case errors.Is(err, carddav.ErrNotSingleCard):
 		writeError(w, http.StatusBadRequest, "vcard must contain exactly one card")
 	case errors.Is(err, carddav.ErrNoUID):
@@ -227,6 +226,21 @@ func (h *Handler) readCard(w http.ResponseWriter, r *http.Request) ([]byte, pars
 		return data, p, true
 	}
 	return nil, parsedCard{}, false
+}
+
+// cardFits answers 413 and reports false when data is over the size limit
+// of a contact, the one a DAV PUT is held to (carddav.CheckCardSize).
+// stored is the size of the card being replaced, zero on create: a card
+// that was over the limit before there was one stays editable as long as
+// it does not grow.
+func (h *Handler) cardFits(w http.ResponseWriter, data []byte, stored int) bool {
+	max := h.opts.Quota.Limits().MaxContactBytes
+	if carddav.CheckCardSize(int64(len(data)), int64(stored), max) != nil {
+		writeError(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("vcard is too large: a contact may be at most %d bytes", max))
+		return false
+	}
+	return true
 }
 
 // createTarget resolves the book a new card lands in: the default (webmail)
@@ -280,7 +294,7 @@ func (h *Handler) createTarget(r *http.Request, create bool) (storage.AddressBoo
 // when a card with that UID already exists in the target book.
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	data, p, ok := h.readCard(w, r)
-	if !ok {
+	if !ok || !h.cardFits(w, data, 0) {
 		return
 	}
 	if !storage.SafePathSegment(p.UID) || len(p.UID) > 190 {
@@ -372,6 +386,9 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	}
 	if current == nil {
 		writeError(w, http.StatusNotFound, "no such contact")
+		return
+	}
+	if !h.cardFits(w, data, len(current.Data)) {
 		return
 	}
 	uri := current.URI

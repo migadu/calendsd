@@ -11,6 +11,7 @@ import (
 	"github.com/migadu/calendsd/internal/dav"
 	"github.com/migadu/calendsd/internal/dav/mock"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // An events-only calendar (supported-calendar-component-set = VEVENT) accepts a
@@ -129,11 +130,11 @@ func TestMaxResourceSizeEnforced(t *testing.T) {
 		return w
 	}
 
-	if w := send("PUT", "max.ics", event("max", caldav.MaxResourceSize)); w.Code != 201 {
+	if w := send("PUT", "max.ics", event("max", quota.DefaultMaxObjectBytes)); w.Code != 201 {
 		t.Errorf("PUT at the limit = %d, want 201: %s", w.Code, w.Body.String())
 	}
 	for _, c := range []struct{ method, uri string }{{"PUT", "over.ics"}, {"POST", ";add-member"}} {
-		w := send(c.method, c.uri, event("over", caldav.MaxResourceSize+1))
+		w := send(c.method, c.uri, event("over", quota.DefaultMaxObjectBytes+1))
 		if w.Code != 403 || !strings.Contains(w.Body.String(), "max-resource-size") {
 			t.Errorf("%s over the limit = %d, want 403 with max-resource-size:\n%s", c.method, w.Code, w.Body.String())
 		}

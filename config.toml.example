@@ -244,6 +244,59 @@ change_log_days = 90        # Days to keep sync change rows. A client whose
                             # built-in default (90); negative keeps them all.
 
 
+# LIMITS
+# =============================================================================
+# How much a user may store. These are an abuse ceiling, not a capacity plan:
+# the defaults sit far above what ordinary accounts hold, and exist so that
+# one account cannot fill the database. Each is also a flag (-max-user-bytes,
+# -max-event-bytes, ...), which overrides the value here.
+#
+# 0 means "no limit" for that setting; a negative value is refused at startup.
+# Sizes are plain byte counts.
+#
+# Data stored before a limit applied is left alone. An account over a limit
+# can still read, delete and rewrite what it has; it is refused only what
+# would take it further over: a write that makes its total larger, an object
+# saved again larger than it was, one more object in a full collection, one
+# more collection.
+#
+# A write over max_user_bytes, max_calendars, max_address_books or
+# max_collection_objects is answered 507 Insufficient Storage with the
+# {DAV:}quota-not-exceeded precondition (RFC 4331); an object over
+# max_event_bytes or max_contact_bytes 403 with max-resource-size. Clients
+# read the usage from {DAV:}quota-used-bytes and {DAV:}quota-available-bytes
+# on the calendar home, the address-book home and the user's own collections.
+#
+# max_user_bytes can be changed for one user or one email domain without a
+# restart (it takes effect within a minute):
+#   calctl quota set alice@example.org 200M
+#   calctl quota set --domain example.org 1G
+#   calctl quota show alice@example.org
+# A user's own override wins over their domain's, and either over the value
+# here. A domain override is a limit for each of its users, not a shared pool.
+[limits]
+max_user_bytes = 52428800   # Bytes one user may store, calendars and contacts
+                            # together (50 MiB). Counted: every object in the
+                            # calendars the user owns and every card in their
+                            # address books. A calendar shared with them counts
+                            # for its owner. Scheduling-inbox items and
+                            # notifications are not counted. Invitations the
+                            # server delivers into a calendar are never refused
+                            # for quota, but count once stored.
+max_event_bytes = 1048576   # Largest calendar object (1 MiB). Advertised as
+                            # {CALDAV:}max-resource-size. A larger event stored
+                            # earlier can still be saved, but is not sent to
+                            # its attendees (they get SCHEDULE-STATUS 5.3).
+max_contact_bytes = 1048576 # Largest vCard (1 MiB). Advertised as
+                            # {CARDDAV:}max-resource-size.
+max_calendars = 100         # Calendars one user may own.
+max_address_books = 20      # Address books one user may own.
+max_collection_objects = 25000
+                            # Objects in one calendar or address book.
+max_inbox_items = 500       # Items kept in a user's scheduling inbox. A
+                            # delivery past it drops the oldest.
+
+
 # WEBDAV-PUSH
 # =============================================================================
 # Server-initiated change notifications (docs/design/PUSH-PLAN.md), so clients that speak

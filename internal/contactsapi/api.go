@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/migadu/calendsd/internal/auth"
+	"github.com/migadu/calendsd/internal/quota"
 	"github.com/migadu/calendsd/internal/storage"
 )
 
@@ -62,6 +63,11 @@ type Options struct {
 	RequestTimeout time.Duration
 	// Logger receives request errors. Nil uses slog.Default().
 	Logger *slog.Logger
+	// Quota is the DAV server's own Enforcer, shared so that both
+	// listeners hold a user to one usage figure. A contact saved here is
+	// the same row CardDAV serves and counts toward the same quota. Nil
+	// applies the default card size and no storage quota.
+	Quota *quota.Enforcer
 }
 
 func (o Options) withDefaults() Options {
@@ -105,7 +111,7 @@ func New(db *sql.DB, backend auth.Backend, tombstoned func(context.Context, stri
 	h := &Handler{
 		auth:       backend,
 		tombstoned: tombstoned,
-		cards:      &storage.CardDAV{DB: db},
+		cards:      &storage.CardDAV{DB: db, Quota: opts.Quota},
 		contacts:   &storage.Contacts{DB: db},
 		frecency:   &storage.Frecency{DB: db},
 		opts:       opts.withDefaults(),
@@ -216,6 +222,13 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	// delete): the same answer as if it had already been gone.
 	if errors.Is(err, storage.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "no such contact")
+		return
+	}
+	// The storage quota refused the write. 507 as on the DAV side; the
+	// message says which limit and what frees room under it.
+	var exceeded *quota.Error
+	if errors.As(err, &exceeded) {
+		writeError(w, http.StatusInsufficientStorage, exceeded.Message)
 		return
 	}
 	h.opts.Logger.Error("contacts api", "method", r.Method, "path", r.URL.Path,

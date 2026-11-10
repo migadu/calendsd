@@ -16,6 +16,7 @@ import (
 
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/metrics"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // Server is the WebDAV protocol engine: an http.Handler dispatching methods
@@ -276,7 +277,16 @@ func (s *Server) WriteError(w http.ResponseWriter, err error) {
 // underlying error is logged here, with method and path, and never sent.
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	de := AsError(err)
-	if de.Status >= 500 {
+	if quota.IsExceeded(err) {
+		// A 507, but not a failure of the server: the account is full and
+		// was told so. Logged for the operator who is asked about it, below
+		// the level alerts watch.
+		attrs := []any{"principal", "", "err", err}
+		if r != nil {
+			attrs = []any{"principal", Principal(r.Context()), "method", r.Method, "path", r.URL.Path, "err", err}
+		}
+		slog.Info("write refused: storage quota", attrs...)
+	} else if de.Status >= 500 {
 		attrs := []any{"status", de.Status, "err", err}
 		if de.cause != nil && de.cause != err {
 			attrs = append(attrs, "cause", de.cause)

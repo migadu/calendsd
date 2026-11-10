@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/migadu/calendsd/internal/dav"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/metrics"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // CardDAV is the address book backend over the sabre schema.
@@ -22,6 +24,14 @@ type CardDAV struct {
 	// Metrics times changes_for_addressbook, the one expensive named
 	// operation here. A nil Set records nothing.
 	Metrics *metrics.Set
+	// Quota admits the writes that add to what a user stores; see
+	// CalDAV.Quota.
+	Quota *quota.Enforcer
+}
+
+// addressBookOf names an address book to the quota code.
+func addressBookOf(id string) quota.Collection {
+	return quota.Collection{Kind: quota.Contacts, ID: id}
 }
 
 var _ carddav.Backend = (*CardDAV)(nil)
@@ -65,14 +75,20 @@ func (b *CardDAV) AddressBooksForUser(ctx context.Context, principalURI string) 
 func (b *CardDAV) CreateAddressBook(ctx context.Context, principalURI, uri string, props map[xml.Name]any) (string, error) {
 	displayname := stringProp(props, xml.Name{Space: davxml.NSDav, Local: "displayname"})
 	description := stringProp(props, xml.Name{Space: carddav.NSCardDAV, Local: "addressbook-description"})
-	var id int64
-	err := b.DB.QueryRowContext(ctx, `
-INSERT INTO addressbooks (principaluri, uri, displayname, description, synctoken)
-VALUES ($1, $2, $3, $4, 1) RETURNING id`,
-		principalURI, uri, displayname, description).Scan(&id)
+	admitted, err := b.Quota.AddCollection(ctx, quota.Contacts, principalURI)
 	if err != nil {
 		return "", err
 	}
+	var id int64
+	err = b.DB.QueryRowContext(ctx, `
+INSERT INTO addressbooks (principaluri, uri, displayname, description, synctoken)
+VALUES ($1, $2, $3, $4, 1) RETURNING id`,
+		principalURI, uri, displayname, description).Scan(&id)
+	admitted.Done(err == nil)
+	if err != nil {
+		return "", err
+	}
+	b.Quota.CollectionCreated(addressBookOf(strconv.FormatInt(id, 10)), principalURI)
 	return strconv.FormatInt(id, 10), nil
 }
 
@@ -84,9 +100,13 @@ func stringProp(props map[xml.Name]any, name xml.Name) any {
 }
 
 func (b *CardDAV) DeleteAddressBook(ctx context.Context, id string) error {
-	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
+	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
 		return deleteAddressBookRows(ctx, tx, id)
 	})
+	if err == nil {
+		b.Quota.ForgetOwnerOf(addressBookOf(id))
+	}
+	return err
 }
 
 // deleteAddressBookRows removes an address book with its cards and change
@@ -190,7 +210,11 @@ func scanCard(row rowScanner, addressBookID string) (*carddav.CardInfo, error) {
 
 func (b *CardDAV) CreateCard(ctx context.Context, addressBookID, uri string, data []byte) (string, error) {
 	etag := cardETag(data)
-	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
+	admitted, err := b.Quota.AddObject(ctx, addressBookOf(addressBookID), int64(len(data)), transferOf(ctx))
+	if err != nil {
+		return "", err
+	}
+	err = withTx(ctx, b.DB, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO cards (addressbookid, uri, carddata, lastmodified, etag, size)
 VALUES ($1, $2, $3, extract(epoch from now())::int, $4, $5)`,
@@ -199,26 +223,59 @@ VALUES ($1, $2, $3, extract(epoch from now())::int, $4, $5)`,
 		}
 		return recordChange(ctx, tx, addressBookLog, addressBookID, uri, 1)
 	})
+	admitted.Done(err == nil)
 	if err != nil {
 		return "", err
 	}
 	return `"` + etag + `"`, nil
 }
 
-func (b *CardDAV) UpdateCard(ctx context.Context, addressBookID, uri string, data []byte) (string, error) {
-	etag := cardETag(data)
-	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
-		// A vanished card is ErrNotFound, with no change row.
-		if err := affectedOne(tx.ExecContext(ctx, `
-UPDATE cards SET carddata = $1, lastmodified = extract(epoch from now())::int, etag = $2, size = $3
- WHERE addressbookid = $4 AND uri = $5`,
-			data, etag, len(data), addressBookID, uri)); err != nil {
+// updateCard is the UPDATE both update paths run; see updateObject for why
+// the size being replaced comes back from it.
+const updateCard = `
+UPDATE cards c SET carddata = $1, lastmodified = extract(epoch from now())::int, etag = $2, size = $3
+  FROM (SELECT id, size FROM cards WHERE addressbookid = $4 AND uri = $5%s FOR UPDATE) old
+ WHERE c.id = old.id
+RETURNING old.size`
+
+// updateCardRow replaces a card and records the change, unless the update
+// would take its owner's total past their quota, in which case nothing
+// changes. matched is false, with no error, when no row matched.
+func (b *CardDAV) updateCardRow(ctx context.Context, addressBookID, uri string, data []byte, etag, match string, extra ...any) (matched bool, err error) {
+	book := addressBookOf(addressBookID)
+	if err := b.Quota.PrepareResize(ctx, book, int64(len(data))); err != nil {
+		return false, err
+	}
+	var admitted *quota.Reservation
+	err = withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		args := append([]any{data, etag, len(data), addressBookID, uri}, extra...)
+		var oldSize int64
+		err := tx.QueryRowContext(ctx, fmt.Sprintf(updateCard, match), args...).Scan(&oldSize)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
+		if admitted, err = b.Quota.ResizeObject(ctx, book, oldSize, int64(len(data))); err != nil {
+			return err
+		}
+		matched = true
 		return recordChange(ctx, tx, addressBookLog, addressBookID, uri, 2)
 	})
+	admitted.Done(err == nil)
+	return matched && err == nil, err
+}
+
+func (b *CardDAV) UpdateCard(ctx context.Context, addressBookID, uri string, data []byte) (string, error) {
+	etag := cardETag(data)
+	matched, err := b.updateCardRow(ctx, addressBookID, uri, data, etag, "")
 	if err != nil {
 		return "", err
+	}
+	if !matched {
+		// A vanished card is ErrNotFound, with no change row.
+		return "", ErrNotFound
 	}
 	return `"` + etag + `"`, nil
 }
@@ -237,25 +294,8 @@ func (b *CardDAV) UpdateCardIfMatch(ctx context.Context, addressBookID, uri stri
 		return "", false, nil
 	}
 	etag := cardETag(data)
-	matched := false
-	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-UPDATE cards SET carddata = $1, lastmodified = extract(epoch from now())::int, etag = $2, size = $3
- WHERE addressbookid = $4 AND uri = $5 AND coalesce(etag, md5(carddata)) = $6`,
-			data, etag, len(data), addressBookID, uri, expected)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return nil
-		}
-		matched = true
-		return recordChange(ctx, tx, addressBookLog, addressBookID, uri, 2)
-	})
+	matched, err := b.updateCardRow(ctx, addressBookID, uri, data, etag,
+		" AND coalesce(etag, md5(carddata)) = $6", expected)
 	if err != nil || !matched {
 		return "", false, err
 	}
@@ -303,17 +343,30 @@ SELECT uri, $2 + row_number() OVER (ORDER BY id) - 1, $1, 3 FROM gone`, addressB
 	if err != nil {
 		return 0, err
 	}
+	b.Quota.ForgetOwnerOf(addressBookOf(addressBookID))
 	return n, nil
 }
 
+// DeleteCard removes the card and takes its size out of the owner's
+// remembered usage, so the room is there for their next write.
 func (b *CardDAV) DeleteCard(ctx context.Context, addressBookID, uri string) error {
-	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
-		if err := affectedOne(tx.ExecContext(ctx,
-			`DELETE FROM cards WHERE addressbookid = $1 AND uri = $2`, addressBookID, uri)); err != nil {
+	var size int64
+	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx,
+			`DELETE FROM cards WHERE addressbookid = $1 AND uri = $2 RETURNING size`,
+			addressBookID, uri).Scan(&size)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
 			return err
 		}
 		return recordChange(ctx, tx, addressBookLog, addressBookID, uri, 3)
 	})
+	if err == nil {
+		b.Quota.RemoveObject(addressBookOf(addressBookID), size)
+	}
+	return err
 }
 
 func cardETag(data []byte) string {

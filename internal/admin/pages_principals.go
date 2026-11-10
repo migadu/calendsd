@@ -10,6 +10,7 @@ import (
 
 	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/auth"
+	"github.com/migadu/calendsd/internal/quota"
 	"github.com/migadu/calendsd/internal/storage"
 )
 
@@ -167,6 +168,22 @@ type PrincipalDetail struct {
 
 	// Deletion, when non-nil, marks a pending soft-delete with its purge date.
 	Deletion *DeletionInfo `json:"deletion,omitempty"`
+
+	// Quota is what the principal stores against their limit, and where the
+	// limit comes from; nil when the panel has no quota access wired.
+	Quota *QuotaInfo `json:"quota,omitempty"`
+}
+
+// QuotaInfo renders a principal's storage usage on its page: the figures
+// of the report, plus the same sizes in readable form for the template.
+type QuotaInfo struct {
+	*storage.QuotaReport
+	Used      string `json:"used"`
+	Limit     string `json:"limit"`
+	Available string `json:"available"`
+	// Overridden is true when the limit is the principal's own override,
+	// the one the page's form sets and removes.
+	Overridden bool `json:"overridden"`
 }
 
 // DeletionInfo renders a pending soft-delete on the principal page.
@@ -248,6 +265,19 @@ func (a *App) principalData(r *http.Request) (any, error) {
 			DisplayName: propString(b.Props, "DAV:", "displayname"),
 			ID:          b.ID,
 		})
+	}
+	if a.Quota != nil {
+		report, err := a.Quota.Report(r.Context(), a.Config.StorageLimits(), p.URI)
+		if err != nil {
+			return nil, err
+		}
+		d.Quota = &QuotaInfo{
+			QuotaReport: report,
+			Used:        quota.FormatBytes(report.UsedBytes),
+			Limit:       quota.FormatBytes(report.LimitBytes),
+			Available:   quota.FormatBytes(report.AvailableBytes),
+			Overridden:  report.LimitSource == quota.FromUser.String(),
+		}
 	}
 	// Pending soft-delete, if any (read through the writes carve-out; nil in a
 	// deployment with no writes wired, where the danger-zone forms 403 anyway).

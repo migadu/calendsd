@@ -20,6 +20,7 @@ import (
 	"github.com/migadu/calendsd/internal/auth"
 	"github.com/migadu/calendsd/internal/config"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
+	"github.com/migadu/calendsd/internal/quota"
 	"github.com/migadu/calendsd/internal/storage"
 )
 
@@ -256,6 +257,67 @@ func (a *App) setDelegation(w http.ResponseWriter, r *http.Request) {
 	audit(r, "set-delegation", "group", group, "members", strings.Join(members, ","))
 	writeJSON(w, writeResult{OK: true,
 		Detail: fmt.Sprintf("%s now has %d member(s)", group, len(members))})
+}
+
+// setQuota sets or removes the storage-limit override of one principal
+// (the `calctl quota set <user>` / `unset <user>` pair). size is a byte
+// count or a number with a K, M or G suffix, 0 for unlimited; an empty
+// size removes the override, so the domain's or the default applies again.
+// Running servers pick the change up within a minute. Domain overrides are
+// set with calctl: this page is one principal's.
+func (a *App) setQuota(w http.ResponseWriter, r *http.Request) {
+	if !a.mutationGate(w, r) {
+		return
+	}
+	if a.Quota == nil {
+		refused(r, http.StatusForbidden, "quota actions not wired")
+		http.Error(w, "quota actions not wired in this deployment", http.StatusForbidden)
+		return
+	}
+	principal := r.PostFormValue("principal")
+	if principal == "" {
+		http.Error(w, "principal is required", http.StatusBadRequest)
+		return
+	}
+	// Reject a typo up front, as set-delegation does: an override for a
+	// principal that does not exist would sit in the table doing nothing.
+	if p, err := a.Principals.PrincipalByPath(r.Context(), principal); err != nil {
+		internalError(w, r, err)
+		return
+	} else if p == nil {
+		http.Error(w, "unknown principal "+principal, http.StatusBadRequest)
+		return
+	}
+	size := strings.TrimSpace(r.PostFormValue("size"))
+	if size == "" {
+		removed, err := a.Quota.UnsetOverride(r.Context(), storage.QuotaScopeUser, principal)
+		if err != nil {
+			internalError(w, r, err)
+			return
+		}
+		if !removed {
+			http.Error(w, "there is no quota override for "+principal, http.StatusNotFound)
+			return
+		}
+		audit(r, "unset-quota", "principal", principal)
+		writeJSON(w, writeResult{OK: true, Detail: "quota override of " + principal + " removed"})
+		return
+	}
+	maxBytes, err := quota.ParseSize(size)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := a.Quota.SetOverride(r.Context(), storage.QuotaScopeUser, principal, maxBytes); err != nil {
+		writeFailed(w, r, err)
+		return
+	}
+	audit(r, "set-quota", "principal", principal, "max_bytes", maxBytes)
+	detail := fmt.Sprintf("quota of %s set to %s", principal, quota.FormatBytes(maxBytes))
+	if maxBytes == 0 {
+		detail = "quota of " + principal + " set to unlimited"
+	}
+	writeJSON(w, writeResult{OK: true, Detail: detail})
 }
 
 func (a *App) propPatch(w http.ResponseWriter, r *http.Request) {

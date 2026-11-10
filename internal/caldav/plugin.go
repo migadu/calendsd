@@ -11,6 +11,7 @@ import (
 	"github.com/migadu/calendsd/internal/dav"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/pathutil"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 var (
@@ -32,6 +33,11 @@ type Plugin struct {
 	// (403 max-attendees-per-instance); zero means DefaultMaxAttendees. The
 	// scheduling plugin applies the same cap as a backstop (audit 4.4).
 	MaxAttendees int
+	// Quota supplies the storage limits: the largest object a calendar
+	// takes ({CALDAV:}max-resource-size), the check a COPY or MOVE makes
+	// before it removes anything, and the RFC 4331 quota properties. Nil
+	// applies the default object size and serves no quota properties.
+	Quota *quota.Enforcer
 
 	server *dav.Server
 }
@@ -77,6 +83,19 @@ func (p *Plugin) PropFind(pf *dav.PropFind, node dav.Node) error {
 		})
 	}
 
+	// The owner's usage and what is left of their quota, on their home and
+	// on each calendar that is theirs. A calendar shared with the requester
+	// is in their home but counts for its owner, whose figures are not the
+	// sharee's to read, so a shared instance has neither property.
+	switch n := node.(type) {
+	case *CalendarHome:
+		dav.HandleQuotaProps(pf, p.Quota, n.Owner())
+	case *Calendar:
+		if n.ownedInstance() {
+			dav.HandleQuotaProps(pf, p.Quota, n.Owner())
+		}
+	}
+
 	if _, isCal := node.(*Calendar); isCal {
 		// RFC 5995 Add-Member: POSTing a resource here lets the server
 		// assign its name. The URL is the collection plus ";add-member".
@@ -84,7 +103,14 @@ func (p *Plugin) PropFind(pf *dav.PropFind, node dav.Node) error {
 			return davxml.Href{p.server.Href(pf.Path()) + "/" + addMemberSegment}
 		})
 		// Constant per-calendar properties emitted on every calendar.
-		pf.Handle(cal("max-resource-size"), func() any { return MaxResourceSize })
+		// Advertised only while there is a limit; RFC 4791 §5.2.5 reads
+		// the property's absence as "any size".
+		pf.Handle(cal("max-resource-size"), func() any {
+			if max := p.Quota.Limits().MaxEventBytes; max > 0 {
+				return strconv.FormatInt(max, 10)
+			}
+			return nil
+		})
 		pf.Handle(cal("max-attendees-per-instance"), func() any {
 			return strconv.Itoa(effectiveMaxAttendees(p.MaxAttendees))
 		})

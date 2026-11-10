@@ -25,6 +25,7 @@ import (
 	"github.com/migadu/calendsd/internal/dav"
 	"github.com/migadu/calendsd/internal/jobs"
 	"github.com/migadu/calendsd/internal/metrics"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // Mailer sends an email. Implementations wrap SMTP or a test spy.
@@ -228,18 +229,25 @@ const (
 	statusAuthFailed       = "5.3;Submission authentication failed"
 	statusRateLimited      = "5.3;Temporarily rejected by the submission server (sending limit or transient policy); message not sent"
 	statusTooLarge         = "5.3;Event is too large to send by email"
+	statusTooLargeLocal    = "5.3;Event is too large to be delivered to its attendees"
 	statusQueueFull        = "5.3;Too many invitations are waiting to be sent; try again later"
 	statusBadRecipient     = "5.3;Recipient was not a valid email address"
 )
 
 const (
-	// maxIMipMessageBytes caps the iCalendar body of one scheduling mail. Every
-	// external attendee gets a queue row holding the whole framed message, so a
-	// single PUT with the largest allowed object and the largest allowed
-	// attendee list wrote several hundred times its own size into the jobs
-	// table. No invitation a person reads comes near 1 MiB; over it the
-	// recipients get statusTooLarge and nothing is queued or sent.
-	maxIMipMessageBytes = 1 << 20
+	// maxSchedulingMessageBytes caps the iCalendar body of one scheduling
+	// message, mailed or delivered locally. Every external attendee gets a
+	// queue row holding the whole framed message, so a single PUT with the
+	// largest allowed object and the largest allowed attendee list wrote
+	// several hundred times its own size into the jobs table; every local
+	// attendee gets a copy in their calendar and one in their inbox, which
+	// their quota does not refuse. No invitation a person reads comes near
+	// 1 MiB; over it the recipients get statusTooLarge (statusTooLargeLocal
+	// for a local one) and nothing is queued, sent or delivered. It is the
+	// default size limit of a calendar object on purpose: an event a
+	// client can store today can always be sent, and only one stored
+	// before the limit existed cannot.
+	maxSchedulingMessageBytes = quota.DefaultMaxObjectBytes
 	// maxPendingIMipJobs caps one principal's sends waiting in the queue, for
 	// the same reason across requests: the size cap bounds a row, this bounds
 	// the rows. A thousand is four full attendee lists in flight at once; over
@@ -448,7 +456,7 @@ func (p *IMipPlugin) deliverExternal(r *http.Request, msg *ical.Message, backgro
 	// METHOD). framedEmail strips CR/LF so a crafted event cannot inject extra
 	// headers (Bcc, a forged body) into the outgoing message.
 	body := ical.EncodeLenient(msg.Calendar)
-	if len(body) > maxIMipMessageBytes {
+	if len(body) > maxSchedulingMessageBytes {
 		msg.ScheduleStatus = statusTooLarge
 		p.Metrics.IMipDelivery("too_large")
 		p.logDelivery("too_large", msg, nil)

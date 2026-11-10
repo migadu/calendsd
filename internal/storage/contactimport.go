@@ -31,6 +31,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // Column widths of contact_frecency, which the seed must respect itself: the
@@ -58,6 +60,13 @@ type ContactImport struct {
 	DB *sql.DB
 	// MaxCardBytes overrides DefaultMaxCardBytes when non-zero.
 	MaxCardBytes int
+	// Limits, when set, holds the import to the storage limits a client's
+	// own writes are held to ([limits]): a principal whose bundle would
+	// take them past one is refused, whole, like any other refusal. The
+	// rule is the same as for a client: what is already stored may stay
+	// and be rewritten, and only growth past a limit is refused. Nil
+	// imports without limits.
+	Limits *quota.Limits
 }
 
 // ImportCard is one card exactly as the bundle carries it.
@@ -289,6 +298,15 @@ func (c *ContactImport) ImportPrincipal(ctx context.Context, req ImportRequest) 
 		return res, err
 	}
 
+	// The storage limits, before anything is written. A re-run asks against
+	// the book it would write into; a first import has no book yet.
+	if reason, err := c.overLimits(ctx, tx, principalURI, res.BookID, req.Cards); err != nil {
+		return res, err
+	} else if reason != "" {
+		res.Action, res.Reason = ActionRefused, reason
+		return res, nil
+	}
+
 	if ledger == nil {
 		// No ledger row, so any book under this uri is the user's own — a
 		// calclient user who happened to name a book "webmail". Refuse rather
@@ -380,6 +398,87 @@ func (c *ContactImport) ImportPrincipal(ctx context.Context, req ImportRequest) 
 		return res, tx.Rollback()
 	}
 	return res, tx.Commit()
+}
+
+// overLimits says which storage limit importing cards into bookID (zero: a
+// book this run creates) would break, or "" when none. It reads inside the
+// import's transaction and so sees the database as the import will leave
+// it, under the principal's advisory lock.
+//
+// A card is compared with the one it would replace: an unchanged card adds
+// nothing, a card already over the size limit may be written again no
+// larger, and the total is only held against the bytes the run adds. A
+// run that changes nothing is therefore never refused, however far over a
+// limit the account already is.
+func (c *ContactImport) overLimits(ctx context.Context, tx *sql.Tx, principalURI string, bookID int64, cards []ImportCard) (string, error) {
+	if c.Limits == nil {
+		return "", nil
+	}
+	limits := *c.Limits
+	stored := map[string]int64{}
+	if bookID != 0 {
+		rows, err := tx.QueryContext(ctx, `SELECT uri, size FROM cards WHERE addressbookid = $1`, bookID)
+		if err != nil {
+			return "", err
+		}
+		for rows.Next() {
+			var uri string
+			var size int64
+			if err := rows.Scan(&uri, &size); err != nil {
+				rows.Close()
+				return "", err
+			}
+			stored[uri] = size
+		}
+		if err := rows.Close(); err != nil {
+			return "", err
+		}
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+	}
+
+	var added, grown int64
+	for _, card := range cards {
+		size := int64(len(card.Data))
+		old, present := stored[card.URI]
+		if quota.ObjectTooLarge(size, old, limits.MaxContactBytes) {
+			return fmt.Sprintf("card %q is %d bytes, over the %d-byte limit of a contact ([limits] max_contact_bytes)",
+				card.URI, size, limits.MaxContactBytes), nil
+		}
+		if !present {
+			added++
+		}
+		grown += size - old
+	}
+	if max := int64(limits.MaxCollectionObjects); max > 0 && added > 0 && int64(len(stored))+added > max {
+		return fmt.Sprintf("the address book would hold %d cards, over the limit of %d ([limits] max_collection_objects)",
+			int64(len(stored))+added, max), nil
+	}
+	if bookID != 0 && grown <= 0 {
+		return "", nil
+	}
+
+	usage, err := usageOf(ctx, tx, principalURI)
+	if err != nil {
+		return "", err
+	}
+	if max := limits.MaxAddressBooks; bookID == 0 && max > 0 && usage.AddressBooks >= max {
+		return fmt.Sprintf("the principal already has %d address books, the most allowed (%d, [limits] max_address_books)",
+			usage.AddressBooks, max), nil
+	}
+	limit, found, err := overrideOf(ctx, tx, principalURI)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		limit = quota.Limit{MaxBytes: limits.MaxUserBytes}
+	}
+	if grown > 0 && !limit.Unlimited() && usage.Bytes+grown > limit.MaxBytes {
+		return fmt.Sprintf("the import adds %d bytes to the %d the principal stores, over its quota of %d bytes (%s); raise it with `calctl quota set`",
+			grown, usage.Bytes, limit.MaxBytes, limit.Source), nil
+	}
+	return "", nil
 }
 
 func (c *ContactImport) maxCardBytes() int {

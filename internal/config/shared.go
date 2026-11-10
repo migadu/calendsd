@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/migadu/calendsd/internal/quota"
 	"github.com/migadu/calendsd/internal/server"
 	"github.com/migadu/calendsd/internal/storage"
 )
@@ -121,6 +122,14 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 	requestLogDir := flag.String("request-log-dir", "", "debug: dump every request/response (headers + bounded bodies, Authorization redacted) to one file per request under this directory; empty disables. Do not use in production")
 	accessLog := flag.Bool("access-log", false, "log one line per request (method, path, status, bytes, duration) into the main log; overrides [logging].access_log")
 	webURL := flag.String("web-url", "", "calclient origin that emails link to (e.g. https://calendar.example.org); empty disables share-invite emails (docs/share-invite-email.md)")
+	defaults := quota.DefaultLimits()
+	maxUserBytes := flag.Int64("max-user-bytes", defaults.MaxUserBytes, "bytes one user may store, calendars and contacts together (0: no limit); overrides [limits].max_user_bytes. `calctl quota set` changes it for a user or a domain")
+	maxEventBytes := flag.Int64("max-event-bytes", defaults.MaxEventBytes, "largest calendar object in bytes (0: no limit); overrides [limits].max_event_bytes")
+	maxContactBytes := flag.Int64("max-contact-bytes", defaults.MaxContactBytes, "largest vCard in bytes (0: no limit); overrides [limits].max_contact_bytes")
+	maxCalendars := flag.Int("max-calendars", defaults.MaxCalendars, "calendars one user may own (0: no limit); overrides [limits].max_calendars")
+	maxAddressBooks := flag.Int("max-address-books", defaults.MaxAddressBooks, "address books one user may own (0: no limit); overrides [limits].max_address_books")
+	maxCollectionObjects := flag.Int("max-collection-objects", defaults.MaxCollectionObjects, "objects one calendar or address book may hold (0: no limit); overrides [limits].max_collection_objects")
+	maxInboxItems := flag.Int("max-inbox-items", defaults.MaxInboxItems, "items kept in a user's scheduling inbox, the oldest dropped past it (0: no limit); overrides [limits].max_inbox_items")
 	logLevel := flag.String("log-level", "", "log verbosity: debug, info, warn, or error (default info). Overrides [logging].level; when neither is set, $CALSERVER_LOG_LEVEL applies")
 
 	return func() (*Merged, error) {
@@ -195,6 +204,27 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 			return nil, err
 		}
 
+		// A limit comes from its flag when that was given, else from the
+		// file when the key is there, else it is the built-in default (the
+		// flag's own default). Zero is a setting, "no limit", so presence is
+		// what decides, not the value.
+		limit := func(name string, flagVal int64, fileVal *int) int64 {
+			if m.Set[name] || fileVal == nil {
+				return flagVal
+			}
+			return int64(*fileVal)
+		}
+		fl := m.File.Limits
+		limits := quota.Limits{
+			MaxUserBytes:         limit("max-user-bytes", *maxUserBytes, fl.MaxUserBytes),
+			MaxEventBytes:        limit("max-event-bytes", *maxEventBytes, fl.MaxEventBytes),
+			MaxContactBytes:      limit("max-contact-bytes", *maxContactBytes, fl.MaxContactBytes),
+			MaxCalendars:         int(limit("max-calendars", int64(*maxCalendars), fl.MaxCalendars)),
+			MaxAddressBooks:      int(limit("max-address-books", int64(*maxAddressBooks), fl.MaxAddressBooks)),
+			MaxCollectionObjects: int(limit("max-collection-objects", int64(*maxCollectionObjects), fl.MaxCollectionObjects)),
+			MaxInboxItems:        int(limit("max-inbox-items", int64(*maxInboxItems), fl.MaxInboxItems)),
+		}
+
 		m.Server = server.Config{
 			BaseURI:                   m.Str("base-uri", *baseURI, m.File.Server.BaseURI),
 			Realm:                     m.Str("realm", *realm, m.File.Server.Realm),
@@ -219,6 +249,7 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 			AccessLog:                 m.Bool("access-log", *accessLog, m.File.Logging.AccessLog),
 			WebURL:                    m.Str("web-url", *webURL, m.File.Server.WebURL),
 			RetentionDays:             RetentionDays(m.File.Retention.DeletedDays),
+			Limits:                    &limits,
 			Push: server.PushConfig{
 				Enabled:         m.File.Push.Enabled,
 				VAPIDSubject:    m.File.Push.VAPIDSubject,

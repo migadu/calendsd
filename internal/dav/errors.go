@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // Error is a protocol error carrying the HTTP status and an exception
@@ -110,6 +112,15 @@ func ErrNotAuthenticated(format string, args ...any) *Error {
 	return davError(http.StatusUnauthorized, "NotAuthenticated", format, args...)
 }
 
+// ErrInsufficientStorage is the 507 for a write that would exceed a storage
+// quota, carrying the RFC 4331 {DAV:}quota-not-exceeded precondition clients
+// recognise it by.
+func ErrInsufficientStorage(format string, args ...any) *Error {
+	e := davError(http.StatusInsufficientStorage, "InsufficientStorage", format, args...)
+	e.Precondition = []xml.Name{{Space: "DAV:", Local: "quota-not-exceeded"}}
+	return e
+}
+
 func ErrReportNotSupported() *Error {
 	return davError(http.StatusUnsupportedMediaType, "ReportNotSupported", "The report you requested is not supported")
 }
@@ -126,6 +137,12 @@ func AsError(err error) *Error {
 	if errors.As(err, &mbe) {
 		return davError(http.StatusRequestEntityTooLarge, "RequestEntityTooLarge",
 			"The request body exceeds the maximum allowed size")
+	}
+	// A write the storage quota refused, from whichever layer noticed it
+	// (storage on the write itself, a plugin checking a copy beforehand).
+	var qe *quota.Error
+	if errors.As(err, &qe) {
+		return ErrInsufficientStorage("%s", qe.Message)
 	}
 	return &Error{
 		Status:    http.StatusInternalServerError,

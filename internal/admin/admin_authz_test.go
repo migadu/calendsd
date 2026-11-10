@@ -52,6 +52,7 @@ func TestBasicAuthGuardsEveryEndpoint(t *testing.T) {
 		{"POST", "/api/create-user"},
 		{"POST", "/api/set-password"},
 		{"POST", "/api/set-delegation"},
+		{"POST", "/api/set-quota"},
 		{"POST", "/api/proppatch"},
 		{"POST", "/api/provision"},
 		{"POST", "/api/delete-orphans"},

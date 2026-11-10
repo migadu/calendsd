@@ -100,7 +100,12 @@ func handleContactsImport(ctx context.Context, args []string) {
 
 	db := openImportDB(ctx, *dsnOverride, opts.workers)
 	defer db.Close()
-	importer := &storage.ContactImport{DB: db}
+	// The import is held to the storage limits like a client's writes are
+	// ([limits] in the config file): a principal whose bundle would take
+	// them past one is refused and reported, and `calctl quota set` is how
+	// an operator makes room for one that should be let through.
+	limits := quotaLimits()
+	importer := &storage.ContactImport{DB: db, Limits: &limits}
 
 	run, err := newImportRun(b, importer, opts)
 	if err != nil {

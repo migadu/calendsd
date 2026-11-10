@@ -112,10 +112,17 @@ func (i *Inbox) ChildExists(ctx context.Context, name string) (bool, error) {
 	return dav.Found(err)
 }
 
+// CreateFile stores a scheduling message in the inbox. Nothing larger than
+// a message the server would deliver is taken: inbox items are not counted
+// toward the storage quota, and the owner may write here too, so without
+// the bound the inbox would be room outside the quota.
 func (i *Inbox) CreateFile(ctx context.Context, name string, data io.Reader) (string, error) {
 	raw, err := io.ReadAll(data)
 	if err != nil {
 		return "", err
+	}
+	if len(raw) > maxSchedulingMessageBytes {
+		return "", dav.ErrForbidden("A scheduling message may be at most %d bytes long", maxSchedulingMessageBytes)
 	}
 	return "", i.backend.CreateSchedulingObject(ctx, i.principalURI, name, raw)
 }

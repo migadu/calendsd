@@ -3,6 +3,7 @@
 package caldav
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"github.com/migadu/calendsd/internal/caldav/ical"
 	"github.com/migadu/calendsd/internal/dav"
 	"github.com/migadu/calendsd/internal/pathutil"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // ExternalDeliverer delivers to non-local recipients (iMip email). Returns
@@ -97,10 +99,27 @@ func (p *SchedulePlugin) deliver(r *http.Request, msg *ical.Message, async bool,
 
 // scheduleLocalDelivery drops the message into the inbox of principalURI,
 // the recipient localRecipient resolved, and updates their calendar copy.
+//
+// What it writes is never refused for the recipient's storage quota (see
+// quota.Exempt): the recipient did not ask for these bytes, and an account
+// at its limit must go on receiving invitations rather than silently miss
+// them. The copy counts toward the recipient's usage once it is stored.
 func (p *SchedulePlugin) scheduleLocalDelivery(r *http.Request, msg *ical.Message, principalURI string) {
-	ctx := r.Context()
+	ctx := quota.Exempt(r.Context())
 	_, name := pathutil.Split(principalURI)
 	homePath := "calendars/" + name
+
+	// An event over the message limit is stored for its organizer but not
+	// sent: the same bound email delivery has (maxSchedulingMessageBytes),
+	// for the local case where each attendee would be handed a copy in
+	// their calendar and another in their inbox, neither held against a
+	// quota. Only an object stored before the size limit existed can be
+	// this large.
+	encoded := ical.EncodeLenient(msg.Calendar)
+	if len(encoded) > maxSchedulingMessageBytes {
+		msg.ScheduleStatus = statusTooLargeLocal
+		return
+	}
 
 	inboxNode, err := p.server.Tree.NodeForPath(ctx, homePath+"/inbox")
 	if err != nil {
@@ -130,7 +149,7 @@ func (p *SchedulePlugin) scheduleLocalDelivery(r *http.Request, msg *ical.Messag
 		if inboxed {
 			return true
 		}
-		if _, err := inbox.CreateFile(ctx, fileName, strings.NewReader(string(ical.EncodeLenient(msg.Calendar)))); err != nil {
+		if _, err := inbox.CreateFile(ctx, fileName, bytes.NewReader(encoded)); err != nil {
 			msg.ScheduleStatus = "5.2;Could not deliver to local inbox"
 			return false
 		}
@@ -401,6 +420,9 @@ func (p *SchedulePlugin) replyApplies(ctx context.Context, stored *goical.Calend
 // caller read it at. When the copy changed in between, autoProcess does
 // nothing and returns true, and the caller reads it again and retries.
 func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, principalURI, defaultCalendar string, newObject *goical.Calendar, existingObj *CalendarObject, expected string) (changed bool) {
+	// A delivery, like the one scheduleLocalDelivery makes: not refused
+	// for the resource's quota.
+	ctx := quota.Exempt(r.Context())
 	if msg.Method == "CANCEL" {
 		if existingObj != nil {
 			if err := existingObj.Delete(r.Context()); err != nil {
@@ -422,7 +444,7 @@ func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, princip
 	serialized := ical.EncodeLenient(newObject)
 
 	if existingObj != nil {
-		_, err := existingObj.PutIfMatch(r.Context(), serialized, expected)
+		_, err := existingObj.PutIfMatch(ctx, serialized, expected)
 		if errors.Is(err, ErrETagMismatch) {
 			msg.ScheduleStatus = "5.2;Could not update the recipient calendar"
 			return true
@@ -444,7 +466,7 @@ func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, princip
 			return false
 		}
 		fileName := "calendsd-" + randomToken() + ".ics"
-		if _, err := coll.CreateFile(r.Context(), fileName, strings.NewReader(string(serialized))); err != nil {
+		if _, err := coll.CreateFile(ctx, fileName, strings.NewReader(string(serialized))); err != nil {
 			msg.ScheduleStatus = "5.2;Could not deliver to the default calendar"
 			return false
 		}

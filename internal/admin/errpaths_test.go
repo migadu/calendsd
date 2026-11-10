@@ -827,6 +827,7 @@ func TestAllWriteEndpointsGated(t *testing.T) {
 		"/api/create-user", "/api/set-password", "/api/delete-user",
 		"/api/schedule-delete", "/api/restore-user", "/api/set-delegation",
 		"/api/proppatch", "/api/provision", "/api/delete-orphans",
+		"/api/set-quota",
 	}
 	form := url.Values{"username": {"x"}, "password": {"y"},
 		"principal": {"principals/alice"}, "kind": {"read"},

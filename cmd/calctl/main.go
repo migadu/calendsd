@@ -77,6 +77,8 @@ func main() {
 		handleJobs(ctx, subArgs)
 	case "imip":
 		handleImip(ctx, subArgs)
+	case "quota":
+		handleQuota(ctx, subArgs)
 	case "contacts":
 		handleContacts(ctx, subArgs)
 	case "schema":
@@ -149,6 +151,15 @@ Commands:
   principal auth <user> (--password P | --password-stdin) [--realm R] [--json]
                                            Verify a password against the stored digesta1 (exit 0 on
                                            match; detects hashes minted under a different realm)
+  quota show <user> [--json]               Show what a user stores (bytes and objects), their limit,
+                                           and where the limit comes from (user override, domain
+                                           override or default)
+  quota set <user> <size>                  Override the storage limit of one user; <size> is a byte
+                                           count or a number with a K, M or G suffix, 0 = unlimited
+  quota set --domain <domain> <size>       Override the limit of every user of an email domain (a
+                                           per-user limit, not a shared pool; a user's own override wins)
+  quota unset <user> | --domain <domain>   Remove an override, back to the domain's or the default
+  quota top [-n 20] [--json]               List the users storing the most
   jobs list [--state S] [--worker W] [--queue Q] [--recipient R] [--failed] [--limit N] [--json]
                                            List durable background jobs (credential shown as presence only)
   jobs show <id> [--full-body] [--json]    Show one job in full (args pretty-printed; never the secret)
@@ -188,6 +199,11 @@ Examples:
   calctl principal delete bob --in 30 --confirm
   calctl principal restore bob
   calctl principal purge-expired --dry-run
+  calctl quota show alice@example.org
+  calctl quota set alice@example.org 200M
+  calctl quota set --domain example.org 1G
+  calctl quota unset alice@example.org
+  calctl quota top -n 50
   calctl jobs list --failed
   calctl jobs show 42
   calctl imip pending

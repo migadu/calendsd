@@ -54,13 +54,37 @@ func (b *CalDAV) SchedulingObject(ctx context.Context, principalURI, objectURI s
 
 // CreateSchedulingObject stores an inbox object with an md5 etag, its size,
 // and an epoch lastmodified.
+//
+// The inbox is capped ([limits] max_inbox_items): past the cap the oldest
+// items go, in the same transaction. Inbox items do not count toward the
+// storage quota, since it is other people who put them there, so without
+// a cap anyone able to invite a user could grow that user's inbox without
+// bound; and most clients never delete from it. Dropping the oldest loses
+// nothing that matters: the invitation itself was applied to the calendar
+// when it was delivered, and the inbox copy is only the notice of it.
 func (b *CalDAV) CreateSchedulingObject(ctx context.Context, principalURI, objectURI string, data []byte) error {
 	sum := md5.Sum(data)
-	_, err := b.DB.ExecContext(ctx, `
+	keep := b.Quota.Limits().MaxInboxItems
+	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
 INSERT INTO schedulingobjects (principaluri, calendardata, uri, lastmodified, etag, size)
 VALUES ($1, $2, $3, extract(epoch from now())::int, $4, $5)`,
-		principalURI, data, objectURI, hex.EncodeToString(sum[:]), len(data))
-	return err
+			principalURI, data, objectURI, hex.EncodeToString(sum[:]), len(data)); err != nil {
+			return err
+		}
+		if keep <= 0 {
+			return nil
+		}
+		// Ids are handed out in arrival order, so the newest keep rows are
+		// the ones with the highest ids; schedulingobjects_principaluri
+		// serves both the ordering and the lookup.
+		_, err := tx.ExecContext(ctx, `
+DELETE FROM schedulingobjects
+ WHERE principaluri = $1
+   AND id IN (SELECT id FROM schedulingobjects WHERE principaluri = $1
+               ORDER BY id DESC OFFSET $2)`, principalURI, keep)
+		return err
+	})
 }
 
 func (b *CalDAV) DeleteSchedulingObject(ctx context.Context, principalURI, objectURI string) error {

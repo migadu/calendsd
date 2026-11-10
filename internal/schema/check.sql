@@ -2,7 +2,8 @@
 -- responsible for: the tables and indexes it creates, the index it drops, the
 -- sabre columns it widens, and the columns of the tables it owns; plus the
 -- data invariant 0004_object_etags.sql establishes (no object without an
--- etag).
+-- etag), and the tables and indexes of the later migrations (share_declines,
+-- quota_overrides and the two indexes of 0008_quota.sql).
 --
 -- Nothing here writes or locks, so it is safe against a live database. Run it
 -- to answer "has this file been applied, and is what is there still what the
@@ -36,7 +37,9 @@ WITH checks AS (
         ('contact_import'), ('contact_import_run_ix'),
         ('calendar_availability'), ('free_busy_visibility'), ('share_declines'),
         ('principals_lower_email'), ('calendarobjects_calendarid_uid'),
-        ('principals_email_domain')
+        ('principals_email_domain'),
+        ('quota_overrides'), ('calendarinstances_calendarid'),
+        ('schedulingobjects_principaluri')
       ) AS v(name)
 
     UNION ALL
@@ -106,7 +109,11 @@ WITH checks AS (
         ('free_busy_visibility', 'updated_at'),
         ('share_declines', 'calendarid'),
         ('share_declines', 'principaluri'),
-        ('share_declines', 'declined_at')
+        ('share_declines', 'declined_at'),
+        ('quota_overrides', 'scope'),
+        ('quota_overrides', 'name'),
+        ('quota_overrides', 'max_bytes'),
+        ('quota_overrides', 'updated_at')
       ) AS v(tbl, col)
       LEFT JOIN pg_attribute a
              ON a.attrelid = to_regclass(v.tbl) AND a.attname = v.col
@@ -142,7 +149,9 @@ SELECT count(*) FILTER (WHERE NOT ok) AS problems,
       ('contact_import'), ('contact_import_run_ix'),
       ('calendar_availability'), ('free_busy_visibility'), ('share_declines'),
       ('principals_lower_email'), ('calendarobjects_calendarid_uid'),
-      ('principals_email_domain')) AS v(name)
+      ('principals_email_domain'),
+      ('quota_overrides'), ('calendarinstances_calendarid'),
+      ('schedulingobjects_principaluri')) AS v(name)
     UNION ALL
     SELECT to_regclass('calendarinstances_principaluri_share_href') IS NULL
     UNION ALL
@@ -178,6 +187,8 @@ SELECT count(*) FILTER (WHERE NOT ok) AS problems,
         ('free_busy_visibility','principal'), ('free_busy_visibility','audience'),
         ('free_busy_visibility','allowed'), ('free_busy_visibility','updated_at'),
         ('share_declines','calendarid'), ('share_declines','principaluri'),
-        ('share_declines','declined_at')
+        ('share_declines','declined_at'),
+        ('quota_overrides','scope'), ('quota_overrides','name'),
+        ('quota_overrides','max_bytes'), ('quota_overrides','updated_at')
       ) AS v(tbl, col)
   ) AS all_checks(ok);

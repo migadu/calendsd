@@ -13,6 +13,7 @@ import (
 	"github.com/migadu/calendsd/internal/caldav"
 	"github.com/migadu/calendsd/internal/carddav"
 	"github.com/migadu/calendsd/internal/dav"
+	"github.com/migadu/calendsd/internal/quota"
 	"github.com/migadu/calendsd/internal/server"
 	"github.com/migadu/calendsd/internal/storage"
 )
@@ -42,6 +43,16 @@ type Store interface {
 
 var _ Store = (*storage.AdminQueries)(nil)
 
+// Quota is the storage-quota access the principal page needs;
+// *storage.Quota implements it, tests fake it.
+type Quota interface {
+	Report(ctx context.Context, limits quota.Limits, principalURI string) (*storage.QuotaReport, error)
+	SetOverride(ctx context.Context, scope, name string, maxBytes int64) error
+	UnsetOverride(ctx context.Context, scope, name string) (bool, error)
+}
+
+var _ Quota = (*storage.Quota)(nil)
+
 // App wires the panel's data sources. Config must match the DAV server's
 // effective config or the config echo will show the drift (§2).
 type App struct {
@@ -59,6 +70,9 @@ type App struct {
 	// provision action triggers the production auto-provision code by
 	// visiting the principal's homes through it (§3.8).
 	NewProvisioner func(principal string) *dav.Server
+	// Quota reads a principal's storage usage and limit for its page and
+	// sets the per-user override of the limit; nil hides both.
+	Quota Quota
 	// Writes is the §1 carve-out (users/principals, orphan deletion); nil
 	// plus ReadOnly=true is the safe default.
 	Writes   Writes
@@ -98,6 +112,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/schedule-delete", a.scheduleDelete)
 	mux.HandleFunc("POST /api/restore-user", a.restoreUser)
 	mux.HandleFunc("POST /api/set-delegation", a.setDelegation)
+	mux.HandleFunc("POST /api/set-quota", a.setQuota)
 	mux.HandleFunc("POST /api/proppatch", a.propPatch)
 	mux.HandleFunc("POST /api/provision", a.provision)
 	mux.HandleFunc("POST /api/delete-orphans", a.deleteOrphans)

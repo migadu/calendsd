@@ -265,6 +265,11 @@ DELETE FROM groupmembers
 		`DELETE FROM share_declines WHERE principaluri = $1`, principal); err != nil {
 		return err
 	}
+	// Their quota override, for the same reason.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM quota_overrides WHERE scope = 'user' AND name = $1`, principal); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM push_subscriptions WHERE principal_uri = $1`, principal); err != nil {
 		return err

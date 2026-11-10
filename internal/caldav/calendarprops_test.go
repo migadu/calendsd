@@ -40,7 +40,7 @@ func TestCalendarConstantProps(t *testing.T) {
 	}
 	out := rec.Body.String()
 	for _, want := range []string{
-		">10000000<",
+		">1048576<",
 		`content-type="text/calendar"`,
 		"i;ascii-casemap",
 		"i;octet",

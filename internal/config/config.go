@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // DecodeIMipCredentialKey decodes the base64 iMIP durable-queue credential key
@@ -172,6 +174,21 @@ type Config struct {
 		// ChangeLogRetention).
 		ChangeLogDays int
 	}
+	// Limits holds the storage limits ([limits]): how much a user may
+	// store and how many collections and objects. Unlike the rest of this
+	// struct a zero is not "unset" here but a real setting, "no limit", so
+	// each field is a pointer and nil is the absent key, for which the
+	// built-in default applies (quota.DefaultLimits). Negative values are
+	// refused at startup.
+	Limits struct {
+		MaxUserBytes         *int
+		MaxEventBytes        *int
+		MaxContactBytes      *int
+		MaxCalendars         *int
+		MaxAddressBooks      *int
+		MaxCollectionObjects *int
+		MaxInboxItems        *int
+	}
 	// Push holds WebDAV-Push settings (docs/design/PUSH-PLAN.md). Off by default; when
 	// Enabled, the VAPID keys and TopicSecret must be set or the server fails
 	// closed at startup.
@@ -195,6 +212,32 @@ type Config struct {
 		// hardening: a site with many devices per user may raise it.
 		MaxSubscriptions int
 	}
+}
+
+// FileLimits resolves [limits] as the file alone gives it: each key that
+// is present, and the built-in default for each that is not. calctl, which
+// has no limit flags, reads the limits this way; the servers lay their
+// flags over it (SharedServerFlags).
+func (c *Config) FileLimits() quota.Limits {
+	l := quota.DefaultLimits()
+	set := func(dst *int, v *int) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	set64 := func(dst *int64, v *int) {
+		if v != nil {
+			*dst = int64(*v)
+		}
+	}
+	set64(&l.MaxUserBytes, c.Limits.MaxUserBytes)
+	set64(&l.MaxEventBytes, c.Limits.MaxEventBytes)
+	set64(&l.MaxContactBytes, c.Limits.MaxContactBytes)
+	set(&l.MaxCalendars, c.Limits.MaxCalendars)
+	set(&l.MaxAddressBooks, c.Limits.MaxAddressBooks)
+	set(&l.MaxCollectionObjects, c.Limits.MaxCollectionObjects)
+	set(&l.MaxInboxItems, c.Limits.MaxInboxItems)
+	return l
 }
 
 // DefaultRetentionDays is the fallback grace period for soft-deleted accounts
@@ -285,6 +328,16 @@ func Load(path string) (*Config, error) {
 		}
 		return i
 	}
+	// optInteger is integer for a setting whose zero means something: nil
+	// when the key is absent.
+	optInteger := func(key string) *int {
+		if _, present := flat[key]; !present {
+			consumed[key] = true
+			return nil
+		}
+		i := integer(key)
+		return &i
+	}
 	list := func(key string) []string {
 		consumed[key] = true
 		v, present := flat[key]
@@ -339,6 +392,13 @@ func Load(path string) (*Config, error) {
 	cfg.Admin.Addr = str("admin.addr")
 	cfg.Retention.DeletedDays = integer("retention.deleted_days")
 	cfg.Retention.ChangeLogDays = integer("retention.change_log_days")
+	cfg.Limits.MaxUserBytes = optInteger("limits.max_user_bytes")
+	cfg.Limits.MaxEventBytes = optInteger("limits.max_event_bytes")
+	cfg.Limits.MaxContactBytes = optInteger("limits.max_contact_bytes")
+	cfg.Limits.MaxCalendars = optInteger("limits.max_calendars")
+	cfg.Limits.MaxAddressBooks = optInteger("limits.max_address_books")
+	cfg.Limits.MaxCollectionObjects = optInteger("limits.max_collection_objects")
+	cfg.Limits.MaxInboxItems = optInteger("limits.max_inbox_items")
 	cfg.Push.Enabled = boolean("push.enabled")
 	cfg.Push.VAPIDSubject = str("push.vapid_subject")
 	cfg.Push.VAPIDPublicKey = str("push.vapid_public_key")

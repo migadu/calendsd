@@ -17,6 +17,7 @@ import (
 
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/pathutil"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // CorePlugin implements the baseline WebDAV protocol behavior.
@@ -777,8 +778,10 @@ func (c *CorePlugin) deleteDestination(r *http.Request, destination string) (set
 			return
 		}
 		// The request's context may be what failed the copy; the restore
-		// must not die with it.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		// must not die with it. Nor may the storage quota refuse it: the
+		// content was there a moment ago, and a user at their limit who
+		// tried an overwrite that failed must get it back.
+		ctx, cancel := context.WithTimeout(quota.Exempt(context.WithoutCancel(ctx)), 30*time.Second)
 		defer cancel()
 		if err := c.restoreFile(ctx, destination, saved); err != nil {
 			slog.ErrorContext(ctx, "could not restore the destination of a failed COPY/MOVE",

@@ -11,6 +11,7 @@ import (
 	"github.com/migadu/calendsd/internal/carddav"
 	"github.com/migadu/calendsd/internal/dav"
 	"github.com/migadu/calendsd/internal/dav/mock"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 type xmlName = xml.Name
@@ -159,7 +160,7 @@ func TestCardPutValidation(t *testing.T) {
 		"leading text":  {"garbage\r\n" + good, 415},
 		"no uid":        {strings.Replace(good, "UID:new1\r\n", "", 1), 415},
 		"too large": {strings.Replace(good, "FN:New Person",
-			"FN:"+strings.Repeat("x", carddav.MaxCardSize), 1), 403},
+			"FN:"+strings.Repeat("x", quota.DefaultMaxObjectBytes), 1), 403},
 	} {
 		w := do(t, srv, "PUT", "/addressbooks/admin/book1/bad.vcf", tc.body, "Content-Type", "text/vcard")
 		if w.Code != tc.want {

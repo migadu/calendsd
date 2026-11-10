@@ -18,6 +18,7 @@ import (
 	"github.com/migadu/calendsd/internal/dav"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/pathutil"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // InterceptWrite implements dav.WriteInterceptor for calendar-object PUTs: a
@@ -53,19 +54,58 @@ func (p *Plugin) ValidateCopy(r *http.Request, destination string, data []byte) 
 		return nil
 	}
 	write := objectWrite{stored: true}
+	var moved quota.Transfer
 	// A MOVE takes the source away, so the source holding the UID in the
 	// destination's own calendar is not a second object with it. (Renaming
 	// inside a calendar is refused later, by the node.)
 	if r.Method == "MOVE" {
+		write.moved = true
 		if source, err := p.server.Path(r); err == nil {
 			sourceParent, sourceName := pathutil.Split(source)
 			if destParent, _ := pathutil.Split(destination); sourceParent == destParent {
 				write.leaving = sourceName
 			}
+			moved = p.transferFrom(r.Context(), sourceParent, int64(len(data)))
 		}
 	}
-	_, err := p.validateObject(r.Context(), calNode, name, data, write)
-	return err
+	if _, err := p.validateObject(r.Context(), calNode, name, data, write); err != nil {
+		return err
+	}
+	if !p.Quota.Active() {
+		return nil
+	}
+	// The quota is asked here, before the destination is removed to make
+	// way: storage would refuse the copy just the same, but only after an
+	// overwritten object was gone. What the copy overwrites is counted out,
+	// since it will be gone by the time the copy is stored.
+	return p.Quota.CheckAddObject(r.Context(),
+		quota.Collection{Kind: quota.Calendars, ID: calNode.Info.ID.Calendar}, int64(len(data)), moved,
+		storedSize(r.Context(), calNode, name, objectWrite{}))
+}
+
+// transferFrom describes the object a MOVE takes out of the calendar at
+// sourceParent, and records it on the request for storage to find when it
+// stores the object at the destination. Moving between two calendars of
+// one owner leaves their total as it was, and an owner at their quota must
+// still be able to do it; the total is held against the move only when the
+// object changes owners (into or out of a shared calendar). The zero value
+// when the source is not a calendar or its owner cannot be told.
+func (p *Plugin) transferFrom(ctx context.Context, sourceParent string, size int64) quota.Transfer {
+	node, err := p.server.Tree.NodeForPath(ctx, sourceParent)
+	if err != nil {
+		return quota.Transfer{}
+	}
+	source, isCal := node.(*Calendar)
+	if !isCal {
+		return quota.Transfer{}
+	}
+	owner, err := p.Quota.Owner(ctx, quota.Collection{Kind: quota.Calendars, ID: source.Info.ID.Calendar})
+	if err != nil || owner == "" {
+		return quota.Transfer{}
+	}
+	moved := quota.Transfer{Owner: owner, Bytes: size}
+	dav.SetRequestValue(ctx, quota.TransferKey{}, moved)
+	return moved
 }
 
 // calendarOf resolves the calendar that path names an object of.
@@ -92,6 +132,10 @@ type objectWrite struct {
 	// source of a COPY or MOVE): the rules about an object's own form are
 	// not applied to it again, only its fit with this calendar.
 	stored bool
+	// moved marks the source of a MOVE: the object is not new to the
+	// server and does not grow by changing calendars, so one stored before
+	// the size limit existed may still be moved.
+	moved bool
 }
 
 // maxObjectNameLength and maxUIDLength are the widths of the columns an
@@ -106,10 +150,12 @@ const (
 // returns the bytes to store.
 func (p *Plugin) validateObject(ctx context.Context, calNode *Calendar, name string, data []byte, write objectWrite) ([]byte, error) {
 	// Checked on the body as sent, before any parsing.
-	if len(data) > MaxResourceSize {
-		e := dav.ErrForbidden("The calendar object exceeds the maximum resource size of %d bytes", MaxResourceSize)
-		e.Precondition = []xml.Name{{Space: davxml.NSCalDAV, Local: "max-resource-size"}}
-		return nil, e
+	if max := p.Quota.Limits().MaxEventBytes; max > 0 && int64(len(data)) > max && !write.moved {
+		if quota.ObjectTooLarge(int64(len(data)), storedSize(ctx, calNode, name, write), max) {
+			e := dav.ErrForbidden("The calendar object exceeds the maximum resource size of %d bytes", max)
+			e.Precondition = []xml.Name{{Space: davxml.NSCalDAV, Local: "max-resource-size"}}
+			return nil, e
+		}
 	}
 	if len(name) > maxObjectNameLength {
 		return nil, dav.ErrForbidden("The name of a calendar object may be at most %d bytes long", maxObjectNameLength)
@@ -172,6 +218,31 @@ func (p *Plugin) validateObject(ctx context.Context, calNode *Calendar, name str
 		}
 	}
 	return data, nil
+}
+
+// storedSize is the size of the object a PUT of name replaces, zero when
+// there is none. Only an oversized body asks: an object that was already
+// over the limit when the limit arrived may be saved again as long as it
+// does not grow. A copy replaces nothing it could inherit a size from; the
+// object at its destination is a different one.
+func storedSize(ctx context.Context, calNode *Calendar, name string, write objectWrite) int64 {
+	if write.stored {
+		return 0
+	}
+	existing, err := calNode.Child(ctx, name)
+	if err != nil {
+		return 0
+	}
+	obj, isObj := existing.(*CalendarObject)
+	if !isObj {
+		return 0
+	}
+	// The stored size is the payload's length; an in-memory backend does
+	// not record one.
+	if raw, err := obj.data(); err == nil && int64(len(raw)) > obj.obj.Size {
+		return int64(len(raw))
+	}
+	return obj.obj.Size
 }
 
 // firstUID is the UID an object is indexed under: its first component's.
@@ -287,12 +358,6 @@ func invalidComponentType(msg string) error {
 		Message:   msg,
 	}
 }
-
-// MaxResourceSize is the largest calendar object a client may store, in
-// bytes; calendars advertise it as {CALDAV:}max-resource-size (RFC 4791
-// §5.2.5), and a larger PUT or Add-Member POST is refused with that
-// precondition.
-const MaxResourceSize = 10000000
 
 // addMemberSegment is the trailing path segment RFC 5995 Add-Member POSTs
 // target (Calendar Server's convention).

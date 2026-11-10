@@ -26,6 +26,7 @@ import (
 	"github.com/migadu/calendsd/internal/jobs"
 	"github.com/migadu/calendsd/internal/metrics"
 	"github.com/migadu/calendsd/internal/push"
+	"github.com/migadu/calendsd/internal/quota"
 	"github.com/migadu/calendsd/internal/storage"
 )
 
@@ -136,6 +137,29 @@ type Config struct {
 	// The queue is constructed by Build and started separately; its
 	// CredentialKey gates the metered per-user durable retry.
 	IMipQueue IMipQueueConfig
+	// Limits are the storage limits ([limits]): a user's total, the size
+	// of one object, the number of collections and of objects in one, the
+	// scheduling inbox. Nil means quota.DefaultLimits, so a Config built
+	// without them (most tests) is limited the way an unconfigured server
+	// is; a zero field of a set Limits is "no limit".
+	Limits *quota.Limits
+}
+
+// StorageLimits resolves Limits: what the server composed from this Config
+// holds its users to.
+func (c Config) StorageLimits() quota.Limits {
+	if c.Limits == nil {
+		return quota.DefaultLimits()
+	}
+	return *c.Limits
+}
+
+// NewQuota builds the Enforcer that holds users to the configured limits
+// over db. One instance serves a whole process: it remembers each user's
+// usage, and the DAV server and the contacts API must correct the same
+// figure.
+func (c Config) NewQuota(db *sql.DB) *quota.Enforcer {
+	return quota.New(c.StorageLimits(), &storage.Quota{DB: db})
 }
 
 // IMipQueueConfig carries the durable iMIP job-queue settings, resolved to
@@ -183,10 +207,11 @@ func (c Config) Canonical() string {
 	if realm == "" {
 		realm = DefaultRealm
 	}
-	return fmt.Sprintf("base-uri=%s realm=%s imip=%t imip-as-organizer=%t imip-submission=%t imip-durable=%t auto-provision=%t per-user-props=%t expand-groups=%t principals-readable=%t auto-schedule=%s browser=%t tempfilter=%t rcptd=%t passwdfile=%t reqlog=%t accesslog=%t push=%t",
+	return fmt.Sprintf("base-uri=%s realm=%s imip=%t imip-as-organizer=%t imip-submission=%t imip-durable=%t auto-provision=%t per-user-props=%t expand-groups=%t principals-readable=%t auto-schedule=%s browser=%t tempfilter=%t rcptd=%t passwdfile=%t reqlog=%t accesslog=%t push=%t limits=%s",
 		base, realm, c.IMipSMTP != "" || c.IMipSubmission != "", c.IMipSendAsOrganizer, c.IMipSubmission != "", len(c.IMipQueue.CredentialKey) > 0, c.AutoProvision, c.PerUserProps,
 		c.ExpandGroups, c.PrincipalsReadable,
-		strings.Join(c.AutoSchedulePrefixes, ","), c.Browser, c.TempFileFilter, c.RcptdURL != "", c.PasswdFile != "", c.RequestLogDir != "", c.AccessLog, c.Push.Enabled)
+		strings.Join(c.AutoSchedulePrefixes, ","), c.Browser, c.TempFileFilter, c.RcptdURL != "", c.PasswdFile != "", c.RequestLogDir != "", c.AccessLog, c.Push.Enabled,
+		c.StorageLimits())
 }
 
 // Validate reports a configuration the server cannot run with. [push]
@@ -199,7 +224,7 @@ func (c Config) Validate() error {
 	if c.RcptdURL != "" && c.PasswdFile != "" {
 		return errors.New("[server] rcptd.url and passwd_file are mutually exclusive")
 	}
-	return nil
+	return c.StorageLimits().Validate()
 }
 
 // pushConfig projects the server config onto the push package's config,
@@ -248,6 +273,8 @@ type Built struct {
 	// accessLog carries [logging].access_log to the contacts API listener,
 	// which has its own handler chain and would otherwise log nothing.
 	accessLog bool
+	// quota is the DAV server's Enforcer, for the contacts API to share.
+	quota *quota.Enforcer
 }
 
 // ContactsAPI builds the webmail contacts API over the same database and the
@@ -256,6 +283,7 @@ type Built struct {
 func (b *Built) ContactsAPI(db *sql.DB) http.Handler {
 	return WrapAccessLogPathOnly(WrapRecoverJSON(contactsapi.New(db, b.Auth, b.Tombstoned, contactsapi.Options{
 		Logger: slog.Default(),
+		Quota:  b.quota,
 	})), b.accessLog)
 }
 
@@ -264,7 +292,8 @@ func (b *Built) ContactsAPI(db *sql.DB) http.Handler {
 // plus the background services the config enables; see Built. dsn is the
 // Postgres DSN those services open; "" leaves them nil.
 func Build(db *sql.DB, cfg Config, dsn string) *Built {
-	srv, backend := compose(db, cfg, nil)
+	enforcer := cfg.NewQuota(db)
+	srv, backend := compose(db, cfg, nil, enforcer)
 	users := &storage.Users{DB: db}
 	var worker *push.Worker
 	if cfg.Push.Enabled && dsn != "" {
@@ -302,6 +331,7 @@ func Build(db *sql.DB, cfg Config, dsn string) *Built {
 			return ok
 		},
 		accessLog: cfg.AccessLog,
+		quota:     enforcer,
 	}
 }
 
@@ -375,23 +405,24 @@ func WrapWellKnown(h http.Handler, baseURI string) http.Handler {
 // The admin privilege simulator uses it to answer "what would user X see on
 // path Y" through the identical composition (docs/design/ADMIN-PLAN.md §3.5).
 func NewLoggedIn(db *sql.DB, cfg Config, principal string) *dav.Server {
-	srv, _ := compose(db, cfg, auth.NewLoggedInPlugin(principal))
+	srv, _ := compose(db, cfg, auth.NewLoggedInPlugin(principal), cfg.NewQuota(db))
 	return srv
 }
 
 // compose builds the full server; authOverride nil means real Digest/Basic
 // authentication against the users table. It also returns the credential
 // backend it wired (nil under authOverride), for the contacts API to share.
-func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin) (*dav.Server, auth.Backend) {
+// enforcer holds every write path composed here to the storage limits.
+func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.Enforcer) (*dav.Server, auth.Backend) {
 	if cfg.Realm == "" {
 		cfg.Realm = DefaultRealm
 	}
 
 	principals := &storage.Principals{DB: db, Metrics: cfg.Metrics}
-	calendars := &storage.CalDAV{DB: db, Metrics: cfg.Metrics}
+	calendars := &storage.CalDAV{DB: db, Metrics: cfg.Metrics, Quota: enforcer}
 	users := &storage.Users{DB: db}
 
-	addressbooks := &storage.CardDAV{DB: db, Metrics: cfg.Metrics}
+	addressbooks := &storage.CardDAV{DB: db, Metrics: cfg.Metrics, Quota: enforcer}
 
 	principalCollection := acl.NewPrincipalCollection(principals, "principals")
 	principalCollection.Proxies = true // expose calendar-proxy delegation principals
@@ -489,7 +520,7 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin) (*dav.Server, au
 	srv.AddPlugin(aclPlugin)
 	// AddVTimezones: bare IANA TZIDs (calweb writes them) get the VTIMEZONE
 	// RFC 5545 requires.
-	srv.AddPlugin(&caldav.Plugin{AddVTimezones: true, MaxAttendees: cfg.MaxAttendees})
+	srv.AddPlugin(&caldav.Plugin{AddVTimezones: true, MaxAttendees: cfg.MaxAttendees, Quota: enforcer})
 	// WebDAV-Push (docs/design/PUSH-PLAN.md). Registered here on purpose: after the ACL
 	// plugin (so its PropFind values honor the read-deny latch) and after
 	// caldav.Plugin, but before SharingPlugin (so a collection POST reaches it
@@ -542,7 +573,7 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin) (*dav.Server, au
 	}
 	srv.AddPlugin(&caldav.SharingPlugin{Notifier: shareMailer})
 	srv.AddPlugin(&caldav.NotificationsPlugin{})
-	srv.AddPlugin(&carddav.Plugin{})
+	srv.AddPlugin(&carddav.Plugin{Quota: enforcer})
 	if cfg.IMipSMTP != "" || cfg.IMipSubmission != "" {
 		imip := &caldav.IMipPlugin{
 			SenderEmail:     cfg.IMipSender,

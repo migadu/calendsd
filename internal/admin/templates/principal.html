@@ -9,6 +9,15 @@
 
 <p><a href="/scheduling?principal={{.URI}}">scheduling inbox</a> · <a href="/simulate?principal={{.URI}}">simulate privileges</a></p>
 
+{{if .Quota}}
+<h2>Storage</h2>
+<table>
+<tr><th>used</th><td>{{.Quota.Used}} ({{.Quota.UsedBytes}} bytes) in {{.Quota.Objects}} objects, {{.Quota.Calendars}} calendars and {{.Quota.AddressBooks}} address books</td></tr>
+<tr><th>limit</th><td>{{if .Quota.Unlimited}}unlimited{{else}}{{.Quota.Limit}} ({{.Quota.LimitBytes}} bytes){{end}} <span class="muted">from: {{.Quota.LimitSource}}</span></td></tr>
+{{if not .Quota.Unlimited}}<tr><th>available</th><td>{{if .Quota.AvailableBytes}}{{.Quota.Available}}{{else}}<span class="warn">none: at or over the limit; only deletes and same-size rewrites are accepted</span>{{end}}</td></tr>{{end}}
+</table>
+{{end}}
+
 <h2>Delegation</h2>
 <table>
 <tr><th>sees calendars of (read)</th><td>{{range .SeesCalendarsOfRead}}<a href="/principal?path={{.}}">{{.}}</a> {{else}}<span class="muted">—</span>{{end}}</td></tr>
@@ -59,6 +68,16 @@
 <button>set write delegates</button>
 <span id="delegwriteresult"></span>
 </form>
+{{if .Quota}}
+<h3>Storage quota</h3>
+<p class="muted">Overrides the limit for this user only; running servers apply it within a minute. A byte count or a number with a K, M or G suffix; 0 is unlimited. Leave it empty to remove the override, so the domain's or the default applies again. Domain overrides: <code>calctl quota set --domain</code>.</p>
+<form class="inline" onsubmit="event.preventDefault(); adminPost('/api/set-quota', this, 'quotaresult')">
+<input type="hidden" name="principal" value="{{.URI}}">
+<input name="size" size="12" value="{{if .Quota.Overridden}}{{.Quota.LimitBytes}}{{end}}" placeholder="e.g. 200M">
+<button>set quota</button>
+<span id="quotaresult"></span>
+</form>
+{{end}}
 <h3>Provision defaults</h3>
 <form class="inline" onsubmit="event.preventDefault(); adminPost('/api/provision', this, 'provresult')">
 <input type="hidden" name="principal" value="{{.URI}}">

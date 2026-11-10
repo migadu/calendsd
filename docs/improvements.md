@@ -14,7 +14,7 @@ several), with a regression test.
 |---|------|---------|------|
 | 1 | Schedule-Tag (RFC 6638) | spurious conflicts between organizer and attendee changes | M–L |
 | 2 | Change-log retention | **done** (4747c16) | S |
-| 3 | Resource-size and per-user limits | resource size **done** (614d905); per-user limits open | M |
+| 3 | Resource-size and per-user limits | **done**, except the rejection metric | M |
 | 4 | Retire sabre from CI and the docs | **done** (b7ec7da) | S |
 | 5 | Migration runner, base schema, schema cleanup | runner and baseline **done** (08a6f5c); cleanup open | M, then L |
 | 6 | Fuzz tests and CI gates | iCalendar/RRULE targets **done** (ec253ba), found an open RRULE DoS; rest open | M |
@@ -103,7 +103,21 @@ no cap on calendars, objects or bytes per user.
 
 Status: `max-resource-size` is enforced on PUT and Add-Member (614d905). The
 outbox POST is left to the 100 MiB request cap: it carries iTIP and free-busy
-requests, not stored resources. The `[limits]` and quota bullets are open.
+requests, not stored resources.
+
+The `[limits]` section and the quota are built, differently from the sketch
+above where it mattered. The settings are `max_user_bytes`, `max_event_bytes`,
+`max_contact_bytes`, `max_calendars`, `max_address_books`,
+`max_collection_objects` and `max_inbox_items`, documented in
+`config.toml.example`, and they default to limits rather than to unlimited
+(50 MiB per user, 1 MiB per object). Existing data over a limit is left
+usable: only what would take an account further over is refused. The check
+is in storage (`internal/quota`, `internal/storage/quota.go`), not in the
+write interceptor, so that COPY, MOVE, the contacts API and the import are
+held to it as well; usage is a sum over the size columns remembered per
+principal for a minute, not a per-request aggregate. `calctl quota` shows
+usage and sets a per-user or per-domain override of the total
+(`quota_overrides`, migration 0008). The rejection metric is still open.
 
 **Tests.** Oversize PUT → 403 with the precondition; over-quota PUT → 507
 with `quota-not-exceeded`; over the collection/object count → 507; quota

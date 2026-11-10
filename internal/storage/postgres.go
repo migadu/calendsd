@@ -23,6 +23,7 @@ import (
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/metrics"
 	"github.com/migadu/calendsd/internal/pgdial"
+	"github.com/migadu/calendsd/internal/quota"
 )
 
 // syncTokenPrefix is the sync-token prefix sabre/dav used; the ctag/token
@@ -88,6 +89,10 @@ type CalDAV struct {
 	// scheduling_objects) — deliberately not every query. A nil Set records
 	// nothing.
 	Metrics *metrics.Set
+	// Quota admits the writes that add to what a user stores: new objects,
+	// growing ones, new calendars. Nil admits everything, which is what
+	// tools that write on an operator's behalf want.
+	Quota *quota.Enforcer
 }
 
 // propertyMap lists the calendar properties stored as real columns on
@@ -206,8 +211,12 @@ func (b *CalDAV) CreateCalendar(ctx context.Context, principalURI, calendarURI s
 		}
 	}
 
+	admitted, err := b.Quota.AddCollection(ctx, quota.Calendars, principalURI)
+	if err != nil {
+		return caldav.CalendarID{}, err
+	}
 	var calendarID, instanceID int64
-	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
+	err = withTx(ctx, b.DB, func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx,
 			`INSERT INTO calendars (synctoken, components) VALUES (1, $1) RETURNING id`,
 			components).Scan(&calendarID); err != nil {
@@ -233,9 +242,11 @@ func (b *CalDAV) CreateCalendar(ctx context.Context, principalURI, calendarURI s
 			strings.Join(columns, ", "), strings.Join(placeholders, ", ")),
 			values...).Scan(&instanceID)
 	})
+	admitted.Done(err == nil)
 	if err != nil {
 		return caldav.CalendarID{}, err
 	}
+	b.Quota.CollectionCreated(quota.Collection{Kind: quota.Calendars, ID: strconv.FormatInt(calendarID, 10)}, principalURI)
 	return caldav.CalendarID{
 		Calendar: strconv.FormatInt(calendarID, 10),
 		Instance: strconv.FormatInt(instanceID, 10),
@@ -307,7 +318,8 @@ func toNullString(v any) any {
 // shared owner (access=1) removes the calendar with all its data; a sharee
 // merely drops their own instance row, leaving the owner's calendar intact.
 func (b *CalDAV) DeleteCalendar(ctx context.Context, id caldav.CalendarID) error {
-	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
+	ownerDeleted := ""
+	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
 		// The per-calendar sharing lock (the owner's instance row), as every
 		// sharing mutation takes it: a sharee dropping their instance must
 		// not interleave with the owner changing the roster. A calendar
@@ -326,6 +338,7 @@ func (b *CalDAV) DeleteCalendar(ctx context.Context, id caldav.CalendarID) error
 			return err
 		}
 		if access == 1 { // shared owner
+			ownerDeleted = principal.String
 			return deleteCalendarRows(ctx, tx, id.Calendar)
 		}
 		res, err := tx.ExecContext(ctx,
@@ -349,6 +362,12 @@ func (b *CalDAV) DeleteCalendar(ctx context.Context, id caldav.CalendarID) error
 		}
 		return recordShareDecline(ctx, tx, id.Calendar, principal.String)
 	})
+	if err == nil && ownerDeleted != "" {
+		// Everything the calendar held is gone from its owner's usage; the
+		// next question about it is answered by a fresh sum.
+		b.Quota.Forget(ownerDeleted)
+	}
+	return err
 }
 
 // deleteCalendarRows removes a calendar and everything hanging off it —
