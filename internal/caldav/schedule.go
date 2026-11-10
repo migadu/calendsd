@@ -37,6 +37,9 @@ type SchedulePlugin struct {
 	// means DefaultMaxAttendees. Attendees past the cap get SCHEDULE-STATUS
 	// 5.3 and no message (audit 4.4).
 	MaxAttendees int
+	// MaxMessageBytes is the largest invitation delivered to an attendee;
+	// see messageLimit. Zero means the default.
+	MaxMessageBytes int
 	// Now is the clock the auto-schedule conflict horizon is anchored on;
 	// nil means time.Now. Tests pin it.
 	Now func() time.Time
@@ -367,6 +370,17 @@ func (p *SchedulePlugin) AfterUnbind(ctx context.Context, path string) error {
 	p.drainPending(ctx)
 	return nil
 }
+
+// messageLimit is the largest scheduling message that is delivered or
+// mailed. It follows the configured size of an event (the server sets
+// MaxMessageBytes to it), so that an event a client is allowed to store can
+// always be sent, and is never below the default: a server with a small or
+// no object limit still sends what the default would.
+func messageLimit(configured int) int {
+	return max(configured, maxSchedulingMessageBytes)
+}
+
+func (p *SchedulePlugin) messageLimit() int { return messageLimit(p.MaxMessageBytes) }
 
 // statusPending is the SCHEDULE-STATUS a participant carries between the
 // object being stored and AfterWrite delivering their message. It is

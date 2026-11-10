@@ -90,6 +90,9 @@ type IMipPlugin struct {
 	// sender (MAIL FROM), so bounces return to the server and SPF aligns on the
 	// server's domain. Unless SendAsOrganizer is set it is also the From header.
 	SenderEmail string
+	// MaxMessageBytes is the largest message mailed; see messageLimit. Zero
+	// means the default.
+	MaxMessageBytes int
 	// SendAsOrganizer puts the scheduling sender's own address in the From
 	// header — the organizer for invitations (REQUEST/CANCEL), the replying
 	// attendee for replies (REPLY); always a local principal — while SenderEmail
@@ -456,7 +459,7 @@ func (p *IMipPlugin) deliverExternal(r *http.Request, msg *ical.Message, backgro
 	// METHOD). framedEmail strips CR/LF so a crafted event cannot inject extra
 	// headers (Bcc, a forged body) into the outgoing message.
 	body := ical.EncodeLenient(msg.Calendar)
-	if len(body) > maxSchedulingMessageBytes {
+	if len(body) > p.messageLimit() {
 		msg.ScheduleStatus = statusTooLarge
 		p.Metrics.IMipDelivery("too_large")
 		p.logDelivery("too_large", msg, nil)
@@ -782,6 +785,8 @@ func (p *IMipPlugin) writeBackStatus(ctx context.Context, a imipJob, status stri
 	}
 	p.WriteBack(ctx, a.ObjectPath, a.Method, attendee, status)
 }
+
+func (p *IMipPlugin) messageLimit() int { return messageLimit(p.MaxMessageBytes) }
 
 // jobPrincipal is the principal a queued send is keyed and counted under:
 // the owner of the calendar the scheduling object lives in. Not the logged-in

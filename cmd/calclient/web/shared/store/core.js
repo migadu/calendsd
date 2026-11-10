@@ -84,7 +84,7 @@ export function quotaProblem(res) {
 // does not send the figure with the refusal.
 const QUOTA_MESSAGES = {
   full: 'Your storage is full, so this could not be saved. Delete large items to free space.',
-  'too-large': 'This item is too large (limit 1 MB). Remove an attachment or use a smaller photo, then save again.',
+  'too-large': 'This item is too large for the server. Remove an attachment or use a smaller photo, then save again.',
 };
 
 export function friendly(status, fallback) {

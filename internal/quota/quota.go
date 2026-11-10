@@ -276,7 +276,9 @@ func ParseSize(s string) (int64, error) {
 			return 0, fmt.Errorf("%q is not a size (want a byte count, or a number with a K, M or G suffix)", s)
 		}
 		value = value*10 + int64(c-'0')
-		if value > 1<<50 {
+		// Checked against what the suffix leaves room for, so the product
+		// below cannot wrap into a wrong (or negative) byte count.
+		if value > (1<<60)/mult {
 			return 0, fmt.Errorf("%q is too large a size", s)
 		}
 	}

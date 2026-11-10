@@ -109,14 +109,15 @@ func (p *SchedulePlugin) scheduleLocalDelivery(r *http.Request, msg *ical.Messag
 	_, name := pathutil.Split(principalURI)
 	homePath := "calendars/" + name
 
-	// An event over the message limit is stored for its organizer but not
-	// sent: the same bound email delivery has (maxSchedulingMessageBytes),
-	// for the local case where each attendee would be handed a copy in
-	// their calendar and another in their inbox, neither held against a
-	// quota. Only an object stored before the size limit existed can be
-	// this large.
+	// An invitation over the message limit is stored for its organizer but
+	// not sent: the same bound email delivery has, for the local case where
+	// each attendee would be handed a copy in their calendar and another in
+	// their inbox, neither held against a quota. Only an object stored
+	// before the size limit existed can be this large. A CANCEL or a REPLY
+	// is delivered whatever its size: an attendee must not keep a live copy
+	// of an event because the event was too large to say it is cancelled.
 	encoded := ical.EncodeLenient(msg.Calendar)
-	if len(encoded) > maxSchedulingMessageBytes {
+	if msg.Method == "REQUEST" && len(encoded) > p.messageLimit() {
 		msg.ScheduleStatus = statusTooLargeLocal
 		return
 	}

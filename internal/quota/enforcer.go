@@ -79,6 +79,15 @@ type account struct {
 	// never been, or was told to forget.
 	loaded time.Time
 	usage  Usage
+	// forgets counts the Forget calls: a sum that was running across one
+	// must not stamp its answer current.
+	forgets int
+	// limit is the limit the last prepare read for this account, kept here
+	// so the decision that follows (admitPrepared, which may not query) is
+	// made against the same one, whatever happens to the limit cache in
+	// between. hasLimit is false until then and after a Forget.
+	limit    Limit
+	hasLimit bool
 	// pending are the writes admitted but not yet known to be stored or
 	// failed. A fresh sum may or may not include them, so they are added on
 	// top of it: counting one twice until the next sum errs toward
@@ -234,6 +243,7 @@ func (e *Enforcer) load(ctx context.Context, principalURI string, force bool) (*
 		return acc, nil
 	}
 	acc.querying = true
+	forgets := acc.forgets
 	e.mu.Unlock()
 
 	u, err := e.store.Usage(ctx, principalURI)
@@ -253,6 +263,12 @@ func (e *Enforcer) load(ctx context.Context, principalURI string, force bool) (*
 		e.accounts[principalURI] = acc
 	}
 	acc.usage, acc.loaded = u, e.now()
+	if acc.forgets != forgets {
+		// Forgotten while the query ran: the figures may predate what the
+		// Forget was about (a calendar deleted with everything in it).
+		// They serve this request, and the next one sums again.
+		acc.loaded = time.Time{}
+	}
 	acc.sums++
 	for r := range acc.pending {
 		acc.apply(r, 1)
@@ -274,11 +290,25 @@ func (a *account) fresh(now time.Time, ttl time.Duration) bool {
 	return !a.loaded.IsZero() && now.Before(a.loaded.Add(ttl))
 }
 
-// sweep drops the accounts that have expired and have nothing in flight.
-// Called with the lock held.
+// sweep makes room in a full accounts map: it drops the accounts that have
+// expired and have nothing in flight and, if that frees too little, a tenth
+// of the idle ones whether expired or not. Without the second step a server
+// with more active users than the map holds would scan all of it, under the
+// lock, on every request of a user not in it. A dropped account only costs
+// its next request a sum. Called with the lock held.
 func (e *Enforcer) sweep(now time.Time) {
+	idle := func(acc *account) bool { return len(acc.pending) == 0 && !acc.querying }
 	for principal, acc := range e.accounts {
-		if len(acc.pending) == 0 && !acc.querying && !acc.fresh(now, e.ttl) {
+		if idle(acc) && !acc.fresh(now, e.ttl) {
+			delete(e.accounts, principal)
+		}
+	}
+	room := maxAccounts - maxAccounts/10
+	for principal, acc := range e.accounts {
+		if len(e.accounts) <= room {
+			break
+		}
+		if idle(acc) {
 			delete(e.accounts, principal)
 		}
 	}
@@ -400,6 +430,7 @@ func (e *Enforcer) prepare(ctx context.Context, principalURI string, check func(
 		return err
 	}
 	e.mu.Lock()
+	acc.limit, acc.hasLimit = limit, true
 	stale := check(acc.usage, limit) != nil && !e.now().Before(acc.loaded.Add(refreshAfter))
 	e.mu.Unlock()
 	if stale {
@@ -426,8 +457,13 @@ func (e *Enforcer) admitPrepared(principalURI string, r *Reservation, check func
 			return nil, nil
 		}
 	} else {
+		// The limit prepare read, not the limit cache: that one is
+		// emptied when it fills up, and falling back to the default here
+		// would hold a user with an override to the wrong limit.
 		limit := Limit{MaxBytes: e.limits.MaxUserBytes, Source: FromDefault}
-		if entry, ok := e.limitsBy[principalURI]; ok {
+		if acc.hasLimit {
+			limit = acc.limit
+		} else if entry, ok := e.limitsBy[principalURI]; ok {
 			limit = entry.limit
 		}
 		if refusal := check(acc.usage, limit); refusal != nil {
@@ -481,9 +517,14 @@ func (e *Enforcer) addObject(ctx context.Context, c Collection, size int64, move
 				"This %s holds %d objects, and a %s may hold at most %d. Delete some of them, or use another %s.",
 				c.noun(), held, c.noun(), max, c.noun())}
 		}
-		if netZero || size <= overwritten {
+		if netZero {
 			return nil
 		}
+		// Held to the total as it will stand once what it overwrites is
+		// gone, exactly as the write that follows the removal is. There is
+		// no shortcut for a copy no larger than what it replaces: for an
+		// account over its limit that write would still be refused, after
+		// the destination had been removed for it.
 		return totalRefusal(u.Bytes-overwritten, size, limit)
 	})
 }
@@ -619,8 +660,11 @@ func (e *Enforcer) Forget(principalURI string) {
 	if acc := e.accounts[principalURI]; acc != nil {
 		// Not removed: writes in flight settle against it, and a sum in
 		// flight is about to fill it. Marked never-summed instead, so the
-		// next read sums again.
+		// next read sums again; the count tells a sum that is running now
+		// not to call its answer current.
 		acc.loaded = time.Time{}
+		acc.forgets++
+		acc.hasLimit = false
 	}
 }
 

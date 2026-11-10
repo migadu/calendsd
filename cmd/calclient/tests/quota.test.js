@@ -210,7 +210,7 @@ test('DavError carries a specific message for the two storage refusals', () => {
   const big = new DavError({ status: 403,
     text: errorBody('<max-resource-size xmlns="urn:ietf:params:xml:ns:carddav"/>') });
   assert.equal(big.quota, 'too-large');
-  assert.match(big.message, /^This item is too large \(limit 1 MB\)/);
+  assert.match(big.message, /^This item is too large for the server/);
 });
 
 test('DavError keeps the generic messages for everything else', () => {

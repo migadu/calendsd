@@ -535,8 +535,9 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 		srv.AddPlugin(push.NewPlugin(cfg.pushConfig(), cfg.pushStore(db)))
 	}
 	schedule := &caldav.SchedulePlugin{
-		ExpandGroups: cfg.ExpandGroups,
-		MaxAttendees: cfg.MaxAttendees,
+		ExpandGroups:    cfg.ExpandGroups,
+		MaxAttendees:    cfg.MaxAttendees,
+		MaxMessageBytes: int(cfg.StorageLimits().MaxEventBytes),
 		// Serialize SCHEDULE-STATUS write-backs cluster-wide (a Postgres advisory
 		// lock), so durable iMIP workers on additional nodes can't clobber one
 		// another's per-attendee patches.
@@ -579,6 +580,7 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 			SenderEmail:     cfg.IMipSender,
 			SendAsOrganizer: cfg.IMipSendAsOrganizer,
 			Metrics:         cfg.Metrics,
+			MaxMessageBytes: int(cfg.StorageLimits().MaxEventBytes),
 		}
 		if cfg.IMipSMTP != "" {
 			// The shared relay: server-originated mail and resource replies.

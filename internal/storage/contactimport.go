@@ -299,12 +299,19 @@ func (c *ContactImport) ImportPrincipal(ctx context.Context, req ImportRequest) 
 	}
 
 	// The storage limits, before anything is written. A re-run asks against
-	// the book it would write into; a first import has no book yet.
-	if reason, err := c.overLimits(ctx, tx, principalURI, res.BookID, req.Cards); err != nil {
-		return res, err
-	} else if reason != "" {
-		res.Action, res.Reason = ActionRefused, reason
-		return res, nil
+	// the book it would write into; a first import has no book yet. A run
+	// that will write nothing (same bundle as last time, the book since
+	// changed by its user: the token-refresh case below) is not asked: the
+	// cards the user deleted or shrank meanwhile would look like bytes the
+	// import adds, and it would be refused for doing nothing.
+	writesNothing := ledger != nil && ledger.Digest == req.Digest && res.SyncToken != ledger.SyncToken
+	if !writesNothing {
+		if reason, err := c.overLimits(ctx, tx, principalURI, res.BookID, req.Cards); err != nil {
+			return res, err
+		} else if reason != "" {
+			res.Action, res.Reason = ActionRefused, reason
+			return res, nil
+		}
 	}
 
 	if ledger == nil {
