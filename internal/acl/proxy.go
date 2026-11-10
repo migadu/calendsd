@@ -139,6 +139,11 @@ func (p *ProxyPrincipalNode) Owner() string {
 	return parent
 }
 
+// maxProxyMembers bounds a proxy group's member list. Each member is
+// looked up and inserted inside one transaction, and each one multiplies
+// what an expand-property REPORT over the group has to visit.
+const maxProxyMembers = 200
+
 // PrePropPatch implements dav.PrePropPatchHook for proxy principals: a write
 // of group-member-set is how a client (or the calendar owner) configures who
 // may act as their delegate.
@@ -150,7 +155,7 @@ func (p *Plugin) PrePropPatch(ctx context.Context, _ string, node dav.Node, pp *
 	name := xml.Name{Space: davxml.NSDav, Local: "group-member-set"}
 	pp.Handle([]xml.Name{name}, func(values map[xml.Name]any) (map[xml.Name]int, bool) {
 		members, err := p.parseHrefs(values[name])
-		if err != nil {
+		if err != nil || len(members) > maxProxyMembers {
 			return nil, false
 		}
 		if err := proxy.backend.SetGroupMemberSet(ctx, proxy.uri, members); err != nil {

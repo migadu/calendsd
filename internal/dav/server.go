@@ -454,7 +454,9 @@ func (s *Server) runPropFind(ctx context.Context, pf *PropFind, node Node) error
 			return err
 		}
 	}
-	// Late phase: node dead properties.
+	// Late phase: node dead properties. From here on values are stored
+	// ones and only fill in what is still unresolved.
+	pf.StoredOnly()
 	if props, ok := node.(PropNode); ok {
 		var want []xml.Name
 		if !pf.IsAllProps() {

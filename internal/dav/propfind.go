@@ -27,11 +27,21 @@ type PropFind struct {
 	// property may resolve to a 2xx status, so the late phases (node dead
 	// properties, property storage) cannot leak values past the gate.
 	denied bool
+	// stored latches when the property hooks are done and only stored
+	// values remain to be applied (node dead properties, then property
+	// storage): from then on Set only fills in what is still unresolved.
+	stored bool
+	// override lifts that for per-user values (see Override).
+	override bool
 }
 
 type propEntry struct {
 	status int
 	value  any
+	// computed marks a value a Handle callback produced: one the server
+	// derives from the node (resourcetype, owner, the principal's addresses),
+	// as opposed to one somebody stored.
+	computed bool
 }
 
 // allPropDefaults is the property set an allprop request expands to, the
@@ -124,16 +134,47 @@ func (pf *PropFind) Handle(name xml.Name, fn func() any) {
 	}
 	if e, requested := pf.result[name]; requested && e.status == 404 {
 		if v := fn(); v != nil {
-			pf.result[name] = propEntry{status: 200, value: v}
+			pf.result[name] = propEntry{status: 200, value: v, computed: true}
 		}
 	}
 }
 
+// StoredOnly marks the end of the property hooks: the values still to come
+// are stored ones (the node's own, then property storage), and each only
+// fills in a property nothing before it resolved, as in sabre/dav, whose
+// property storage reads only the properties still at 404.
+//
+// PROPPATCH stores any property nothing else claims. When stored values
+// replaced resolved ones, a user could store {DAV:}owner, {DAV:}resourcetype,
+// calendar-user-address-set or a principal's email-address on a node they
+// may write and have every reader of that node served the stored value
+// instead of the real one. Such a value is still accepted and stored, as
+// sabre/dav does; it is never served. A property a hook handles but has no
+// value for (its callback returned nil) counts as unresolved, and a stored
+// value does fill it.
+func (pf *PropFind) StoredOnly() { pf.stored = true }
+
+// Override runs fn with stored values allowed to replace other stored
+// values, though never a computed one. The per-user property plugin reads
+// through it: a delegate's own calendar-color has to win over the shared
+// one the calendar node supplied.
+func (pf *PropFind) Override(fn func() error) error {
+	pf.override = true
+	defer func() { pf.override = false }()
+	return fn()
+}
+
 // Set forces a property value and status. Unrequested properties are only
-// admitted for allprop requests.
+// admitted for allprop requests. After StoredOnly a 2xx value only fills an
+// unresolved property (see StoredOnly and Override).
 func (pf *PropFind) Set(name xml.Name, value any, status int) {
 	if pf.denied && status/100 == 2 {
 		return
+	}
+	if pf.stored && status/100 == 2 {
+		if e, known := pf.result[name]; known && e.status != 404 && (e.computed || !pf.override) {
+			return
+		}
 	}
 	if _, requested := pf.result[name]; !requested {
 		if !pf.allProps {

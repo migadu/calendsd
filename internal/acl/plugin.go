@@ -299,15 +299,29 @@ func (p *Plugin) principalPropertySearchReport(body []byte, path string, w http.
 	seen := map[string]bool{}
 	ms := &davxml.MultiStatus{}
 	for _, prefix := range prefixes {
-		matches, err := p.backendSearch(r.Context(), prefix, search, test)
+		// Directory results are scoped to the requester's own email domain,
+		// so the attendee-search UI cannot enumerate users of other domains
+		// by displayname/email substring (matches the domain scoping applied
+		// to PROPFIND child listings and free-busy).
+		matches, truncated, err := p.backendSearch(r.Context(), prefix, search, test)
 		if err != nil {
 			return err
 		}
-		// Scope directory results to the requester's own email domain, so the
-		// attendee-search UI cannot enumerate users of other domains by
-		// displayname/email substring (matches the domain scoping applied to
-		// PROPFIND child listings and free-busy).
-		matches = p.sameDomainPrincipals(r.Context(), matches)
+		if truncated {
+			// RFC 3744 §9.4: more matches than the server returns are
+			// reported as a 507 for the request URI, so a client knows the
+			// list is not complete.
+			ms.Responses = append(ms.Responses, davxml.Response{
+				Href:   p.server.Href(path),
+				Status: http.StatusInsufficientStorage,
+			})
+		}
+		// One read of the matches' stored properties, not one per match.
+		if len(matches) > 1 {
+			if err := p.server.PrefetchPaths(r.Context(), matches); err != nil {
+				return err
+			}
+		}
 		for _, principal := range matches {
 			if seen[principal] {
 				continue
@@ -323,17 +337,58 @@ func (p *Plugin) principalPropertySearchReport(body []byte, path string, w http.
 	return p.server.WriteMultiStatus(w, ms)
 }
 
-// backendSearch runs a principal search against the collection at prefix.
-func (p *Plugin) backendSearch(ctx context.Context, prefix string, search map[xml.Name]string, test string) ([]string, error) {
+// principalSearchLimit is the most principals one search returns to a
+// requester who is not an admin. A directory search feeds an autocomplete
+// list; nobody pages through it.
+const principalSearchLimit = 200
+
+// backendSearch runs a principal search against the collection at prefix
+// and returns what the requester may see of it: for anyone but an admin,
+// the matches in their own email domain (and themselves), at most
+// principalSearchLimit, with truncated saying there were more. A request
+// without a principal finds nothing.
+//
+// The scoping is the backend's when it can do it (ScopedSearcher). The
+// search string is the client's, and an empty or one-letter one matches
+// nearly every principal on the server; searching them all and then looking
+// each one up to drop the other domains let any user start a full scan plus
+// one query per account with a single small request.
+func (p *Plugin) backendSearch(ctx context.Context, prefix string, search map[xml.Name]string, test string) (matches []string, truncated bool, err error) {
 	node, err := p.server.Tree.NodeForPath(ctx, prefix)
 	if err != nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	searcher, ok := node.(PrincipalSearcher)
 	if !ok {
-		return nil, nil
+		return nil, false, nil
 	}
-	return searcher.SearchPrincipals(ctx, search, test)
+	current := dav.Principal(ctx)
+	if current == "" {
+		return nil, false, nil
+	}
+	if slices.Contains(p.AdminPrincipals, current) {
+		matches, err = searcher.SearchPrincipals(ctx, search, test)
+		return matches, false, err
+	}
+	// One more than the limit says whether there were more.
+	scopedOK := false
+	if scoped, ok := node.(ScopedPrincipalSearcher); ok {
+		scope := dav.ChildScope{Principal: current, Domain: p.principalEmailDomain(ctx, current)}
+		matches, scopedOK, err = scoped.SearchPrincipalsScoped(ctx, search, test, scope, principalSearchLimit+1)
+	}
+	if !scopedOK && err == nil {
+		if matches, err = searcher.SearchPrincipals(ctx, search, test); err == nil {
+			matches = p.sameDomainPrincipals(ctx, matches)
+			slices.Sort(matches)
+		}
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if len(matches) > principalSearchLimit {
+		return matches[:principalSearchLimit], true, nil
+	}
+	return matches, false, nil
 }
 
 // principalCollectionPrefixes returns the known principal collection paths.
@@ -400,7 +455,8 @@ func (p *Plugin) expandPropertyReport(body []byte, path string, w http.ResponseW
 	if d := r.Header.Get("Depth"); d == "1" {
 		depth = 1
 	}
-	responses, err := p.expandProperties(r.Context(), path, req.Property, depth, 0)
+	budget := maxExpandResponses
+	responses, err := p.expandProperties(r.Context(), path, req.Property, depth, 0, &budget)
 	if err != nil {
 		return err
 	}
@@ -414,11 +470,24 @@ func (p *Plugin) expandPropertyReport(body []byte, path string, w http.ResponseW
 // amount of work (audit 5.1). Real clients nest at most three deep.
 const maxExpandDepth = 8
 
+// maxExpandResponses bounds how many resources one expand-property REPORT
+// may expand in total, across all levels. The depth limit alone leaves the
+// fan-out open: a user controls the member lists of their own proxy groups,
+// can point them at each other, and each level then multiplies the work of
+// the one above. What real clients ask for is a few dozen resources. The
+// resources the request itself addresses (a Depth:1 listing) are not
+// counted, only what expanding their properties adds.
+const maxExpandResponses = 10000
+
 // expandProperties resolves one level of an expand-property REPORT. depth is
-// the request's Depth header; level is the nesting level of `requested`.
-func (p *Plugin) expandProperties(ctx context.Context, path string, requested []expandPropEntry, depth, level int) ([]davxml.Response, error) {
+// the request's Depth header; level is the nesting level of `requested`;
+// budget is what is left of maxExpandResponses for the whole report.
+func (p *Plugin) expandProperties(ctx context.Context, path string, requested []expandPropEntry, depth, level int, budget *int) ([]davxml.Response, error) {
 	if level > maxExpandDepth {
 		return nil, dav.ErrBadRequest("expand-property nests more than %d levels deep", maxExpandDepth)
+	}
+	if *budget <= 0 {
+		return nil, dav.ErrBadRequest("expand-property expands more than %d resources", maxExpandResponses)
 	}
 	var names []xml.Name
 	childReq := map[xml.Name][]expandPropEntry{}
@@ -432,6 +501,9 @@ func (p *Plugin) expandProperties(ctx context.Context, path string, requested []
 	responses, err := p.server.PropertiesForPath(ctx, path, names, depth)
 	if err != nil {
 		return nil, err
+	}
+	if level > 0 {
+		*budget -= len(responses)
 	}
 	for ri := range responses {
 		for pi := range responses[ri].Propstats {
@@ -451,7 +523,7 @@ func (p *Plugin) expandProperties(ctx context.Context, path string, requested []
 					if err != nil {
 						continue // not a resource on this server
 					}
-					sub, err := p.expandProperties(ctx, childPath, children, 0, level+1)
+					sub, err := p.expandProperties(ctx, childPath, children, 0, level+1, budget)
 					if err != nil {
 						// An href may point anywhere; one that resolves to
 						// nothing yields nothing for that href rather than
@@ -483,6 +555,15 @@ func (e expandPropEntry) xmlName() xml.Name {
 type PrincipalSearcher interface {
 	SearchPrincipals(ctx context.Context, search map[xml.Name]string, test string) ([]string, error)
 }
+
+// ScopedPrincipalSearcher is a PrincipalSearcher that may be able to scope
+// and bound a search itself (PrincipalCollection over a ScopedSearcher
+// backend); ok is false when it cannot, and the caller filters instead.
+type ScopedPrincipalSearcher interface {
+	SearchPrincipalsScoped(ctx context.Context, search map[xml.Name]string, test string, scope dav.ChildScope, limit int) (matches []string, ok bool, err error)
+}
+
+var _ ScopedPrincipalSearcher = (*PrincipalCollection)(nil)
 
 // proxyFor lists the user principals whose calendars this principal may act as
 // a proxy for: the parents of the proxy groups it belongs to. Backs the

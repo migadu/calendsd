@@ -479,13 +479,14 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin) (*dav.Server, au
 		}
 		srv.AddPlugin(&dav.TempFileFilterPlugin{DataDir: dir})
 	}
-	srv.AddPlugin(&acl.Plugin{
+	aclPlugin := &acl.Plugin{
 		AdminPrincipals:                   []string{"principals/admin"},
 		PrincipalsReadableByAuthenticated: cfg.PrincipalsReadable,
 		// Each owner's free-busy visibility decides who passes calendars'
 		// read-free-busy (docs/design/VAVAILABILITY-PLAN.md §10).
 		FreeBusyPolicy: calendars,
-	})
+	}
+	srv.AddPlugin(aclPlugin)
 	// AddVTimezones: bare IANA TZIDs (calweb writes them) get the VTIMEZONE
 	// RFC 5545 requires.
 	srv.AddPlugin(&caldav.Plugin{AddVTimezones: true, MaxAttendees: cfg.MaxAttendees})
@@ -578,6 +579,11 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin) (*dav.Server, au
 				{Space: "http://apple.com/ns/ical/", Local: "calendar-order"},
 			},
 			Exempt: []string{"principals/admin"},
+			// Without this the plugin fails closed and refuses a read-write
+			// delegate's shared property writes along with a read-only one's.
+			MayWriteShared: func(ctx context.Context, path string) bool {
+				return aclPlugin.CheckPrivileges(ctx, path, "{DAV:}write-content") == nil
+			},
 		})
 	}
 	if cfg.Browser {

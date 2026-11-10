@@ -74,7 +74,7 @@ func (p *PerUserPropsPlugin) PropFindLate(pf *PropFind, node Node) error {
 	if perUser == "" {
 		return nil
 	}
-	return p.Backend.PropFind(ctx, perUser, pf)
+	return pf.Override(func() error { return p.Backend.PropFind(ctx, perUser, pf) })
 }
 
 // PrePropPatch implements PrePropPatchHook: for a non-owner it claims the

@@ -41,6 +41,15 @@ type Backend interface {
 	SearchPrincipals(ctx context.Context, prefix string, search map[xml.Name]string, test string) ([]string, error)
 }
 
+// ScopedSearcher is implemented by backends that can run SearchPrincipals
+// for one requester in one query (storage.Principals): the matches in the
+// scope's email domain plus the requester itself, at most limit of them in
+// URI order. Without it the plugin searches every principal and filters the
+// result, one lookup per match.
+type ScopedSearcher interface {
+	SearchPrincipalsScoped(ctx context.Context, prefix string, search map[xml.Name]string, test string, scope dav.ChildScope, limit int) ([]string, error)
+}
+
 // MemoryBackend is an in-memory principal backend, used by tests and the
 // corpus runner.
 // DomainLister is implemented by backends that can list the principals of an

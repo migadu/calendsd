@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/migadu/calendsd/internal/acl"
+	"github.com/migadu/calendsd/internal/dav"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/metrics"
 )
@@ -197,18 +198,57 @@ var searchColumns = map[xml.Name]string{
 // SearchPrincipals implements a substring search over the searchable
 // principal columns.
 func (p *Principals) SearchPrincipals(ctx context.Context, prefix string, search map[xml.Name]string, test string) ([]string, error) {
-	if len(search) == 0 {
+	where, args, ok := searchWhere(prefix, search, test)
+	if !ok {
 		return nil, nil
 	}
+	return p.searchURIs(ctx, "SELECT uri FROM principals WHERE "+where, args)
+}
+
+// SearchPrincipalsScoped is SearchPrincipals for one requester: only the
+// matches in scope's email domain (acl.EmailDomain's rule, as in
+// PrincipalsByPrefixInDomain) and the requester itself, at most limit in URI
+// order. Implements acl.ScopedSearcher, so a directory search costs one
+// bounded query however broad its search string is.
+func (p *Principals) SearchPrincipalsScoped(ctx context.Context, prefix string, search map[xml.Name]string, test string, scope dav.ChildScope, limit int) ([]string, error) {
+	where, args, ok := searchWhere(prefix, search, test)
+	if !ok {
+		return nil, nil
+	}
+	args = append(args, scope.Principal)
+	visible := "uri = $" + strconv.Itoa(len(args))
+	if scope.Domain != "" {
+		args = append(args, strings.ToLower(scope.Domain))
+		visible = "(" + visible + " OR (email LIKE '%@_%' AND lower(split_part(email, '@', -1)) = $" +
+			strconv.Itoa(len(args)) + "))"
+	}
+	// Only the principals directly under prefix: the proxy sub-principals
+	// below them are not people, and the unscoped search's callers drop
+	// them when they filter by domain.
+	_, deeper := prefixBounds(prefix)
+	args = append(args, deeper)
+	direct := "uri NOT LIKE $" + strconv.Itoa(len(args)) + ` ESCAPE '\'`
+	args = append(args, limit)
+	return p.searchURIs(ctx, "SELECT uri FROM principals WHERE "+where+" AND "+direct+" AND "+visible+
+		" ORDER BY uri LIMIT $"+strconv.Itoa(len(args)), args)
+}
+
+// searchWhere builds the WHERE condition of a principal search and its
+// arguments; ok is false when the search can match nothing.
+func searchWhere(prefix string, search map[xml.Name]string, test string) (where string, args []any, ok bool) {
+	if len(search) == 0 {
+		return "", nil, false
+	}
 	var clauses []string
-	args := []any{prefix + "/%"}
+	under, _ := prefixBounds(prefix)
+	args = []any{under}
 	for name, needle := range search {
-		col, ok := searchColumns[name]
-		if !ok {
+		col, known := searchColumns[name]
+		if !known {
 			// Unknown property never matches: allof → no rows, anyof →
 			// this term contributes nothing.
 			if test != "anyof" {
-				return nil, nil
+				return "", nil, false
 			}
 			continue
 		}
@@ -216,14 +256,17 @@ func (p *Principals) SearchPrincipals(ctx context.Context, prefix string, search
 		clauses = append(clauses, "lower("+col+") LIKE $"+strconv.Itoa(len(args)))
 	}
 	if len(clauses) == 0 {
-		return nil, nil
+		return "", nil, false
 	}
 	joiner := " AND "
 	if test == "anyof" {
 		joiner = " OR "
 	}
-	rows, err := p.DB.QueryContext(ctx,
-		"SELECT uri FROM principals WHERE uri LIKE $1 AND ("+strings.Join(clauses, joiner)+")", args...)
+	return `uri LIKE $1 ESCAPE '\' AND (` + strings.Join(clauses, joiner) + ")", args, true
+}
+
+func (p *Principals) searchURIs(ctx context.Context, query string, args []any) ([]string, error) {
+	rows, err := p.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

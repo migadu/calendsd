@@ -228,6 +228,17 @@ func (c *PrincipalCollection) CreateDirectory(context.Context, string) error {
 	return dav.ErrForbidden("Permission denied to create directory")
 }
 
+// SearchPrincipalsScoped is SearchPrincipals for one requester; ok is false
+// when the backend cannot scope the search itself.
+func (c *PrincipalCollection) SearchPrincipalsScoped(ctx context.Context, search map[xml.Name]string, test string, scope dav.ChildScope, limit int) (matches []string, ok bool, err error) {
+	scoped, ok := c.backend.(ScopedSearcher)
+	if !ok {
+		return nil, false, nil
+	}
+	matches, err = scoped.SearchPrincipalsScoped(ctx, c.prefix, search, test, scope, limit)
+	return matches, true, err
+}
+
 // SearchPrincipals implements PrincipalSearcher via the backend.
 func (c *PrincipalCollection) SearchPrincipals(ctx context.Context, search map[xml.Name]string, test string) ([]string, error) {
 	return c.backend.SearchPrincipals(ctx, c.prefix, search, test)
