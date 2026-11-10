@@ -198,6 +198,19 @@ type TaggedURIGate interface {
 	MayReadTaggedURI(ctx context.Context, path string) bool
 }
 
+// Concealer is implemented by the plugin that decides whether a resource
+// must look absent to the current principal (the ACL plugin: a resource of
+// another email domain the principal holds no privilege on). Concealed
+// returns the error to answer with, the one a path that does not exist
+// would get, or nil.
+//
+// Refusing such a request with 403 told the requester the resource exists:
+// an account, a calendar, an event by its name. Listings never showed them,
+// but asking for one by path did.
+type Concealer interface {
+	Concealed(ctx context.Context, path string) error
+}
+
 // ListingGate is implemented by the plugin that decides whether the current
 // principal may see what a collection contains (the ACL plugin: {DAV:}read
 // on it). PROPFIND is not refused on a node the principal cannot read; its

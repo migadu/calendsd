@@ -165,3 +165,34 @@ func TestDelegatesAreScopedToTheOwnersDomain(t *testing.T) {
 		t.Errorf("admin refused:\n%s", body)
 	}
 }
+
+// A principal of another email domain looks absent to a stranger, but not
+// to the owner's delegate, who has to do with it whatever the domain.
+func TestConcealedPrincipalIsVisibleToItsDelegate(t *testing.T) {
+	const group = "principals/user1/calendar-proxy-read"
+	backend := &acl.MemoryBackend{
+		Principals: []acl.Principal{
+			withEmail("principals/user1", "user1@example.org"),
+			withEmail("principals/delegate", "delegate@elsewhere.example"),
+			withEmail("principals/stranger", "stranger@elsewhere.example"),
+			{URI: group},
+		},
+		Groups: map[string][]string{group: {"principals/delegate"}},
+	}
+	const body = `<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>`
+	for _, path := range []string{"/principals/user1/", "/" + group + "/"} {
+		if rec := do(t, proxyServer(t, backend, "principals/stranger"), "PROPFIND", path, body); rec.Code != 404 {
+			t.Errorf("stranger PROPFIND %s = %d, want 404", path, rec.Code)
+		}
+		if rec := do(t, proxyServer(t, backend, "principals/delegate"), "PROPFIND", path, body); rec.Code != 207 {
+			t.Errorf("delegate PROPFIND %s = %d, want 207: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	// The stranger gets the same words for it as for a principal that is
+	// not there.
+	hidden := do(t, proxyServer(t, backend, "principals/stranger"), "PROPFIND", "/principals/user1/", body).Body.String()
+	missing := do(t, proxyServer(t, backend, "principals/stranger"), "PROPFIND", "/principals/nobody/", body).Body.String()
+	if strings.ReplaceAll(hidden, "user1", "X") != strings.ReplaceAll(missing, "nobody", "X") {
+		t.Errorf("a concealed principal and a missing one are answered differently:\n%s\n---\n%s", hidden, missing)
+	}
+}

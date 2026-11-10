@@ -319,6 +319,11 @@ func (p *Plugin) principalEmailDomain(ctx context.Context, principalPath string)
 // CheckPrivileges verifies the current principal holds every listed
 // privilege on path, and returns an error naming the missing ones otherwise.
 func (p *Plugin) CheckPrivileges(ctx context.Context, path string, privileges ...string) error {
+	// Every caller that is refused here would otherwise tell the requester
+	// the path exists; one that must look absent is answered as absent.
+	if err := p.Concealed(ctx, path); err != nil {
+		return err
+	}
 	node, err := p.server.Tree.NodeForPath(ctx, path)
 	if err != nil {
 		return err
@@ -358,6 +363,11 @@ func (p *Plugin) BeforeMethod(w http.ResponseWriter, r *http.Request) (bool, err
 	path, err := p.server.Path(r)
 	if err != nil {
 		return true, nil // URI errors surface in the method handler
+	}
+	// A resource of another domain the requester has nothing to do with is
+	// answered as if it were not there, whatever the method.
+	if err := p.Concealed(ctx, path); err != nil {
+		return false, err
 	}
 	exists, err := p.server.Tree.NodeExists(ctx, path)
 	if err != nil {
@@ -422,9 +432,16 @@ func (p *Plugin) BeforeMethod(w http.ResponseWriter, r *http.Request) (bool, err
 			return true, nil // handler reports the bad destination
 		}
 		destParent, _ := pathutil.Split(dest)
+		// A concealed destination is answered as one that does not exist
+		// is: the checks below fail on its collection the same way, and a
+		// concealed node at the destination is not there to be replaced.
+		if err := p.Concealed(ctx, destParent); err != nil {
+			return false, err
+		}
+		destConcealed := p.Concealed(ctx, dest) != nil
 		if destExists, err := p.server.Tree.NodeExists(ctx, dest); err != nil {
 			return false, err
-		} else if destExists {
+		} else if destExists && !destConcealed {
 			if ok, err := check(destParent, "{DAV:}unbind"); !ok {
 				return ok, err
 			}

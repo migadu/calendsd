@@ -18,7 +18,7 @@ func TestMultigetOfUnreadableCalendarReadsNoPayload(t *testing.T) {
 	db, qlog := storagetest.NewLoggedDB(t, "calserver_b_multiget_unreadable")
 	metaCalendar(t, db, 3)
 	mustExec(t, db, `INSERT INTO principals (uri, email, displayname) VALUES
-		('principals/carol', 'carol@elsewhere.example', 'Carol')`)
+		('principals/carol', 'carol@example.org', 'Carol')`)
 	body := `<?xml version="1.0"?><c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">` +
 		`<d:prop><d:getetag/><c:calendar-data/></d:prop>` +
 		`<d:href>/calendars/bob/default/ev0.ics</d:href><d:href>/calendars/bob/default/ev1.ics</d:href>` +

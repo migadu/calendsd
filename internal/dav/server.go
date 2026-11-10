@@ -343,6 +343,12 @@ func (s *Server) PropertiesForPath(ctx context.Context, path string, names []xml
 	}
 	path = strings.Trim(path, "/")
 
+	// Everything that answers for a path by its properties comes through
+	// here (PROPFIND, the multiget and sync reports, expand-property), so
+	// this is where a concealed resource turns into a missing one for them.
+	if err := s.Concealed(ctx, path); err != nil {
+		return nil, err
+	}
 	node, err := s.Tree.NodeForPath(ctx, path)
 	if err != nil {
 		return nil, err
@@ -393,6 +399,17 @@ func (s *Server) PropertiesForPath(ctx context.Context, path string, names []xml
 		out = append(out, resp)
 	}
 	return out, nil
+}
+
+// Concealed returns the not-found error to answer with when a Concealer
+// says path must look absent to the current principal, or nil.
+func (s *Server) Concealed(ctx context.Context, path string) error {
+	for c := range Hooks[Concealer](s) {
+		if err := c.Concealed(ctx, path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // mayListChildren reports whether every ListingGate lets the current

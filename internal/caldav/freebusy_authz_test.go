@@ -123,7 +123,8 @@ func TestFreeBusyOwnerSelfProbe(t *testing.T) {
 }
 
 // TestFreeBusyQueryReportCrossDomain: the free-busy-query REPORT on a foreign
-// calendar stays denied for a cross-domain user.
+// calendar stays denied for a cross-domain user, who is told the calendar
+// does not exist rather than that they may not read it.
 func TestFreeBusyQueryReportCrossDomain(t *testing.T) {
 	srv := freeBusyServer("principals/user3")
 
@@ -136,8 +137,8 @@ func TestFreeBusyQueryReportCrossDomain(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 
-	if w.Code != 403 {
-		t.Fatalf("cross-domain free-busy-query = %d, want 403:\n%s", w.Code, w.Body.String())
+	if w.Code != 404 {
+		t.Fatalf("cross-domain free-busy-query = %d, want 404:\n%s", w.Code, w.Body.String())
 	}
 }
 

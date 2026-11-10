@@ -491,6 +491,15 @@ func (p *Plugin) resolveObjectRefs(ctx context.Context, refs []objectRef) {
 		byParent[parent] = append(byParent[parent], i)
 	}
 	for _, parent := range parents {
+		// The objects of a calendar concealed from the requester are
+		// answered like ones that do not exist.
+		if p.server.Concealed(ctx, parent) != nil {
+			for _, i := range byParent[parent] {
+				refs[i].node = nil
+				refs[i].path, refs[i].href = "", p.server.Href(refs[i].path)
+			}
+			continue
+		}
 		node, err := p.server.Tree.NodeForPath(ctx, parent)
 		if err != nil {
 			continue

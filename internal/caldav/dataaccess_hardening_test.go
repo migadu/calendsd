@@ -387,7 +387,8 @@ func TestMultigetDoesNotLoadUnreadableCalendars(t *testing.T) {
 		"/calendars/user1/default/busy.ics", "/calendars/user1/default/missing.ics")
 
 	backend.payloadReads = 0
-	w := davRequest(t, hardeningServer(backend, "principals/user3"), "REPORT", "/calendars/user3/", body, "Depth", "1")
+	// user2 is a colleague of user1's: the calendar is refused, not hidden.
+	w := davRequest(t, hardeningServer(backend, "principals/user2"), "REPORT", "/calendars/user2/", body, "Depth", "1")
 	if w.Code != 207 {
 		t.Fatalf("REPORT = %d:\n%s", w.Code, w.Body.String())
 	}
@@ -411,6 +412,16 @@ func TestMultigetDoesNotLoadUnreadableCalendars(t *testing.T) {
 	}
 	if backend.payloadReads != 0 {
 		t.Errorf("the multiget read %d payloads from a calendar its user may not read, want 0", backend.payloadReads)
+	}
+
+	// To user3, of another domain, the calendar does not exist: both are
+	// 404 and nothing is read.
+	w = davRequest(t, hardeningServer(backend, "principals/user3"), "REPORT", "/calendars/user3/", body, "Depth", "1")
+	if out := w.Body.String(); w.Code != 207 || strings.Contains(out, "403") || strings.Count(out, "404 Not Found") != 2 {
+		t.Errorf("cross-domain multiget = %d, want both hrefs 404:\n%s", w.Code, out)
+	}
+	if backend.payloadReads != 0 {
+		t.Errorf("the cross-domain multiget read %d payloads, want 0", backend.payloadReads)
 	}
 
 	// The owner's multiget of the same hrefs is served, payload and all.

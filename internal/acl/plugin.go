@@ -329,6 +329,10 @@ func (p *Plugin) principalPropertySearchReport(body []byte, path string, w http.
 			seen[principal] = true
 			responses, err := p.server.PropertiesForPath(r.Context(), principal, props, 0)
 			if err != nil {
+				// Gone since the search, or not to be seen: left out.
+				if dav.IsNotFound(err) {
+					continue
+				}
 				return err
 			}
 			ms.Responses = append(ms.Responses, responses...)
@@ -677,6 +681,9 @@ func (p *Plugin) principalMatchReport(body []byte, path string, w http.ResponseW
 			}
 			responses, err := p.server.PropertiesForPath(r.Context(), match, names, 0)
 			if err != nil {
+				if dav.IsNotFound(err) {
+					continue
+				}
 				return err
 			}
 			ms.Responses = append(ms.Responses, responses...)
@@ -750,6 +757,11 @@ func (p *Plugin) aclPrincipalPropSetReport(body []byte, path string, w http.Resp
 	for _, principal := range principals {
 		responses, err := p.server.PropertiesForPath(r.Context(), principal, names, 0)
 		if err != nil {
+			// A principal the ACL names but the requester may not see
+			// (or one that is gone) is left out, not the report failed.
+			if dav.IsNotFound(err) {
+				continue
+			}
 			return err
 		}
 		ms.Responses = append(ms.Responses, responses...)
