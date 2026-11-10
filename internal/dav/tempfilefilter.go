@@ -39,16 +39,20 @@ type TempFileFilterPlugin struct {
 	// defaultTempFilePatterns.
 	Patterns []*regexp.Regexp
 
-	mu    sync.Mutex
-	usage *tempUsage // nil until first counted; see reserve
+	mu      sync.Mutex
+	usage   *tempUsage            // nil until first counted; see reserve
+	byOwner map[string]*tempUsage // per principal, counted with usage
 }
 
 // Limits on what the scratch directory may hold, so the filter cannot be used
-// to fill the disk: per file, in total, and by count.
+// to fill the disk: per file, in total, and by count. The per-principal
+// limits keep one user from using up the area for everyone else.
 const (
-	maxTempFileSize  = 10 << 20
-	maxTempDirBytes  = 256 << 20
-	maxTempFileCount = 10000
+	maxTempFileSize   = 10 << 20
+	maxTempDirBytes   = 256 << 20
+	maxTempFileCount  = 10000
+	maxTempOwnerBytes = 32 << 20
+	maxTempOwnerFiles = 500
 )
 
 type tempUsage struct {
@@ -96,7 +100,7 @@ func (p *TempFileFilterPlugin) BeforeMethod(w http.ResponseWriter, r *http.Reque
 		// A malformed path is not ours to answer; let normal handling report it.
 		return true, nil
 	}
-	loc, ok := p.tempLocation(Principal(r.Context()), reqPath)
+	loc, owner, ok := p.tempLocation(Principal(r.Context()), reqPath)
 	if !ok {
 		return true, nil
 	}
@@ -111,9 +115,9 @@ func (p *TempFileFilterPlugin) BeforeMethod(w http.ResponseWriter, r *http.Reque
 	case "GET":
 		return p.get(w, loc)
 	case "PUT":
-		return p.put(w, r, loc)
+		return p.put(w, r, loc, owner)
 	case "DELETE":
-		return p.delete(w, loc)
+		return p.delete(w, loc, owner)
 	case "PROPFIND":
 		return p.propfind(w, reqPath, loc)
 	}
@@ -130,14 +134,40 @@ func (p *TempFileFilterPlugin) mayBind(r *http.Request, reqPath string) bool {
 	return true
 }
 
+// tempOwner is the tag a principal's files carry in their name, so usage can
+// be counted per principal from the directory alone.
+func tempOwner(principal string) string {
+	sum := md5.Sum([]byte(principal))
+	return hex.EncodeToString(sum[:8])
+}
+
+// ownerOfTempFile returns the owner tag of a scratch file name, or "" for a
+// name without one (a file written before names carried it). Only the
+// recount from disk needs it; requests carry the tag from tempLocation.
+func ownerOfTempFile(name string) string {
+	rest, ok := strings.CutPrefix(name, "calserver_")
+	if !ok {
+		return ""
+	}
+	owner, _, ok := strings.Cut(rest, "_")
+	if !ok {
+		return ""
+	}
+	return owner
+}
+
 // tempLocation returns the on-disk path for a request path whose basename
 // matches a temporary-file pattern, keyed by md5 of the principal and the full
 // path, so the same junk name in different collections or from different users
-// does not collide.
-func (p *TempFileFilterPlugin) tempLocation(principal, reqPath string) (string, bool) {
+// does not collide. The name also carries the principal's owner tag, which
+// is returned for the usage accounting.
+//
+// A file written before names carried the tag is still found under its old
+// name, and accounted to the untagged owner "", until it is deleted.
+func (p *TempFileFilterPlugin) tempLocation(principal, reqPath string) (loc, owner string, ok bool) {
 	base := path.Base(reqPath)
 	if base == "." || base == "/" || base == "" {
-		return "", false
+		return "", "", false
 	}
 	matched := false
 	for _, re := range p.Patterns {
@@ -147,10 +177,19 @@ func (p *TempFileFilterPlugin) tempLocation(principal, reqPath string) (string, 
 		}
 	}
 	if !matched {
-		return "", false
+		return "", "", false
 	}
 	sum := md5.Sum([]byte(principal + "\x00" + reqPath))
-	return filepath.Join(p.DataDir, "calserver_"+hex.EncodeToString(sum[:])+".tempfile"), true
+	key := hex.EncodeToString(sum[:]) + ".tempfile"
+	owner = tempOwner(principal)
+	loc = filepath.Join(p.DataDir, "calserver_"+owner+"_"+key)
+	if _, err := os.Stat(loc); os.IsNotExist(err) {
+		legacy := filepath.Join(p.DataDir, "calserver_"+key)
+		if _, err := os.Stat(legacy); err == nil {
+			return legacy, "", true
+		}
+	}
+	return loc, owner, true
 }
 
 func (p *TempFileFilterPlugin) get(w http.ResponseWriter, loc string) (bool, error) {
@@ -175,10 +214,16 @@ func (p *TempFileFilterPlugin) get(w http.ResponseWriter, loc string) (bool, err
 	return false, err
 }
 
-func (p *TempFileFilterPlugin) put(w http.ResponseWriter, r *http.Request, loc string) (bool, error) {
+func (p *TempFileFilterPlugin) put(w http.ResponseWriter, r *http.Request, loc, owner string) (bool, error) {
 	if err := os.MkdirAll(p.DataDir, 0o700); err != nil {
 		return false, err
 	}
+	// This hook runs before the server reserves memory for the body.
+	unreserve, err := p.server.reserveBody(r, maxTempFileSize)
+	if err != nil {
+		return false, err
+	}
+	defer unreserve()
 	_, statErr := os.Stat(loc)
 	newFile := os.IsNotExist(statErr)
 	if !newFile {
@@ -204,11 +249,11 @@ func (p *TempFileFilterPlugin) put(w http.ResponseWriter, r *http.Request, loc s
 			oldSize = info.Size()
 		}
 	}
-	if err := p.reserve(int64(len(body))-oldSize, boolToInt(newFile)); err != nil {
+	if err := p.reserve(owner, int64(len(body))-oldSize, boolToInt(newFile)); err != nil {
 		return false, err
 	}
 	if err := os.WriteFile(loc, body, 0o600); err != nil {
-		p.release(int64(len(body))-oldSize, boolToInt(newFile))
+		p.release(owner, int64(len(body))-oldSize, boolToInt(newFile))
 		return false, err
 	}
 	w.Header().Set("X-Sabre-Temp", "true")
@@ -220,7 +265,7 @@ func (p *TempFileFilterPlugin) put(w http.ResponseWriter, r *http.Request, loc s
 	return false, nil
 }
 
-func (p *TempFileFilterPlugin) delete(w http.ResponseWriter, loc string) (bool, error) {
+func (p *TempFileFilterPlugin) delete(w http.ResponseWriter, loc, owner string) (bool, error) {
 	if _, err := os.Stat(loc); os.IsNotExist(err) {
 		return true, nil // never written: fall through to a normal 404
 	}
@@ -231,7 +276,7 @@ func (p *TempFileFilterPlugin) delete(w http.ResponseWriter, loc string) (bool, 
 	if err := os.Remove(loc); err != nil {
 		return false, err
 	}
-	p.release(info.Size(), 1)
+	p.release(owner, info.Size(), 1)
 	w.Header().Set("X-Sabre-Temp", "true")
 	w.WriteHeader(http.StatusNoContent)
 	return false, nil
@@ -265,56 +310,90 @@ func (p *TempFileFilterPlugin) propfind(w http.ResponseWriter, reqPath, loc stri
 	return false, p.server.WriteMultiStatus(w, &davxml.MultiStatus{Responses: []davxml.Response{resp}})
 }
 
-// reserve accounts for a write of delta bytes and newFiles files, refusing it
-// with 507 when the directory would exceed its limits. Usage is counted once
-// from disk and tracked in memory after that; files an external sweep removes
-// are noticed by recounting before a write is refused.
-func (p *TempFileFilterPlugin) reserve(delta int64, newFiles int) error {
+// reserve accounts for a write of delta bytes and newFiles files by owner,
+// refusing it with 507 when the directory or the owner's share of it would
+// exceed its limits. Usage is counted once from disk and tracked in memory
+// after that; files an external sweep removes are noticed by recounting
+// before a write is refused.
+func (p *TempFileFilterPlugin) reserve(owner string, delta int64, newFiles int) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	fits := func() bool {
-		return p.usage.bytes+delta <= maxTempDirBytes && p.usage.files+newFiles <= maxTempFileCount
+		own := p.byOwner[owner]
+		if own == nil {
+			own = &tempUsage{}
+		}
+		return p.usage.bytes+delta <= maxTempDirBytes && p.usage.files+newFiles <= maxTempFileCount &&
+			own.bytes+delta <= maxTempOwnerBytes && own.files+newFiles <= maxTempOwnerFiles
 	}
 	if p.usage == nil || !fits() {
-		usage, err := p.countUsage()
-		if err != nil {
+		if err := p.countUsage(); err != nil {
 			return err
 		}
-		p.usage = usage
 	}
 	if !fits() {
 		return &Error{Status: http.StatusInsufficientStorage, Message: "The temporary file area is full"}
 	}
 	p.usage.bytes += delta
 	p.usage.files += newFiles
+	if p.byOwner == nil {
+		p.byOwner = map[string]*tempUsage{}
+	}
+	own := p.byOwner[owner]
+	if own == nil {
+		own = &tempUsage{}
+		p.byOwner[owner] = own
+	}
+	own.bytes += delta
+	own.files += newFiles
 	return nil
 }
 
-func (p *TempFileFilterPlugin) release(bytes int64, files int) {
+func (p *TempFileFilterPlugin) release(owner string, bytes int64, files int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.usage != nil {
-		p.usage.bytes -= bytes
-		p.usage.files -= files
+	if p.usage == nil {
+		return
+	}
+	p.usage.bytes -= bytes
+	p.usage.files -= files
+	if own := p.byOwner[owner]; own != nil {
+		own.bytes -= bytes
+		own.files -= files
+		if own.files <= 0 && own.bytes <= 0 {
+			delete(p.byOwner, owner)
+		}
 	}
 }
 
-func (p *TempFileFilterPlugin) countUsage() (*tempUsage, error) {
+// countUsage recounts the directory into usage and byOwner; mu is held.
+func (p *TempFileFilterPlugin) countUsage() error {
 	entries, err := os.ReadDir(p.DataDir)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	usage := &tempUsage{}
+	usage, byOwner := &tempUsage{}, map[string]*tempUsage{}
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name(), "calserver_") || !strings.HasSuffix(e.Name(), ".tempfile") {
 			continue
 		}
-		if info, err := e.Info(); err == nil {
-			usage.bytes += info.Size()
-			usage.files++
+		info, err := e.Info()
+		if err != nil {
+			continue
 		}
+		usage.bytes += info.Size()
+		usage.files++
+		owner := ownerOfTempFile(e.Name())
+		own := byOwner[owner]
+		if own == nil {
+			own = &tempUsage{}
+			byOwner[owner] = own
+		}
+		own.bytes += info.Size()
+		own.files++
 	}
-	return usage, nil
+	p.usage, p.byOwner = usage, byOwner
+	return nil
 }
 
 func boolToInt(b bool) int {

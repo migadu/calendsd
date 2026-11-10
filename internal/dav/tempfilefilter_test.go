@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -127,12 +128,12 @@ func TestTempFileMatch(t *testing.T) {
 	}
 	normal := []string{"event.ics", "contact.vcf", "calendars/admin/", "foo.swp", "DS_Store"}
 	for _, path := range temp {
-		if _, ok := p.tempLocation("principals/a", path); !ok {
+		if _, _, ok := p.tempLocation("principals/a", path); !ok {
 			t.Errorf("tempLocation(%q) = not-temp, want temp", path)
 		}
 	}
 	for _, path := range normal {
-		if _, ok := p.tempLocation("principals/a", path); ok {
+		if _, _, ok := p.tempLocation("principals/a", path); ok {
 			t.Errorf("tempLocation(%q) = temp, want not-temp", path)
 		}
 	}
@@ -162,8 +163,8 @@ func TestTempFileFilterRequiresBind(t *testing.T) {
 func TestTempFilesArePerPrincipal(t *testing.T) {
 	p := &TempFileFilterPlugin{DataDir: t.TempDir()}
 	p.Init(NewServer("/", testRoot()))
-	a, _ := p.tempLocation("principals/a", "calendars/a/._x")
-	b, _ := p.tempLocation("principals/b", "calendars/a/._x")
+	a, _, _ := p.tempLocation("principals/a", "calendars/a/._x")
+	b, _, _ := p.tempLocation("principals/b", "calendars/a/._x")
 	if a == b {
 		t.Errorf("principals a and b share temp file %s", a)
 	}
@@ -185,10 +186,72 @@ func TestTempFileFilterLimits(t *testing.T) {
 	if rec := do(t, s, "PUT", "/calendars/admin/._a", "x", nil); rec.Code != http.StatusCreated {
 		t.Fatalf("PUT after a stale-full count = %d, want 201 (recount)", rec.Code)
 	}
-	if err := p.reserve(maxTempDirBytes, 1); err == nil {
+	if err := p.reserve("o", maxTempDirBytes, 1); err == nil {
 		t.Error("reserve past the byte cap succeeded")
 	}
-	if err := p.reserve(0, maxTempFileCount); err == nil {
+	if err := p.reserve("o", 0, maxTempFileCount); err == nil {
 		t.Error("reserve past the file cap succeeded")
+	}
+}
+
+// One principal cannot use up the scratch area for everyone else.
+func TestTempFileFilterPerPrincipalLimits(t *testing.T) {
+	s := newTempFilterServer(t)
+	var p *TempFileFilterPlugin
+	for _, plugin := range s.Plugins() {
+		if tp, ok := plugin.(*TempFileFilterPlugin); ok {
+			p = tp
+		}
+	}
+	// The test server has no auth plugin, so every request is principal "".
+	full := strings.Repeat("x", maxTempFileSize)
+	for i := 0; i < maxTempOwnerBytes/maxTempFileSize; i++ {
+		if rec := do(t, s, "PUT", "/calendars/admin/._"+string(rune('a'+i)), full, nil); rec.Code != http.StatusCreated {
+			t.Fatalf("PUT %d within the principal's share = %d, want 201", i, rec.Code)
+		}
+	}
+	if rec := do(t, s, "PUT", "/calendars/admin/._z", full, nil); rec.Code != http.StatusInsufficientStorage {
+		t.Errorf("PUT past the principal's share = %d, want 507", rec.Code)
+	}
+	if err := p.reserve(tempOwner("principals/b"), maxTempFileSize, 1); err != nil {
+		t.Errorf("another principal refused while the area has room: %v", err)
+	}
+	// Deleting gives the share back.
+	if rec := do(t, s, "DELETE", "/calendars/admin/._a", "", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d", rec.Code)
+	}
+	if rec := do(t, s, "PUT", "/calendars/admin/._z", full, nil); rec.Code != http.StatusCreated {
+		t.Errorf("PUT after freeing space = %d, want 201", rec.Code)
+	}
+	// The owner tag in the file name is what a recount from disk goes by.
+	loc, owner, _ := p.tempLocation("principals/a", "calendars/a/._x")
+	if got := ownerOfTempFile(loc[strings.LastIndex(loc, "/")+1:]); got != owner || owner != tempOwner("principals/a") {
+		t.Errorf("owner tag in %s = %q, tempLocation says %q", loc, got, owner)
+	}
+}
+
+// A file written before names carried the owner tag is still served, and
+// can still be deleted.
+func TestTempFileFilterFindsLegacyNames(t *testing.T) {
+	s := newTempFilterServer(t)
+	var p *TempFileFilterPlugin
+	for _, plugin := range s.Plugins() {
+		if tp, ok := plugin.(*TempFileFilterPlugin); ok {
+			p = tp
+		}
+	}
+	loc, owner, _ := p.tempLocation("", "calendars/admin/._old")
+	legacy := strings.Replace(loc, "calserver_"+owner+"_", "calserver_", 1)
+	if err := os.WriteFile(legacy, []byte("old junk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(t, s, "GET", "/calendars/admin/._old", "", nil); rec.Code != 200 || rec.Body.String() != "old junk" {
+		t.Fatalf("GET of a legacy temp file = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := do(t, s, "DELETE", "/calendars/admin/._old", "", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE of a legacy temp file = %d", rec.Code)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Errorf("legacy temp file still on disk: %v", err)
 	}
 }

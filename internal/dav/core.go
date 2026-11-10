@@ -6,11 +6,13 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
@@ -621,12 +623,15 @@ func (c *CorePlugin) copy(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	settle := func(failed bool) {}
 	if info.destinationExists {
-		if err := c.deleteDestination(r, info.destination); err != nil {
+		if settle, err = c.deleteDestination(r, info.destination); err != nil {
 			return err
 		}
 	}
-	if err := c.server.Tree.Copy(r.Context(), path, info.destination, info.depth); err != nil {
+	err = c.server.Tree.Copy(r.Context(), path, info.destination, info.depth)
+	settle(err != nil)
+	if err != nil {
 		return err
 	}
 	w.Header().Set("Content-Length", "0")
@@ -646,12 +651,15 @@ func (c *CorePlugin) move(w http.ResponseWriter, r *http.Request) error {
 	if info.depth != DepthInfinity {
 		return ErrBadRequest(`The HTTP Depth header must only contain "infinity" for MOVE`)
 	}
+	settle := func(failed bool) {}
 	if info.destinationExists {
-		if err := c.deleteDestination(r, info.destination); err != nil {
+		if settle, err = c.deleteDestination(r, info.destination); err != nil {
 			return err
 		}
 	}
-	if err := c.server.Tree.Move(r.Context(), path, info.destination); err != nil {
+	err = c.server.Tree.Move(r.Context(), path, info.destination)
+	settle(err != nil)
+	if err != nil {
 		return err
 	}
 	// AfterMove before AfterUnbind, so listeners such as property storage
@@ -665,17 +673,95 @@ func (c *CorePlugin) move(w http.ResponseWriter, r *http.Request) error {
 
 // deleteDestination removes the node a COPY or MOVE overwrites, running the
 // same unbind hooks as a DELETE of it would.
-func (c *CorePlugin) deleteDestination(r *http.Request, destination string) error {
-	for hook := range Hooks[BeforeUnbindHook](c.server) {
-		if err := hook.BeforeUnbind(r, destination); err != nil {
-			return err
+//
+// The destination has to go before the copy can be attempted (its name, and
+// in a calendar its UID, would collide), but the copy can still fail: the
+// source may not be valid in the destination collection. The caller reports
+// the outcome through settle, and after a failure an overwritten file is
+// put back, so a failed overwrite does not cost the user the object it was
+// aimed at.
+//
+// What comes back is the content only. The unbind hooks have run and are
+// not undone: the file's dead properties are gone, and if it was a scheduled
+// event its attendees have already been sent the cancellation. An
+// overwritten collection is not kept at all, and nothing is put back when
+// the failed operation left something else at the destination.
+func (c *CorePlugin) deleteDestination(r *http.Request, destination string) (settle func(failed bool), err error) {
+	ctx := r.Context()
+	node, err := c.server.Tree.NodeForPath(ctx, destination)
+	if err != nil {
+		return nil, err
+	}
+	var saved []byte
+	release := func() {}
+	file, isFile := node.(File)
+	if isFile {
+		// The copy of the old content is held in memory like a request
+		// body, so it is charged to the same budget.
+		if size := file.Size(); size > smallBody {
+			budget, owner := c.server.budget(), Principal(ctx)
+			if !budget.tryAcquire(owner, size) {
+				return nil, errServerBusy()
+			}
+			release = func() { budget.release(owner, size) }
+		}
+		body, err := file.Get(ctx)
+		if err == nil {
+			saved, err = io.ReadAll(body)
+			body.Close()
+		}
+		if err != nil {
+			release()
+			return nil, err
 		}
 	}
-	if err := c.server.Tree.Delete(r.Context(), destination); err != nil {
+	for hook := range Hooks[BeforeUnbindHook](c.server) {
+		if err := hook.BeforeUnbind(r, destination); err != nil {
+			release()
+			return nil, err
+		}
+	}
+	if err := c.server.Tree.Delete(ctx, destination); err != nil {
+		release()
+		return nil, err
+	}
+	c.server.fireAfterUnbind(ctx, destination)
+	return func(failed bool) {
+		defer release()
+		if !failed || !isFile {
+			return
+		}
+		// The request's context may be what failed the copy; the restore
+		// must not die with it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := c.restoreFile(ctx, destination, saved); err != nil {
+			slog.ErrorContext(ctx, "could not restore the destination of a failed COPY/MOVE",
+				"path", destination, "err", err)
+		}
+	}, nil
+}
+
+// restoreFile recreates path with data. It refuses when something is at
+// path again (a partial copy, or the complete one of a MOVE whose source
+// could not be removed): replacing that could lose more than it saves.
+func (c *CorePlugin) restoreFile(ctx context.Context, path string, data []byte) error {
+	if exists, err := c.server.Tree.NodeExists(ctx, path); err != nil {
+		return err
+	} else if exists {
+		return errors.New("the failed operation left something at the destination; the overwritten file was not put back")
+	}
+	parentPath, name := pathutil.Split(path)
+	parent, err := c.server.Tree.NodeForPath(ctx, parentPath)
+	if err != nil {
 		return err
 	}
-	c.server.fireAfterUnbind(r.Context(), destination)
-	return nil
+	coll, isColl := parent.(Collection)
+	if !isColl {
+		return ErrConflict("%s is not a collection", parentPath)
+	}
+	_, err = coll.CreateFile(ctx, name, bytes.NewReader(data))
+	return err
 }
 
 func statusForOverwrite(overwrote bool) int {
@@ -873,26 +959,32 @@ func corePropFind(s *Server, pf *PropFind, node Node) {
 // unescapePath decodes percent-encoding in a URL path, segment by segment,
 // keeping "/" literal.
 func unescapePath(p string) (string, error) {
-	if !strings.Contains(p, "%") {
-		return p, nil
-	}
 	segs := strings.Split(p, "/")
 	for i, seg := range segs {
-		dec, err := url.PathUnescape(seg)
-		if err != nil {
-			return "", err
-		}
-		// gopath.Clean ran before decoding, so a segment that decodes to
-		// ".", ".." or "", or one holding an encoded "/", would smuggle a
-		// traversal past normalization. Reject it rather than let it reach
-		// a backend as a literal name.
-		if dec == "." || dec == ".." || dec == "" || strings.Contains(dec, "/") {
-			return "", ErrForbidden("Path contains invalid encoded segment %q", seg)
+		dec := seg
+		if strings.Contains(seg, "%") {
+			var err error
+			if dec, err = url.PathUnescape(seg); err != nil {
+				return "", err
+			}
+			// gopath.Clean ran before decoding, so a segment that decodes to
+			// ".", ".." or "", or one holding an encoded "/", would smuggle a
+			// traversal past normalization. Reject it rather than let it reach
+			// a backend as a literal name.
+			if dec == "." || dec == ".." || dec == "" || strings.Contains(dec, "/") {
+				return "", ErrForbidden("Path contains invalid encoded segment %q", seg)
+			}
 		}
 		// Names are stored as Postgres text, which refuses invalid UTF-8
-		// and NUL; reject them here as the client's error, not a 500.
-		if !utf8.ValidString(dec) || strings.ContainsRune(dec, 0) {
-			return "", ErrBadRequest("Path segment %q is not valid UTF-8 text", seg)
+		// and NUL; reject them here as the client's error, not a 500. This
+		// covers undecoded segments too: a Destination header can carry raw
+		// bytes the request line cannot. Line breaks are refused with them:
+		// code that builds storage keys from a path (PerUserPropsPlugin's
+		// "\n" separator) relies on a path never containing one. Other
+		// control characters stay allowed, as they always were, so no
+		// resource already stored under such a name becomes unreachable.
+		if !utf8.ValidString(dec) || strings.ContainsAny(dec, "\x00\r\n") {
+			return "", ErrBadRequest("Path segment %q is not valid text", seg)
 		}
 		segs[i] = dec
 	}

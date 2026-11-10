@@ -439,6 +439,14 @@ func (p *Plugin) BeforeMethod(w http.ResponseWriter, r *http.Request) (bool, err
 	return true, nil
 }
 
+// MayListChildren implements dav.ListingGate: a collection's children are
+// listed only to a principal holding {DAV:}read on it. Like the PROPFIND
+// read gate it fails closed: an error computing privileges denies.
+func (p *Plugin) MayListChildren(ctx context.Context, node dav.Node) bool {
+	held, err := p.CurrentUserPrivileges(ctx, node)
+	return err == nil && slices.Contains(held, "{DAV:}read")
+}
+
 // MayReadTaggedURI implements dav.TaggedURIGate: a resource named in an If
 // header may only be consulted when the principal holds {DAV:}read on it.
 func (p *Plugin) MayReadTaggedURI(ctx context.Context, path string) bool {

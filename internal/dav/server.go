@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/metrics"
@@ -38,7 +39,15 @@ type Server struct {
 	// MaxRequestBodySize caps how many bytes any request body may deliver;
 	// larger bodies are rejected with 413. Guards against memory-exhaustion
 	// from unbounded PUT/REPORT/PROPFIND bodies. Zero means the default.
+	// Methods other than PUT and POST carry a request document, not a
+	// resource, and are further capped at xmlBodyLimit.
 	MaxRequestBodySize int64
+	// MaxBufferedBodyBytes caps the request bodies held in memory across all
+	// in-flight requests (see bodybudget.go). Zero means the default.
+	MaxBufferedBodyBytes int64
+
+	budgetOnce sync.Once
+	bodyBudget *bodyBudget
 
 	// Metrics, when non-nil, receives protocol-level observations (REPORT
 	// types, sync truncation). A nil Set records nothing.
@@ -205,10 +214,7 @@ func (s *Server) stripBase(p string) (string, error) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	limit := s.MaxRequestBodySize
-	if limit <= 0 {
-		limit = DefaultMaxRequestBodySize
-	}
+	limit := s.bodyLimit(r.Method)
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 	}
@@ -229,6 +235,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// After authentication, so only a logged-in client can hold any of the
+	// budget, and before the method handlers read the body. (The one hook
+	// that reads a body, the temp-file filter, reserves for itself.)
+	release, err := s.reserveBody(r, limit)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	defer release()
 	if proceed, err := s.checkPreconditions(w, r); err != nil {
 		s.writeError(w, r, err)
 		return
@@ -379,6 +394,17 @@ func (s *Server) PropertiesForPath(ctx context.Context, path string, names []xml
 	return out, nil
 }
 
+// mayListChildren reports whether every ListingGate lets the current
+// principal see node's children.
+func (s *Server) mayListChildren(ctx context.Context, node Node) bool {
+	for gate := range Hooks[ListingGate](s) {
+		if !gate.MayListChildren(ctx, node) {
+			return false
+		}
+	}
+	return true
+}
+
 // PrefetchPaths tells every PrefetchHook which paths a multi-node response
 // is about to run the property hooks for, so each can load what it needs
 // in one query rather than one per node. PropertiesForPath does this for a
@@ -518,9 +544,14 @@ func isCollectionNode(n Node) bool {
 }
 
 // VisibleChildren lists a collection's children minus those a plugin hides
-// from the requester (e.g. domain-scoped principal listings). Every listing
-// goes through here, so a filtered child leaves no trace in any response.
+// from the requester (e.g. domain-scoped principal listings); a collection
+// the requester may not list at all (see ListingGate) has none. Every
+// listing goes through here, so a filtered child leaves no trace in any
+// response.
 func (s *Server) VisibleChildren(ctx context.Context, path string, coll Collection) ([]Node, error) {
+	if !s.mayListChildren(ctx, coll) {
+		return nil, nil
+	}
 	var children []Node
 	var scoped ChildFilterHook // the hook whose filter the listing already applied
 	if lister, ok := coll.(ScopedLister); ok {

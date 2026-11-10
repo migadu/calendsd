@@ -186,3 +186,14 @@ type ReportHandler interface {
 type TaggedURIGate interface {
 	MayReadTaggedURI(ctx context.Context, path string) bool
 }
+
+// ListingGate is implemented by the plugin that decides whether the current
+// principal may see what a collection contains (the ACL plugin: {DAV:}read
+// on it). PROPFIND is not refused on a node the principal cannot read; its
+// properties come back 403 instead. Without this gate a Depth:1 PROPFIND
+// went on to list the children of such a node, so any user could read the
+// names of another user's calendars, events and contacts. A collection a
+// gate refuses is answered as if it were empty.
+type ListingGate interface {
+	MayListChildren(ctx context.Context, node Node) bool
+}
