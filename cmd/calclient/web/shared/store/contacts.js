@@ -7,6 +7,7 @@ import * as ical from '../ical.js';
 import { state, emit, check } from './core.js';
 import { getObject, putObject, deleteObject, moveObject } from './objects.js';
 import { rewriteMemberLines } from './dedup.js';
+import { loadQuota } from './quota.js';
 
 const { NS, key } = dav;
 
@@ -45,6 +46,9 @@ function cardModelsFromReport(xml, book, partial) {
     if (!card) continue;
     const model = parseContact(card, resp.href, book.href,
       resp.props.get(key(NS.d, 'getetag'))?.textContent ?? '');
+    // The stored size of the whole card, also on the property-filtered list
+    // pass — it is what counts against the quota. 0 when the server sends none.
+    model.size = parseInt(resp.props.get(key(NS.d, 'getcontentlength'))?.textContent ?? '', 10) || 0;
     if (partial) model.partial = true;
     // A group/list vCard (X-ADDRESSBOOKSERVER-KIND:group) is not a contact —
     // Apple Contacts files it in the sidebar, so we keep them apart.
@@ -57,13 +61,14 @@ function cardModelsFromReport(xml, book, partial) {
 // (an empty filter matches every card), avoiding the extra PROPFIND the old
 // multiget path needed to list hrefs first. `props` restricts the returned
 // address-data to a property whitelist (the fast list pass); omit it for whole
-// cards.
+// cards. getcontentlength rides along so every contact model carries its
+// stored size (the size chip, the "Large contacts" filter) at no extra request.
 async function fetchBook(book, props) {
   const dataEl = props
     ? dav.xml`<card:address-data>${props.map(p => dav.xml`<card:prop name="${p}"/>`)}</card:address-data>`
     : dav.xml`<card:address-data/>`;
   const body = dav.xmlDoc('card:addressbook-query', '', dav.xml`
-    <d:prop><d:getetag/>${dataEl}</d:prop>
+    <d:prop><d:getetag/><d:getcontentlength/>${dataEl}</d:prop>
     <card:filter/>`);
   const r = await dav.report(book.href, body, '1');
   if (r.status !== 207) return { contacts: [], groups: [] };
@@ -125,6 +130,7 @@ export async function ensureFullContact(c) {
   const card = ical.components(ical.parse(text), 'VCARD')[0];
   if (!card) return c;
   const full = parseContact(card, c.href, c.book, etag);
+  full.size = c.size;   // a GET carries no getcontentlength; keep the listed size
   const i = state.contacts.indexOf(c);
   if (i >= 0) state.contacts[i] = full;
   return full;
@@ -305,11 +311,13 @@ export async function saveContact(model, targetBook) {
     throw e;
   }
   await loadContacts();
+  loadQuota();   // a photo added or reduced moves the usage; never throws
 }
 
 export async function deleteContact(href) {
   await deleteObject(href);
   await loadContacts();
+  loadQuota();
 }
 
 // createBook makes a new address book (CardDAV MKCOL), deriving a URL-safe,

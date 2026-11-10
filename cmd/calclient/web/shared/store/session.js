@@ -9,6 +9,8 @@ import { loadInvites } from './invites.js';
 import { loadShareNotifications } from './sharing.js';
 import { initContacts } from './contacts.js';
 import { loadServerPrefs, wirePrefsSync, resetPrefsSync } from './prefs.js';
+import { loadQuota } from './quota.js';
+import { resetStorage } from './storage.js';
 
 const { NS, key } = dav;
 
@@ -92,6 +94,10 @@ async function bootstrap() {
   state.shareNotificationsLoaded = false;
   loadShareNotifications().catch(() => {});
   initContacts().catch(() => {});
+  // Storage figures belong to the account: drop the previous session's scan
+  // and read this one's quota (best-effort; absent on a server without it).
+  resetStorage();
+  loadQuota();
   startPolling();
 }
 

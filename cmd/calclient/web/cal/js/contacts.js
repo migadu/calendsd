@@ -6,12 +6,13 @@ import * as store from '/shared/store.js';
 import { icalUnescape, buildPhotoLine, isPhotoLine } from '/shared/ical.js';
 import { $, html, frag, brJoin } from '/shared/dom.js';
 import { icon } from '/shared/icons.js';
-import { toast, showError } from './ui.js';
+import { toast, showError, busyWhile, STORAGE_PATH } from './ui.js';
 import { confirmDialog, promptDialog, openOverlay, submitOnEnter } from '/shared/dialogs.js';
 import { newCollectionDialog } from './new-collection.js';
 
 let filter = '';
-// Sidebar selection: {type:'all'} | {type:'book', href} | {type:'group', href}.
+// Sidebar selection: {type:'all'} | {type:'book', href} | {type:'group', href}
+// | {type:'large'} (contacts over the size bar, see store.largeContacts).
 let selection = { type: 'all' };
 let mount = null;
 
@@ -27,10 +28,12 @@ export function renderContacts(main) {
   // Forget a selection whose book/group has since disappeared.
   if (selection.type === 'book' && !books.some(b => b.href === selection.href)) selection = { type: 'all' };
   if (selection.type === 'group' && !groups.some(g => g.href === selection.href)) selection = { type: 'all' };
+  if (selection.type === 'large' && !store.state.contacts.some(store.isLargeContact)) selection = { type: 'all' };
 
   const el = html`<div class="contacts contacts-2col">
     <aside class="ct-side" aria-label="Address books and groups"></aside>
     <div class="ct-main">
+      <div id="ct-banner"></div>
       <div class="bar">
         <input id="ct-search" type="search" placeholder="Search contacts…" value="${filter}">
         <button class="primary" id="ct-add">${icon('plus', 14)} New contact</button>
@@ -41,6 +44,7 @@ export function renderContacts(main) {
   main.append(el);
 
   buildSidebar($('.ct-side', el), books, groups);
+  paintBanner($('#ct-banner', el));
   $('#ct-search', el).addEventListener('input', ev => {
     filter = ev.target.value;
     renderRows($('#ct-rows', el));
@@ -102,6 +106,39 @@ function buildSidebar(side, books, groups) {
       () => select({ type: 'group', href: g.href }), 'ct-group',
       { onRename: () => renameGroupFlow(g), onDelete: () => deleteGroupFlow(g) });
   }
+  // A filter, not a group: it exists only while some contact is over the size
+  // bar, so an ordinary address book never sees it.
+  const large = store.largeContacts(store.state.contacts).length;
+  if (large) {
+    item('Large contacts', large, selection.type === 'large',
+      () => select({ type: 'large' }), 'ct-large');
+  }
+}
+
+// paintBanner shows the storage banner above the list — only once the account
+// is at 80% of its quota or more (store.contactsBanner decides, and words it).
+function paintBanner(box) {
+  const b = store.contactsBanner(store.state.quota, store.state.contacts);
+  box.replaceChildren();
+  if (!b) return;
+  const el = html`<div class="dup-banner ct-quota">
+    <span>${b.text}</span>
+    <span class="ct-quota-links">
+      ${b.large > 0 && selection.type !== 'large'
+        && frag`<button type="button" class="ghost" id="ct-quota-large">Show large contacts</button>`}
+      <a href="${STORAGE_PATH}">Manage storage</a>
+    </span>
+  </div>`;
+  $('#ct-quota-large', el)?.addEventListener('click', () => select({ type: 'large' }));
+  box.append(el);
+}
+
+// updateContactsBanner repaints just the banner when the quota changes, leaving
+// the list and the search field (and its focus) alone. A no-op when the
+// contacts view isn't mounted.
+export function updateContactsBanner() {
+  const box = $('#ct-banner');
+  if (box) paintBanner(box);
 }
 
 async function addBookFlow() {
@@ -160,9 +197,11 @@ function select(sel) {
 }
 
 // visibleContacts narrows the flat contact list to the current sidebar
-// selection: a single book, or a group's members (matched by UID).
+// selection: a single book, a group's members (matched by UID), or the large
+// contacts (largest first — the list keeps the order it is given).
 function visibleContacts() {
   const all = store.state.contacts;
+  if (selection.type === 'large') return store.largeContacts(all);
   if (selection.type === 'book') return all.filter(c => c.book === selection.href);
   if (selection.type === 'group') {
     const g = store.state.groups.find(x => x.href === selection.href);
@@ -198,6 +237,7 @@ function renderRows(box) {
     const row = html`<button class="contact" type="button">
       <span class="who"><div>${c.fn}${c.title && frag` <span class="mail">— ${c.title}</span>`}</div>
         <div class="mail">${sub}</div></span>
+      ${store.isLargeContact(c) && frag`<span class="type-tag ct-size">${store.formatBytes(c.size)}</span>`}
       <span class="chev" aria-hidden="true">${icon('chevRight', 14)}</span>
     </button>`;
     row.prepend(avatarEl(c));
@@ -563,32 +603,61 @@ function collectMulti(container) {
     .filter(x => x.value);
 }
 
+// shrinkImage re-encodes an image (any src an <img> can load — here always a
+// data: URL) as a JPEG data: URL scaled so its longer side is at most `max` px
+// (store.photoTargetSize; never enlarged). It is the one resize path: a newly
+// chosen photo goes through it (readPhoto), and so does "Reduce photo size" on
+// a photo that arrived large from another client. The canvas is painted white
+// first because JPEG has no alpha — a transparent PNG would otherwise come out
+// on black. Rejects when the browser can't decode or draw the image.
+function shrinkImage(src, max) {
+  return new Promise((resolve, reject) => {
+    const img = document.createElement('img');
+    img.onerror = () => reject(new Error('This image could not be decoded.'));
+    img.onload = () => {
+      try {
+        const { width, height } = store.photoTargetSize(img.width, img.height, max);
+        const canvas = document.createElement('canvas');
+        canvas.width = width; canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      } catch (e) { reject(e); }
+    };
+    img.src = src;
+  });
+}
+
 // readPhoto reads an image File into a compact JPEG data: URL, downscaling to at
 // most `max` px on the long edge so an embedded contact photo stays small — the
 // base64 rides along in every card fetch. Falls back to the raw data URL if the
-// canvas path is unavailable (e.g. a format the browser can't draw).
+// canvas path is unavailable (e.g. a format the browser can't draw) — but only
+// for a small file: a large one stored as it is would be exactly the oversized
+// contact the resize exists to prevent, so that is refused instead.
 function readPhoto(file, max = 256) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);
     reader.onload = () => {
       const raw = reader.result;
-      const img = document.createElement('img');
-      img.onerror = () => resolve(raw);
-      img.onload = () => {
-        try {
-          const scale = Math.min(1, max / Math.max(img.width, img.height));
-          const w = Math.max(1, Math.round(img.width * scale)), h = Math.max(1, Math.round(img.height * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = w; canvas.height = h;
-          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL('image/jpeg', 0.85));
-        } catch { resolve(raw); }
-      };
-      img.src = raw;
+      shrinkImage(raw, max).then(resolve, () => {
+        if (store.photoBytes(raw) > store.LARGE_PHOTO_BYTES) reject(new Error('This image could not be resized.'));
+        else resolve(raw);
+      });
     };
     reader.readAsDataURL(file);
   });
+}
+
+// openContactEditor opens the editor on the contact stored at href — the entry
+// point for the Settings storage list. Says so when the contact is gone.
+export async function openContactEditor(href) {
+  let c = store.state.contacts.find(x => x.href === href);
+  if (!c) { toast('That contact could no longer be found.'); return; }
+  try { c = await store.ensureFullContact(c); } catch (e) { showError(e); return; }
+  contactDialog(c);
 }
 
 function contactDialog(c) {
@@ -601,7 +670,9 @@ function contactDialog(c) {
         <div class="cd-photo-btns">
           <button type="button" id="cd-photo-add" class="ghost">Upload photo…</button>
           <button type="button" id="cd-photo-del" class="ghost" hidden>Remove</button>
+          <button type="button" id="cd-photo-reduce" class="ghost" hidden>Reduce photo size</button>
           <input type="file" id="cd-photo-file" accept="image/*" hidden>
+          <span id="cd-photo-size" class="cd-photo-size" role="status" hidden></span>
         </div>
       </div>
       <label>First name<input id="cd-first" type="text" value="${c?.first ?? ''}"></label>
@@ -668,11 +739,18 @@ function contactDialog(c) {
   let photoLine = (c?.preserve || []).find(isPhotoLine) || '';
   let photoUrl = c?.photo || '';
   const prev = q('#cd-photo-prev'), delBtn = q('#cd-photo-del');
+  const reduceBtn = q('#cd-photo-reduce'), sizeNote = q('#cd-photo-size');
   const renderPhoto = () => {
     prev.classList.toggle('avatar-img', !!photoUrl);
     prev.style.backgroundImage = photoUrl ? `url("${photoUrl}")` : '';
     prev.textContent = photoUrl ? '' : initials(q('#cd-fn').value || `${q('#cd-first').value} ${q('#cd-last').value}`.trim());
     delBtn.hidden = !photoUrl;
+    // A photo saved by another client can be megabytes (photos chosen here are
+    // resized on the way in): say how big it is and offer to shrink it.
+    const bytes = store.photoBytes(photoUrl);
+    const big = bytes > store.LARGE_PHOTO_BYTES;
+    reduceBtn.hidden = sizeNote.hidden = !big;
+    sizeNote.textContent = big ? `This photo takes ${store.formatBytes(bytes)}.` : '';
   };
   renderPhoto();
   for (const id of ['#cd-first', '#cd-last', '#cd-fn']) q(id).addEventListener('input', () => { if (!photoUrl) renderPhoto(); });
@@ -690,6 +768,22 @@ function contactDialog(c) {
     } catch { q('#cd-error').textContent = 'Could not read that image.'; }
   });
   delBtn.addEventListener('click', () => { photoUrl = ''; photoLine = ''; renderPhoto(); });
+  // Reduce only swaps the photo in the dialog, like an upload does: nothing is
+  // written until Save, and Cancel keeps the original.
+  reduceBtn.addEventListener('click', busyWhile(reduceBtn, async () => {
+    const before = store.photoBytes(photoUrl);
+    let smaller;
+    try { smaller = await shrinkImage(photoUrl, 512); }
+    catch { q('#cd-error').textContent = 'This photo could not be reduced here. You can remove it or upload a smaller one.'; return; }
+    const after = store.photoBytes(smaller);
+    if (after >= before) { q('#cd-error').textContent = 'This photo could not be made any smaller.'; return; }
+    photoUrl = smaller;
+    photoLine = buildPhotoLine(photoUrl);
+    q('#cd-error').textContent = '';
+    renderPhoto();
+    sizeNote.hidden = false;
+    sizeNote.textContent = `Reduced from ${store.formatBytes(before)} to ${store.formatBytes(after)}. Save to keep the change.`;
+  }));
 
   const close = () => dlg.remove();
   openOverlay(dlg, close);

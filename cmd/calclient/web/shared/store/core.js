@@ -19,6 +19,8 @@ export const state = {
   books: [], contacts: [], groups: [], // carddav (groups = X-ADDRESSBOOKSERVER-KIND:group cards)
   contactsLoaded: false,   // first contacts pass finished (drives the view's loading spinner)
   importJob: null,         // in-flight/last file import; survives view switches (see store/import.js)
+  quota: null,             // {used, available, limit} or null when the server reports none (see store/quota.js)
+  storage: { status: 'idle' }, // the Settings storage scan (see store/storage.js)
   prefs: loadPrefs(),
 };
 
@@ -45,9 +47,13 @@ export function savePrefs(patch) {
 
 export class DavError extends Error {
   constructor(res, fallback) {
-    super(friendly(res.status, fallback));
+    const quota = quotaProblem(res);
+    super(QUOTA_MESSAGES[quota] || friendly(res.status, fallback));
     this.status = res.status;
     this.conflict = res.status === 412 || res.status === 409;
+    // 'full' | 'too-large' | '' — lets showError add the link to the Storage
+    // settings, and the importer stop instead of failing item after item.
+    this.quota = quota;
     this.detail = res.text?.slice(0, 500) ?? '';
     // The friendly message hides the exchange; log it so a report like
     // "changed elsewhere" can be traced to the concrete request (method,
@@ -57,6 +63,30 @@ export class DavError extends Error {
     console.error(`DAV ${res.method ?? '?'} ${res.path ?? res.url ?? '?'} -> ${res.status}${cond}`, this.detail);
   }
 }
+
+// quotaProblem recognises the two storage refusals among failed writes: a 507
+// carrying {DAV:}quota-not-exceeded (the account is full) and a 403 carrying a
+// max-resource-size precondition (this one object is over the per-object
+// limit; CalDAV and CardDAV each name it in their own namespace). Both need the
+// precondition element, not just the status: a bare 403 is a permission
+// problem and a bare 507 says nothing about the user's own quota. The body is
+// matched as text rather than through res.xml so the element is found under
+// whichever prefix the server chose.
+export function quotaProblem(res) {
+  const body = res?.text || '';
+  const has = local => new RegExp(`<(?:[\\w.-]+:)?${local}[\\s/>]`).test(body);
+  if (res?.status === 507 && has('quota-not-exceeded')) return 'full';
+  if (res?.status === 403 && has('max-resource-size')) return 'too-large';
+  return '';
+}
+
+// The limit is quoted as the server's default (1 MiB per object); the server
+// does not send the figure with the refusal.
+const QUOTA_MESSAGES = {
+  full: 'Your storage is full, so this could not be saved. Delete large items to free space.',
+  'too-large': 'This item is too large (limit 1 MB). Remove an attachment or use a smaller photo, then save again.',
+};
+
 export function friendly(status, fallback) {
   switch (status) {
     case 401: return 'Wrong username or password.';

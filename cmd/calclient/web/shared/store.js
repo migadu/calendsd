@@ -25,3 +25,6 @@ export { findDuplicatesOf, findDuplicateClusters, mergePreview } from './store/d
 export { startImport, cancelImport, importRunning } from './store/import.js';
 export { taskLists, writableTaskLists, loadTasks, dueBucket,
   createTask, updateTask, setTaskDone, deleteTask, createTaskList } from './store/tasks.js';
+export { loadQuota, formatBytes, quotaLevel, quotaFraction, quotaText } from './store/quota.js';
+export { scanStorage, deleteStorageItem, isLargeContact, largeContacts, contactsBanner,
+  photoTargetSize, photoBytes, LARGE_PHOTO_BYTES } from './store/storage.js';

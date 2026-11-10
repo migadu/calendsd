@@ -9,6 +9,7 @@ import { state, emit } from './core.js';
 import { putObject } from './objects.js';
 import { eventHref, refreshEvents } from './events.js';
 import { loadContacts, putContact, normalizeUID } from './contacts.js';
+import { loadQuota } from './quota.js';
 
 // The AbortController for the running job, so cancelImport can stop the loop
 // between items. Module-level (not in state) since it isn't serializable.
@@ -59,6 +60,7 @@ export async function startImport(file) {
     // contacts (matched by UID) instead of failing on the create-only PUT.
     await loadContacts();
     const existing = new Set(state.contacts.map(c => normalizeUID(c.uid)));
+    let full = null;   // the quota refusal that ended the run early, if any
 
     for (const [uid, group] of byUid) {
       if (signal.aborted) break;
@@ -75,11 +77,12 @@ export async function startImport(file) {
         lines.push('END:VCALENDAR');
         await putObject(eventHref(state.prefs.defaultCal, uid), lines.join('\r\n') + '\r\n', undefined);
         job.added++;
-      } catch { job.failed++; }
+      } catch (e) { job.failed++; if (e.quota === 'full') full = e; }
       tick();
+      if (full) break;
     }
     for (const card of cards) {
-      if (signal.aborted) break;
+      if (signal.aborted || full) break;
       const uid = ical.propValue(card, 'UID') || crypto.randomUUID();
       if (existing.has(normalizeUID(uid))) { job.skipped++; tick(); continue; }
       try {
@@ -93,13 +96,19 @@ export async function startImport(file) {
         });
         existing.add(normalizeUID(uid));
         job.added++;
-      } catch { job.failed++; }
+      } catch (e) { job.failed++; if (e.quota === 'full') full = e; }
       tick();
+      if (full) break;
     }
 
-    job.status = signal.aborted ? 'cancelled' : 'done';
     // One refresh reflects everything written, instead of one per item.
     await Promise.all([refreshEvents(), loadContacts()]);
+    loadQuota();
+    // Out of storage: every further item would be refused the same way, so the
+    // run stops at the first refusal and reports it (the catch below sets the
+    // job's error state) rather than counting the rest of the file as failed.
+    if (full) throw new Error(`Imported ${job.added} of ${job.total}, then stopped: ${full.message}`);
+    job.status = signal.aborted ? 'cancelled' : 'done';
     emit('import');
     return job;
   } catch (e) {

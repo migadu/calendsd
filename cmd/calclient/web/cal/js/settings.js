@@ -1,11 +1,15 @@
-// settings.js — preferences, import and export.
+// settings.js — preferences, storage usage, import and export.
 
 import * as store from '/shared/store.js';
 import * as pushSync from './push-sync.js';
 import { $, html, frag } from '/shared/dom.js';
+import { icon } from '/shared/icons.js';
 import { toast, showError, enableOnValid, busyWhile } from './ui.js';
 import { confirmDialog } from '/shared/dialogs.js';
-import { contactsDedupSweep } from './contacts.js';
+import { contactsDedupSweep, openContactEditor } from './contacts.js';
+import { openEventDialog } from './event-dialog.js';
+import { taskDialog } from './tasks.js';
+import * as router from './router.js';
 
 export function renderSettings(main) {
   main.innerHTML = '';
@@ -58,6 +62,14 @@ export function renderSettings(main) {
       <h2>Contacts</h2>
       <p><button id="st-dedup">Find duplicate contacts…</button></p>
       <p class="note">Scans each address book for cards that share an email, phone, or name, and lets you review and merge them.</p>
+    </section>
+    <section id="st-storage">
+      <h2>Storage</h2>
+      <div id="st-quota"></div>
+      <details id="st-usage" class="st-usage">
+        <summary>What is using space</summary>
+        <div id="st-usage-body"></div>
+      </details>
     </section>
     <section>
       <h2>Export</h2>
@@ -139,6 +151,29 @@ export function renderSettings(main) {
 
   $('#st-dedup', el).addEventListener('click', () => contactsDedupSweep());
 
+  // Storage: the usage line comes from the quota the store already holds; the
+  // per-collection scan costs a request per calendar and address book, so it
+  // runs only when the disclosure is opened (and stays open, showing the last
+  // result, across the re-renders a preference change causes).
+  const usage = $('#st-usage', el);
+  const scanIfIdle = () => {
+    if (usage.open && store.state.storage.status === 'idle') store.scanStorage().catch(showError);
+  };
+  usage.open = store.state.storage.status !== 'idle';
+  usage.addEventListener('toggle', scanIfIdle);
+  updateStorage(el);
+  // /cal/settings#storage (the "Manage storage" links) lands on the section
+  // with a fresh scan running — someone sent here by a refused save must not
+  // be shown figures from before it. The fragment is consumed so a later
+  // re-render doesn't scroll the page back here.
+  if (location.hash === '#storage') {
+    router.replaceUrl(router.sectionPath('settings'));
+    usage.open = true;
+    if (store.state.storage.status === 'done') store.scanStorage().catch(showError);
+    else scanIfIdle();
+    $('#st-storage', el).scrollIntoView({ block: 'start' });
+  }
+
   // Delegation: list who I've granted proxy access to, with add/remove.
   const ACCESS_LABEL = { write: 'can edit', read: 'read-only' };
   async function renderDelegates() {
@@ -212,6 +247,111 @@ export function renderSettings(main) {
   });
   $('#st-import-cancel', el).addEventListener('click', () => store.cancelImport());
   $('#st-import', el).disabled = store.importRunning();
+}
+
+// ---- storage ---------------------------------------------------------------
+
+// quotaNodes renders the usage line, the bar and — from 80% on — what that
+// means. Nothing at all when the server reports no quota; no bar when the
+// account has no limit. The bar is decoration (aria-hidden): the line above it
+// says the same thing in words.
+function quotaNodes(quota) {
+  const level = store.quotaLevel(quota);
+  if (level === 'none') return [];
+  const out = [html`<p class="st-quota-text">${store.quotaText(quota)}</p>`];
+  const fraction = store.quotaFraction(quota);
+  if (fraction != null) {
+    out.push(html`<div class="st-meter ${level}" aria-hidden="true"><span style="width:${Math.round(fraction * 100)}%"></span></div>`);
+  }
+  if (level === 'warn') {
+    out.push(html`<p class="dup-banner st-quota-note">You have used more than 80% of your storage. Once it is full, adding new items or making existing ones larger is refused. Removing large items frees space.</p>`);
+  } else if (level === 'full') {
+    out.push(html`<p class="detail-warn st-quota-note">${icon('warn', 15)} Your storage is full. You can still read everything, edit items as long as they don’t get larger, and delete. Adding new items, or making existing ones larger, is refused until you free space — removing large items frees the most.</p>`);
+  }
+  return out;
+}
+
+const KIND_LABEL = { calendar: 'Calendar', addressbook: 'Address book' };
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// usageNodes renders the scan (store.state.storage): the per-collection
+// breakdown as soon as the sizes are in, then the largest items once their
+// titles have been read.
+function usageNodes(st) {
+  if (st.status === 'idle') return [];
+  if (st.status === 'loading') {
+    return [html`<p class="ct-loading"><span class="spinner" aria-hidden="true"></span>Measuring your calendars and address books…</p>`];
+  }
+  const out = [html`<h3>Calendars and address books</h3>`];
+  if (!st.breakdown.length) out.push(html`<p class="note">Nothing to measure yet.</p>`);
+  const list = html`<ul class="st-list"></ul>`;
+  for (const row of st.breakdown) {
+    // A collection that failed keeps its row and says so; the others still count.
+    list.append(html`<li class="st-row">
+      <span class="st-name">${row.name} <span class="type-tag">${KIND_LABEL[row.kind]}</span></span>
+      ${row.error
+        ? frag`<span class="st-err">Couldn’t be measured: ${row.error}</span>`
+        : frag`<span class="st-count">${plural(row.count, 'item', 'items')}</span>
+          <span class="st-size">${store.formatBytes(row.bytes)}</span>`}
+    </li>`);
+  }
+  out.push(list);
+
+  out.push(html`<h3>Largest items</h3>`);
+  if (st.status === 'naming') {
+    out.push(html`<p class="ct-loading"><span class="spinner" aria-hidden="true"></span>Reading the largest items…</p>`);
+  } else if (!st.largest.length) {
+    out.push(html`<p class="note">No items stored.</p>`);
+  } else {
+    const items = html`<ul class="st-list"></ul>`;
+    for (const item of st.largest) items.append(largestRow(item));
+    out.push(items);
+  }
+  const refresh = html`<p><button type="button" id="st-usage-refresh">Refresh</button></p>`;
+  const btn = $('button', refresh);
+  btn.disabled = st.status !== 'done';
+  btn.addEventListener('click', () => store.scanStorage().catch(showError));
+  out.push(refresh);
+  return out;
+}
+
+const HINT_LABEL = { photo: 'photo', attachment: 'attachment' };
+
+// largestRow is one of the largest objects: its title opens it in the editor
+// it belongs to (event, task or contact — a group card or an object of another
+// kind has none, so it is plain text), with its size and a delete action.
+function largestRow(item) {
+  const open = item.kind === 'event' ? () => openEventDialog(item.inst)
+    : item.kind === 'task' ? () => taskDialog(item.task)
+      : item.kind === 'contact' ? () => openContactEditor(item.href) : null;
+  const label = frag`<span class="st-title">${item.title}</span><span class="st-in">${item.collName}</span>`;
+  const row = html`<li class="st-row">
+    ${open ? frag`<button type="button" class="st-item">${label}</button>` : frag`<span class="st-item">${label}</span>`}
+    ${item.hint && frag`<span class="type-tag">${HINT_LABEL[item.hint]}</span>`}
+    <span class="st-size">${store.formatBytes(item.size)}</span>
+    <button type="button" class="st-del icon-btn" aria-label="Delete ${item.title}" title="Delete">${icon('x', 13)}</button>
+  </li>`;
+  if (open) $('button.st-item', row).addEventListener('click', open);
+  const del = $('.st-del', row);
+  del.addEventListener('click', busyWhile(del, async () => {
+    const what = item.kind === 'event' && item.inst.recurring
+      ? `Delete “${item.title}” and all of its occurrences?` : `Delete “${item.title}”?`;
+    if (!await confirmDialog(`${what} This frees ${store.formatBytes(item.size)} and cannot be undone.`,
+      { confirmLabel: 'Delete', danger: true })) return;
+    try { await store.deleteStorageItem(item); toast('Deleted.'); }
+    catch (e) { showError(e); }
+  }));
+  return row;
+}
+
+// updateStorage paints the Storage section from the store (state.quota and
+// state.storage). Like updateImportProgress it targets the mounted panel in
+// place, so a quota refresh or a scan step doesn't re-render all of Settings.
+export function updateStorage(root = document) {
+  const quotaBox = $('#st-quota', root);
+  if (!quotaBox) return; // Settings not currently mounted
+  quotaBox.replaceChildren(...quotaNodes(store.state.quota));
+  $('#st-usage-body', root).replaceChildren(...usageNodes(store.state.storage));
 }
 
 // importStatusText renders the current job as a one-line status. The running

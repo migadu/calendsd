@@ -4,24 +4,33 @@
 // (and its module-load side effects).
 
 import * as store from '/shared/store.js';
-import { $, raw, esc, frag } from '/shared/dom.js';
+import { $, html, raw, esc, frag } from '/shared/dom.js';
 import { DAY, sameDay } from '/shared/time.js';
+import { sectionPath } from './router.js';
+
+// Where "manage storage" links point: the Settings page, opened at its
+// Storage section (see settings.js).
+export const STORAGE_PATH = sectionPath('settings') + '#storage';
 
 let toastTimer = null;
-export function toast(msg, isError = false) {
+// link, when given ({href, label}), follows the message as a real anchor — a
+// same-origin /cal/… href is picked up by the router's link interception.
+export function toast(msg, isError = false, link = null) {
   const t = $('#toast');
   // Errors announce assertively, everything else politely; set the role
   // before the text so screen readers pick the live region up in the right
   // mode for this announcement.
   t.setAttribute('role', isError ? 'alert' : 'status');
   t.textContent = msg;
+  if (link) t.append(' ', html`<a href="${link.href}">${link.label}</a>`);
   t.classList.toggle('error', isError);
   t.hidden = false;
   // Click to dismiss — an error can outlast its 6s timer, and this lets the
   // reader clear it early. Assigning each call is idempotent (one handler).
   t.onclick = () => { clearTimeout(toastTimer); t.hidden = true; };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, isError ? 6000 : 3000);
+  // A toast that offers a link stays long enough to reach it.
+  toastTimer = setTimeout(() => { t.hidden = true; }, link ? 10000 : isError ? 6000 : 3000);
 }
 
 // enableOnValid ties a submit button's enabled state to a live check of an
@@ -70,10 +79,12 @@ export function linkify(text) {
 }
 
 // showError maps any thrown error to a friendly toast (store.DavError
-// already carries friendly text).
+// already carries friendly text). A write refused because the account is out
+// of storage also gets the way out: a link to the Storage settings.
 export function showError(e) {
   console.error(e);
-  toast(e?.message || 'Something went wrong.', true);
+  toast(e?.message || 'Something went wrong.', true,
+    e?.quota === 'full' ? { href: STORAGE_PATH, label: 'Manage storage' } : null);
   if (e?.conflict) store.refreshEvents().catch(() => {});
 }
 

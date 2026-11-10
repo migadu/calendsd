@@ -13,8 +13,8 @@ import { openEventDetail } from './event-detail.js';
 import * as router from './router.js';
 import { renderInvites, toggleInvites } from './invites.js';
 import { renderTasks } from './tasks.js';
-import { renderContacts } from './contacts.js';
-import { renderSettings, updateImportProgress } from './settings.js';
+import { renderContacts, updateContactsBanner } from './contacts.js';
+import { renderSettings, updateImportProgress, updateStorage } from './settings.js';
 import * as pushSync from './push-sync.js';
 import { createMiniMonth, wireTitlePopover } from './mini-month.js';
 import { newCollectionDialog } from './new-collection.js';
@@ -49,6 +49,9 @@ function route(r = router.parseRoute()) {
     setCalTarget(r.cal);
   } else {
     render();
+    // The two sections that show storage figures re-read the quota on entry
+    // (one Depth:0 PROPFIND; 'quota' repaints only if the numbers moved).
+    if (r.name === 'contacts' || r.name === 'settings') store.loadQuota();
   }
 }
 
@@ -436,6 +439,14 @@ store.bus.addEventListener('contacts', () => { if (currentView === 'contacts') r
 // the Settings panel in place (a no-op when it isn't mounted) rather than
 // re-rendering, so the file input and focus are left alone.
 store.bus.addEventListener('import', () => { if (currentView === 'settings') updateImportProgress(); });
+// Storage figures update in place for the same reason: a repaint of the whole
+// contacts view would drop the search field's focus, and of Settings its
+// scroll position.
+store.bus.addEventListener('quota', () => {
+  if (currentView === 'contacts') updateContactsBanner();
+  else if (currentView === 'settings') updateStorage();
+});
+store.bus.addEventListener('storage', () => { if (currentView === 'settings') updateStorage(); });
 // The bell counts scheduling invitations plus still-unanswered calendar shares.
 function updateBell() {
   // Only actionable schedule items count: REQUESTs awaiting a reply and CANCELs

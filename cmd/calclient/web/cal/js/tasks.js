@@ -123,8 +123,9 @@ function taskRow(t) {
   return row;
 }
 
-// taskDialog edits title / due / notes, with Delete.
-function taskDialog(t) {
+// taskDialog edits title / due / notes, with Delete. Exported for the Settings
+// storage list, which opens a large task from there.
+export function taskDialog(t) {
   const dlg = html`<div class="overlay"><div class="dialog" role="dialog" aria-modal="true" aria-label="Edit task">
     <h2>Edit task</h2>
     <div class="grid">
