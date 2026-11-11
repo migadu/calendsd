@@ -114,6 +114,9 @@ func main() {
 	ver, commit, built := version.Info()
 	slog.Info("calclient listening", "addr", *addr, "target", targetURL.String(),
 		"version", ver, "commit", commit, "built", built)
+	if *adminAddr == "" && (*configPath != "" || *adminDB != "") {
+		slog.Warn("-config and -db are only used by the quota console, which is off without -admin-addr")
+	}
 	if *adminAddr != "" {
 		admin, err := newQuotaAdmin(*adminAddr, *configPath, *adminDB, assets)
 		if err != nil {
@@ -164,20 +167,30 @@ func newQuotaAdmin(addr, configPath, dsn string, assets http.FileSystem) (*quota
 	limits := quota.DefaultLimits()
 	// Like calendsd and calctl: without -config, the config file in its
 	// usual place, so the console shows the default the server enforces.
-	if configPath == "" {
+	// A file that was asked for must be readable. One that was only found
+	// need not be when -db already says where the database is: the web
+	// client must not fail to start over calendsd's file, so the console
+	// then shows the built-in default limit and says so in the log.
+	asked := configPath != ""
+	if !asked {
 		configPath = config.FindDefaultConfig()
 	}
 	if configPath != "" {
 		cfg, err := config.Load(configPath)
-		if err != nil {
-			return nil, fmt.Errorf("reading -config: %w", err)
-		}
-		limits = cfg.FileLimits()
-		if err := limits.Validate(); err != nil {
-			return nil, err
-		}
-		if dsn == "" {
-			dsn = cfg.Database.DSN
+		switch {
+		case err == nil:
+			limits = cfg.FileLimits()
+			if err := limits.Validate(); err != nil {
+				return nil, fmt.Errorf("%s: %w", configPath, err)
+			}
+			if dsn == "" {
+				dsn = cfg.Database.DSN
+			}
+		case asked || dsn == "":
+			return nil, fmt.Errorf("reading the config file %s: %w", configPath, err)
+		default:
+			slog.Warn("quota console: the config file cannot be read; showing the built-in default limit, which may not be the one the server enforces",
+				"config", configPath, "err", err)
 		}
 	}
 	if dsn == "" {

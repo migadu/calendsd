@@ -38,10 +38,14 @@ import (
 // which site the browser asked for.
 //
 // The browser sends that Basic Auth with every request to the site, also
-// with one another site makes it send. Reading is harmless to forge, since
-// the forger cannot see the answer; changing something is refused unless
-// the request can only have come from the console's own page (see
-// sameOriginWrite).
+// with one another site makes it send. A forged read tells the forger
+// nothing, since they cannot see the answer, but it costs a query, so the
+// API refuses one the browser marks as coming from another site (see
+// crossSiteAPIRead). Changing something is refused unless the request came
+// from a page of the console's own origin (see sameOriginWrite). That
+// origin is the calendar site's: a script running in the calendar app in an
+// operator's browser would pass. Serving the console under a host name of
+// its own is what would close that.
 
 // quotaStore is what the console needs of storage.Quota.
 type quotaStore interface {
@@ -49,7 +53,7 @@ type quotaStore interface {
 	Top(ctx context.Context, n int) ([]storage.QuotaUser, error)
 	Overrides(ctx context.Context) ([]storage.QuotaOverride, error)
 	SetOverride(ctx context.Context, scope, name string, maxBytes int64) error
-	UnsetOverride(ctx context.Context, scope, name string) (bool, error)
+	RemoveOverrideRow(ctx context.Context, scope, name string) (bool, error)
 }
 
 // adminRequestTimeout bounds one request of the console. The largest-accounts
@@ -111,7 +115,8 @@ func (a *quotaAdmin) guard(next http.Handler) http.Handler {
 			writeAdminError(w, http.StatusMisdirectedRequest, "The quota console is not served under this name.")
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOriginWrite(r) {
+		write := r.Method != http.MethodGet && r.Method != http.MethodHead
+		if (write && !sameOriginWrite(r)) || (!write && crossSiteAPIRead(r)) {
 			writeAdminError(w, http.StatusForbidden, "This request did not come from the quota console.")
 			return
 		}
@@ -136,6 +141,19 @@ func loopbackHost(hostport string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// crossSiteAPIRead reports whether a read of the API was caused by another
+// site, as far as the browser tells. The other site cannot see the answer,
+// but it can make the browser ask, with the operator's login attached, and
+// the largest-accounts listing reads every object row: asked for in a loop,
+// that is load on the database. The pages themselves may be linked to.
+func crossSiteAPIRead(r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/admin/api/") {
+		return false
+	}
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site != "" && site != "same-origin" && site != "none"
 }
 
 // sameOriginWrite reports whether a state-changing request can only have
@@ -300,10 +318,11 @@ func (a *quotaAdmin) setOverride(w http.ResponseWriter, r *http.Request) {
 
 	if req.Remove {
 		name := req.Name
-		if req.Scope == storage.QuotaScopeUser && !strings.HasPrefix(name, "principals/") {
-			name = "principals/" + name
+		if name == "" {
+			writeAdminError(w, http.StatusBadRequest, "Name the override to remove.")
+			return
 		}
-		removed, err := a.store.UnsetOverride(r.Context(), req.Scope, name)
+		removed, err := a.store.RemoveOverrideRow(r.Context(), req.Scope, name)
 		if err != nil {
 			a.fail(w, r, "removing an override", err)
 			return

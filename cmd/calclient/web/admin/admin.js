@@ -75,9 +75,12 @@ function notify(message, isError = false) {
 }
 
 // run wraps an action started from a form or a button: the control is
-// disabled while it runs, and a failure is shown instead of thrown.
+// disabled while it runs, and a failure is shown instead of thrown. The
+// notice of the action before is taken away, so that an old error does not
+// stand next to a new success.
 async function run(control, action) {
   if (control) control.disabled = true;
+  notify('');
   try {
     await action();
   } catch (e) {
@@ -97,11 +100,23 @@ function sizeOf(input) {
   return size;
 }
 
+// changed says what a change did and reads again what it may have altered.
+// The change is made by then: if reading again fails, that is said next to
+// the outcome, not instead of it.
+async function changed(message) {
+  notify(message);
+  try {
+    await Promise.all([showOverrides(), refreshUser()]);
+  } catch (e) {
+    notify(`${message} Showing the new state failed: ${e.message}`, true);
+  }
+}
+
 // removeOverride removes one override by its stored name and says what
 // happened, also when someone else had removed it first.
 async function removeOverride(scope, storedName, shownName) {
   const { removed } = await api('/admin/api/override', { scope, name: storedName, remove: true });
-  notify(removed ? `Override of ${shownName} removed.` : `${shownName} had no override any more.`);
+  await changed(removed ? `Override of ${shownName} removed.` : `${shownName} had no override any more.`);
 }
 
 // The account in the Account panel, and a count of the look-ups started: an
@@ -110,8 +125,10 @@ async function removeOverride(scope, storedName, shownName) {
 let shownLogin = '';
 let lookups = 0;
 
-async function showUser(name) {
-  const mine = ++lookups;
+async function showUser(name, isRefresh = false) {
+  // A refresh after a change is not a new look-up: it must not make the
+  // answer of a look-up the operator started meanwhile look stale.
+  const mine = isRefresh ? lookups : ++lookups;
   const report = await api(`/admin/api/user?name=${encodeURIComponent(name)}`);
   if (mine !== lookups) return;
   // The handlers below act on this account, whatever is shown by the time
@@ -149,13 +166,11 @@ async function showUser(name) {
     run(ev.submitter, async () => {
       const size = sizeOf($('#user-limit', el));
       const { maxBytes } = await api('/admin/api/override', { scope: 'user', name: login, size });
-      notify(`Limit of ${login} set to ${limitText(maxBytes)}.`);
-      await Promise.all([refreshUser(), showOverrides()]);
+      await changed(`Limit of ${login} set to ${limitText(maxBytes)}.`);
     });
   });
   $('#user-limit-remove', el)?.addEventListener('click', ev => run(ev.currentTarget, async () => {
     await removeOverride('user', report.principal, login);
-    await Promise.all([refreshUser(), showOverrides()]);
   }));
   $('#user-result').replaceChildren(el);
 }
@@ -163,7 +178,7 @@ async function showUser(name) {
 // refreshUser reads the shown account again after a change that may have
 // moved its limit.
 function refreshUser() {
-  return shownLogin ? showUser(shownLogin) : Promise.resolve();
+  return shownLogin ? showUser(shownLogin, true) : Promise.resolve();
 }
 
 function lookUp(login) {
@@ -173,8 +188,13 @@ function lookUp(login) {
 
 // ---- overrides --------------------------------------------------------------
 
+// Like the look-ups: of two listings asked for, only the later is shown.
+let listings = 0;
+
 async function showOverrides() {
+  const mine = ++listings;
   const { overrides = [], defaultBytes = 0 } = await api('/admin/api/overrides');
+  if (mine !== listings) return;
   $('#default-line').textContent = `Default limit: ${limitText(defaultBytes)} per account. `
     + 'An account override beats its domain\'s, which beats the default.';
   const box = $('#overrides');
@@ -200,8 +220,6 @@ async function showOverrides() {
     $('[data-act="remove"]', row).addEventListener('click', ev => run(ev.currentTarget, async () => {
       // By the stored name, so that any row can be removed.
       await removeOverride(o.scope, o.name, name);
-      // A domain's override going changes the limit of the account shown too.
-      await Promise.all([showOverrides(), refreshUser()]);
     }));
     body.append(row);
   }
@@ -239,7 +257,6 @@ async function showTop(n) {
 function start() {
   $('#user-form').addEventListener('submit', ev => {
     ev.preventDefault();
-    notify('');
     run(ev.submitter, () => showUser($('#user-name').value.trim()));
   });
   $('#domain-form').addEventListener('submit', ev => {
@@ -248,9 +265,8 @@ function start() {
       const name = $('#domain-name').value.trim().toLowerCase();
       const size = sizeOf($('#domain-size'));
       const { maxBytes } = await api('/admin/api/override', { scope: 'domain', name, size });
-      notify(`Limit for every account of ${name} set to ${limitText(maxBytes)}.`);
       $('#domain-form').reset();
-      await Promise.all([showOverrides(), refreshUser()]);
+      await changed(`Limit for every account of ${name} set to ${limitText(maxBytes)}.`);
     });
   });
   $('#top-form').addEventListener('submit', ev => {

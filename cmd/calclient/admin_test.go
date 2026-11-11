@@ -154,6 +154,14 @@ func TestQuotaConsoleRefusesBadOverrides(t *testing.T) {
 		t.Fatalf("set domain = %d", code)
 	}
 	adminDo(t, h, "POST", "/admin/api/override", `{"scope":"domain","name":"example.org","size":" "}`, adminWrite)
+	// Removal takes the stored name as it is: nothing to remove is said so,
+	// and no name is an error of the request, not of the database.
+	if code, got := adminDo(t, h, "POST", "/admin/api/override", `{"scope":"domain","name":"Example.ORG","remove":true}`, adminWrite); code != http.StatusOK || got["removed"] != false {
+		t.Errorf("remove under another spelling = %d %v, want removed=false", code, got)
+	}
+	if code, _ := adminDo(t, h, "POST", "/admin/api/override", `{"scope":"user","name":"","remove":true}`, adminWrite); code != http.StatusBadRequest {
+		t.Errorf("remove without a name = %d, want 400", code)
+	}
 	if _, got := adminDo(t, h, "GET", "/admin/api/overrides", "", nil); len(got["overrides"].([]any)) != 1 {
 		t.Errorf("overrides after the refused requests = %v, want the one set", got)
 	}
@@ -206,6 +214,17 @@ func TestQuotaConsoleRefusesCrossSiteWrites(t *testing.T) {
 	})
 	if code, _ := adminDo(t, h, "POST", "/admin/api/override", body, other); code != http.StatusForbidden {
 		t.Errorf("another site through the front = %d, want 403", code)
+	}
+	// Another site may not make the browser read the API either: the
+	// largest-accounts listing is a scan of every object.
+	for site, want := range map[string]int{"cross-site": http.StatusForbidden, "same-site": http.StatusForbidden, "same-origin": http.StatusOK, "": http.StatusOK} {
+		headers := map[string]string{}
+		if site != "" {
+			headers["Sec-Fetch-Site"] = site
+		}
+		if code, _ := adminDo(t, h, "GET", "/admin/api/top?n=5", "", headers); code != want {
+			t.Errorf("read with Sec-Fetch-Site %q = %d, want %d", site, code, want)
+		}
 	}
 	// Changing by GET is not a route.
 	if code, _ := adminDo(t, h, "GET", "/admin/api/override?scope=domain&name=example.org&size=0", "", nil); code == http.StatusOK {

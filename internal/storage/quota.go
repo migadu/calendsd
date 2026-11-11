@@ -220,6 +220,20 @@ func (q *Quota) UnsetOverride(ctx context.Context, scope, name string) (bool, er
 	return n > 0, err
 }
 
+// RemoveOverrideRow deletes the row stored under exactly this scope and name
+// and reports whether there was one. UnsetOverride puts the name in its
+// canonical form first, which is right for a name somebody types; this is
+// for a row picked from a listing, so that a row written in another form can
+// be removed as well, and never a different row than the one picked.
+func (q *Quota) RemoveOverrideRow(ctx context.Context, scope, name string) (bool, error) {
+	res, err := q.DB.ExecContext(ctx, `DELETE FROM quota_overrides WHERE scope = $1 AND name = $2`, scope, name)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // Overrides lists every override row, domains first.
 func (q *Quota) Overrides(ctx context.Context) ([]QuotaOverride, error) {
 	rows, err := q.DB.QueryContext(ctx,
