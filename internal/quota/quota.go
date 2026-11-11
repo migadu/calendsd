@@ -49,7 +49,7 @@ type Limits struct {
 // several times the largest value seen, except the size of one object, where
 // the few larger ones are embedded attachments and photos.
 const (
-	DefaultMaxUserBytes         = 50 << 20
+	DefaultMaxUserBytes         = 100 << 20
 	DefaultMaxObjectBytes       = 1 << 20
 	DefaultMaxCalendars         = 100
 	DefaultMaxAddressBooks      = 20

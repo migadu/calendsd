@@ -39,7 +39,7 @@ func TestLimitsResolution(t *testing.T) {
 	if m.Server.Limits == nil || *m.Server.Limits != quota.DefaultLimits() {
 		t.Errorf("limits with no [limits] section = %+v, want the defaults", m.Server.Limits)
 	}
-	if !strings.Contains(m.Server.Canonical(), "limits=user=52428800,event=1048576,contact=1048576,calendars=100,addressbooks=20,objects=25000,inbox=500") {
+	if !strings.Contains(m.Server.Canonical(), "limits=user=104857600,event=1048576,contact=1048576,calendars=100,addressbooks=20,objects=25000,inbox=500") {
 		t.Errorf("the config echo does not show the limits: %s", m.Server.Canonical())
 	}
 

@@ -110,7 +110,7 @@ above where it mattered. The settings are `max_user_bytes`, `max_event_bytes`,
 `max_contact_bytes`, `max_calendars`, `max_address_books`,
 `max_collection_objects` and `max_inbox_items`, documented in
 `config.toml.example`, and they default to limits rather than to unlimited
-(50 MiB per user, 1 MiB per object). Existing data over a limit is left
+(100 MiB per user, 1 MiB per object). Existing data over a limit is left
 usable: only what would take an account further over is refused. The check
 is in storage (`internal/quota`, `internal/storage/quota.go`), not in the
 write interceptor, so that COPY, MOVE, the contacts API and the import are

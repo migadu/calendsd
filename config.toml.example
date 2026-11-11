@@ -275,8 +275,8 @@ change_log_days = 90        # Days to keep sync change rows. A client whose
 # A user's own override wins over their domain's, and either over the value
 # here. A domain override is a limit for each of its users, not a shared pool.
 [limits]
-max_user_bytes = 52428800   # Bytes one user may store, calendars and contacts
-                            # together (50 MiB). Counted: every object in the
+max_user_bytes = 104857600  # Bytes one user may store, calendars and contacts
+                            # together (100 MiB). Counted: every object in the
                             # calendars the user owns and every card in their
                             # address books. A calendar shared with them counts
                             # for its owner. Scheduling-inbox items and

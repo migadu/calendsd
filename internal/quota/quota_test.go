@@ -660,7 +660,7 @@ func TestLimitsValidate(t *testing.T) {
 		t.Errorf("all-zero limits (no limits): %v", err)
 	}
 	d := quota.DefaultLimits()
-	if d.MaxUserBytes != 50<<20 || d.MaxEventBytes != 1<<20 || d.MaxContactBytes != 1<<20 ||
+	if d.MaxUserBytes != 100<<20 || d.MaxEventBytes != 1<<20 || d.MaxContactBytes != 1<<20 ||
 		d.MaxCalendars != 100 || d.MaxAddressBooks != 20 || d.MaxCollectionObjects != 25000 || d.MaxInboxItems != 500 {
 		t.Errorf("defaults = %+v", d)
 	}

@@ -68,10 +68,10 @@ func TestPrincipalPageShowsQuota(t *testing.T) {
 	}
 	if d.Quota.UsedBytes != 3<<20 || d.Quota.Objects != 12 || d.Quota.LimitBytes != quota.DefaultMaxUserBytes ||
 		d.Quota.LimitSource != "default" || d.Quota.AvailableBytes != quota.DefaultMaxUserBytes-3<<20 || d.Quota.Overridden {
-		t.Errorf("quota = %+v, want 3 MiB of the default 50 MiB", *d.Quota.QuotaReport)
+		t.Errorf("quota = %+v, want 3 MiB of the default 100 MiB", *d.Quota.QuotaReport)
 	}
 	page := get(t, h, "/principal?path=principals/alice").Body.String()
-	for _, want := range []string{"<h2>Storage</h2>", "3.0 MiB", "50.0 MiB", "from: default", "47.0 MiB", "/api/set-quota"} {
+	for _, want := range []string{"<h2>Storage</h2>", "3.0 MiB", "100.0 MiB", "from: default", "97.0 MiB", "/api/set-quota"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("principal page missing %q", want)
 		}
