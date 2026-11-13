@@ -69,8 +69,13 @@ function openEvent(inst) {
 // On a phone the 7-column week is unusable; fall back to the single-day view
 // on load and whenever the viewport crosses into the narrow range.
 const narrowMQ = window.matchMedia('(max-width: 760px)');
+// Narrower still, a month cell has no room for event titles: cal.css reduces
+// the chips to colour dots, and a tap on a day opens that day instead.
+const compactMQ = window.matchMedia('(max-width: 600px)');
 if (narrowMQ.matches && view === 'week') view = 'day';
 narrowMQ.addEventListener('change', e => {
+  // the title is abbreviated on narrow screens (see title())
+  if (!$('#topbar').hidden) $('#cal-title').textContent = title();
   // replace, not push: a viewport crossing (window drag, tablet rotate) isn't a
   // user view-switch, so it must not stack history entries.
   if (e.matches && view === 'week' && !$('#topbar').hidden) setGridView('day', null, { replace: true });
@@ -139,15 +144,19 @@ function reload() {
 
 function title() {
   const { start, end } = range();
-  const opts = { month: 'long', year: 'numeric' };
-  if (view === 'month') return cursor.toLocaleDateString([], opts);
-  if (view === 'day') return cursor.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-  const endIncl = addDays(end, -1);
-  const sameMonth = start.getMonth() === endIncl.getMonth();
-  const s = start.toLocaleDateString([], { month: 'short', day: 'numeric' });
-  const e = endIncl.toLocaleDateString([], sameMonth
-    ? { day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
-  return `${s} – ${e}`;
+  // Narrow screens share the title's row with the navigation and the view
+  // picker, so it is abbreviated there.
+  const narrow = narrowMQ.matches;
+  if (view === 'month') return cursor.toLocaleDateString([], { month: narrow ? 'short' : 'long', year: 'numeric' });
+  if (view === 'day') {
+    return cursor.toLocaleDateString([], narrow
+      ? { weekday: 'short', month: 'short', day: 'numeric' }
+      : { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  }
+  // formatRange collapses the shared parts itself ("Nov 9 – 15, 2026"). Asking
+  // for a day and year without the month instead yields "2026 (day: 15)".
+  return new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', year: 'numeric' })
+    .formatRange(start, addDays(end, -1));
 }
 
 // instances overlapping the calendar date `day`, with the day's boundaries
@@ -173,6 +182,7 @@ export function renderGrid(main) {
     b.classList.toggle('active', on);
     b.setAttribute('aria-pressed', String(on));
   }
+  $('#view-select').value = view;
   $('#cal-title').textContent = title();
   // First paint: the calendar list (and with it the range fetch) hasn't
   // landed yet — say so instead of drawing a confidently empty grid. An
@@ -401,7 +411,7 @@ function chipFor(inst) {
   const tentative = unconfirmedCls(inst);
   const key = store.instanceKey(inst);
   const chip = inst.allDay
-    ? html`<button class="chip${tentative}" data-key="${key}" style="background:${color};color:${store.inkOn(color)}">${inst.summary}</button>`
+    ? html`<button class="chip${tentative}" data-key="${key}" style="--c:${color}">${inst.summary}</button>`
     : html`<button class="chip timed${tentative}" data-key="${key}"><span class="dot" style="background:${color}"></span>${fmtTime(inst.start)} ${inst.summary}</button>`;
   chip.addEventListener('click', ev => { ev.stopPropagation(); openEvent(inst); });
   return chip;
@@ -458,7 +468,8 @@ function renderMonth(instances) {
         more.addEventListener('click', ev => { ev.stopPropagation(); setGridView('agenda', day); });
         cell.append(more);
       }
-      const create = () => openEventDialog(null, day);
+      // On a phone the chips are bare dots, so a day opens instead of a new event.
+      const create = () => (compactMQ.matches ? setGridView('day', day) : openEventDialog(null, day));
       cell.addEventListener('click', create);
       // A role="button" div doesn't get native Space/Enter activation, so wire
       // both (and stop Space from scrolling the page).
@@ -472,7 +483,7 @@ function renderMonth(instances) {
         const color = store.calColor(s.inst.calHref);
         const bar = html`<button class="span-bar${s.contLeft ? ' cl' : ''}${s.contRight ? ' cr' : ''}${unconfirmedCls(s.inst)}"
           data-key="${store.instanceKey(s.inst)}"
-          style="grid-column:${s.colStart + 1}/${s.colEnd + 2};grid-row:${s.lane + 1};background:${color};color:${store.inkOn(color)}"
+          style="grid-column:${s.colStart + 1}/${s.colEnd + 2};grid-row:${s.lane + 1};--c:${color}"
           title="${s.inst.summary}">${s.contLeft ? '‹ ' : ''}${s.inst.summary}</button>`;
         // (the ‹ continuation marker is text, not an icon: it prefixes a
         // truncated title inside the bar and must flow with the text)
@@ -537,7 +548,10 @@ function renderTimed(instances, days) {
       const s = Math.max(0, (inst.start - top) / HOUR);
       const e = Math.min(24, (inst.end - top) / HOUR);
       const w = 100 / p.cols;
-      const block = html`<button class="block${unconfirmedCls(inst)}" data-key="${store.instanceKey(inst)}" style="top:${s * HOUR_REM}rem;height:${Math.max(.6, (e - s) * HOUR_REM)}rem;left:calc(${p.col * w}% + 2px);width:calc(${w}% - 4px);right:auto;background:${store.calColor(inst.calHref)};color:${store.calInk(inst.calHref)}">${fmtTime(inst.start)} ${inst.summary}</button>`;
+      // A block is never shorter than one line of text; one too short for
+      // two lines is laid out as a single truncated line (.short).
+      const hRem = Math.max(1.15, (e - s) * HOUR_REM);
+      const block = html`<button class="block${hRem < 2 ? ' short' : ''}${unconfirmedCls(inst)}" data-key="${store.instanceKey(inst)}" style="top:${s * HOUR_REM}rem;height:${hRem}rem;left:calc(${p.col * w}% + 2px);width:calc(${w}% - 4px);right:auto;--c:${store.calColor(inst.calHref)}">${fmtTime(inst.start)} ${inst.summary}</button>`;
       block.addEventListener('click', ev => { ev.stopPropagation(); openEvent(inst); });
       attachBlockDrag(block, inst, day);
       col.append(block);

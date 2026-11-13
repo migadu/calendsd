@@ -62,6 +62,7 @@ test('a weekly series typed in Zurich time is stored zoned and keeps its hour af
   await page.fill('#ev-end', '2026-03-27');
   await page.fill('#ev-end-time', '10:00');
   await page.locator('#ev-end-time').blur();
+  await page.click('#ev-more');   // repeat lives behind More options
   await page.selectOption('#ev-freq', 'WEEKLY');
   await page.click('#ev-save');
   await expect(page.locator('#ev-title')).toHaveCount(0);

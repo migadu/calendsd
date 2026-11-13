@@ -23,6 +23,7 @@ test('Escape closes the editor without saving', async ({ page }) => {
 
 test('repeat menu is selectable, and Enter on it does not submit', async ({ page }) => {
   await page.click('#new-event');
+  await page.click('#ev-more');   // repeat lives behind More options
   await page.selectOption('#ev-freq', 'WEEKLY');
   await expect(page.locator('#ev-freq')).toHaveValue('WEEKLY');
   // Enter while a <select> is focused must open the menu, not save+close.
@@ -60,6 +61,7 @@ test('Enter on the focused Cancel button cancels instead of saving', async ({ pa
 
 test('"repeat ends after…" shows the occurrences unit', async ({ page }) => {
   await page.click('#new-event');
+  await page.click('#ev-more');   // repeat lives behind More options
   await page.selectOption('#ev-freq', 'WEEKLY');
   await page.selectOption('#ev-ends', 'count');
   await expect(page.locator('#ev-count')).toBeVisible();

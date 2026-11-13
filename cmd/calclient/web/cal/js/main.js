@@ -220,6 +220,8 @@ $('#nav-next').addEventListener('click', () => gridNav(1));
 for (const b of document.querySelectorAll('#view-seg button')) {
   b.addEventListener('click', () => setGridView(b.dataset.view));
 }
+// Narrow screens swap the segmented control for a select (see cal.css).
+$('#view-select').addEventListener('change', ev => setGridView(ev.target.value));
 $('#bell').addEventListener('click', () => toggleInvites());
 $('#invites-close').addEventListener('click', () => toggleInvites(false));
 $('#new-event').addEventListener('click', () => { closeMenus(); openEventDialog(null); });
@@ -277,9 +279,8 @@ function renderSidebar() {
   // here, so keep it out of the calendar list entirely.
   for (const cal of store.state.calendars.filter(c => c.supportsEvents)) {
     const li = html`<li data-href="${cal.href}">
-      <label><input type="checkbox" ${store.state.hidden.has(cal.href) ? '' : 'checked'}>
-        <span class="dot" style="background:${store.calColor(cal.href)}"></span>
-        <span class="name">${cal.displayName || cal.name}</span>
+      <label><input type="checkbox" class="dot" style="--c:${store.calColor(cal.href)};--c-ink:${store.calInk(cal.href)}" ${store.state.hidden.has(cal.href) ? '' : 'checked'}>
+        <span class="name" title="${cal.displayName || cal.name}">${cal.displayName || cal.name}</span>
         ${cal.delegatedFrom && frag`<span class="type-tag" title="Delegated by ${cal.delegatedFrom}">${cal.delegatedFrom}</span>`}
         ${cal.readOnly && frag`<span class="ro-badge" title="Shared with you (read-only)">${icon('lock', 12)}</span>`}</label>
       ${!cal.delegatedFrom && frag`<button class="gear" title="${cal.readOnly ? 'Shared calendar' : 'Calendar settings'}">${icon('gear', 14)}</button>`}
@@ -316,8 +317,8 @@ function calendarMenu(cal) {
       <label>Color<input id="cm-color" type="color" value="${store.calColor(cal.href)}" ${ro ? 'disabled' : ''}></label>
       <label class="full">Description<textarea id="cm-desc" rows="2" placeholder="What this calendar is for (optional)" ${ro ? 'disabled' : ''}>${cal.description ?? ''}</textarea></label>
     </div>
-    ${!ro && frag`<label class="row cm-private"><input type="checkbox" id="cm-private" ${cal.private ? 'checked' : ''}>
-      <span>Private — hide this calendar's busy times from other people's free/busy and scheduling</span></label>`}
+    ${!ro && frag`<label class="row cm-private"><input type="checkbox" id="cm-private" ${cal.private ? 'checked' : ''}> Private</label>
+      <p class="hint cm-private-hint">Hides this calendar's busy times from other people's free/busy and scheduling.</p>`}
     ${!ro && frag`<section class="share">
       <h3>Shared with</h3>
       <div id="cm-sharees" class="sharee-list"><p class="note">Loading…</p></div>

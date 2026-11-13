@@ -37,9 +37,11 @@ button {
   color: var(--ink); padding: .35rem .8rem; cursor: pointer;
 }
 button:hover { background: var(--color-background-alt); }
-/* Primary inverts on hover — the theme's button behaviour. */
+/* Primary darkens on hover: the main action stays a solid, filled button
+   (inverting it to transparent made it look like it had gone away). */
+:root { --accent-hover: color-mix(in srgb, var(--accent) 82%, #000); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-button.primary:hover { background: transparent; color: var(--accent); }
+button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 button.ghost { border: none; background: none; color: var(--accent); }
 button.danger { color: var(--danger); }
 /* A disabled action button must read as disabled — dim it, show not-allowed,
@@ -48,10 +50,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 button:disabled:hover { background: var(--panel); }
 button.primary:disabled, button.primary:disabled:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 button.ghost:disabled, button.ghost:disabled:hover { background: none; }
-/* The sign-in button behaves like every other primary: inverts on hover.
+/* The sign-in button behaves like every other primary: darkens on hover.
    (A former ID-pinned colour set used to silently beat button:hover, leaving
    the app's most important CTA without any hover feedback.) */
-#login button:hover { background: transparent; color: var(--accent); }
+#login button:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 input, select, textarea {
   font: inherit; color: var(--ink); border: 1px solid var(--line);
   padding: .4rem .55rem; background: var(--panel);
@@ -74,6 +76,9 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 #login .sub { margin: 0 0 .5rem; color: var(--dim); }
 #login label { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; color: var(--dim); }
 #login label.row { flex-direction: row; align-items: center; gap: .4rem; }
+/* the error line takes no room until there is an error to show */
+#login-error:empty { display: none; }
+#login-error { margin: 0; }
 #login button { margin-top: .4rem; padding: .55rem; background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
 /* ---- topbar ---- */
@@ -81,12 +86,15 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
   display: flex; align-items: center; gap: .8rem; padding: .45rem .9rem;
   background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap;
 }
-#brand { font-family: var(--font-mono); font-weight: 600; font-size: 1.05rem; margin-right: .4rem; }
 #mainnav a { text-decoration: none; color: var(--dim); padding: .3rem .6rem; }
 #mainnav a.active { color: var(--accent); background: var(--color-background-alt); font-weight: 600; }
-#cal-controls { display: flex; align-items: center; gap: .4rem; margin-left: .6rem; }
-#cal-title { font-weight: 600; min-width: 11rem; text-align: center; }
-#view-seg { display: inline-flex; border: 1px solid var(--line); overflow: hidden; }
+/* The controls fill the bar: date navigation and the title on the left, the
+   view switcher pinned right — so a title of any length moves nothing. */
+#cal-controls { display: flex; align-items: center; gap: .4rem; margin-left: .6rem; flex: 1; min-width: 0; }
+#cal-title { font-weight: 600; margin-left: .4rem; }
+#view-seg { display: inline-flex; border: 1px solid var(--line); overflow: hidden; margin-left: auto; }
+/* narrow screens swap the segmented control for this select (media query) */
+#view-select { display: none; }
 #view-seg button { border: none; padding: .35rem .7rem; }
 #view-seg button.active { background: var(--accent); color: var(--accent-ink); }
 /* ---- icons (see shared/icons.js) ----
@@ -106,7 +114,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 #bell:hover { background: var(--color-background-alt); }
 /* A small square count badge — sharp, like every other badge/pill in the theme. */
 #bell-badge {
-  position: absolute; top: -3px; right: -3px; background: var(--danger); color: #fff;
+  position: absolute; top: -3px; right: -3px; background: var(--danger); color: var(--bg);
   font: var(--font-weight-semibold) .6rem/1 var(--font-mono);
   min-width: 1.1em; height: 1.1em; padding: 0 .2em; box-sizing: border-box;
   display: inline-flex; align-items: center; justify-content: center;
@@ -147,13 +155,25 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
   background: var(--panel); overflow-y: auto; flex-shrink: 0;
 }
 #sidebar h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--dim); margin: 1.2rem 0 .4rem; }
-#new-event { width: 100%; padding: .55rem; }
+#new-event { width: 100%; padding: .55rem; margin-bottom: .9rem; }
 #cal-list { list-style: none; margin: 0; padding: 0; }
 #cal-list li { display: flex; align-items: center; gap: .45rem; padding: .28rem .2rem; }
 #cal-list li:hover { background: var(--color-background-alt); }
 #cal-list li[draggable="true"] { cursor: grab; }
 #cal-list li.dragging { opacity: .45; }
-#cal-list .dot { width: 12px; height: 12px; flex-shrink: 0; }
+/* The visibility checkbox is the calendar's colour dot: filled with a tick
+   when shown, a hollow ring when hidden — so the colour never disappears. */
+#cal-list input.dot {
+  appearance: none; -webkit-appearance: none; position: relative; flex-shrink: 0;
+  width: 15px; height: 15px; margin: 0; padding: 0; cursor: pointer;
+  border: 2px solid var(--c); background: transparent;
+}
+#cal-list input.dot:checked { background: var(--c); }
+#cal-list input.dot:checked::after {
+  content: ""; position: absolute; inset: -1px; background: var(--c-ink);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m6.5 12.5 3.5 3.5 7.5-8' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m6.5 12.5 3.5 3.5 7.5-8' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 #cal-list label { flex: 1; display: flex; align-items: center; gap: .45rem; cursor: pointer; overflow: hidden; }
 #cal-list .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #cal-list .gear { border: none; background: none; color: var(--dim); padding: .1rem .3rem; visibility: hidden; }
@@ -184,13 +204,16 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 }
 .month .span-bar {
   pointer-events: auto; align-self: start; margin: 0 2px; height: 1.1rem;
-  border: none; color: #fff; cursor: pointer;
+  cursor: pointer;
   font-size: .74rem; line-height: 1.1rem; padding: 0 .4rem; text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.month .span-bar.cl { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: 0; }
+.month .span-bar.cl { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: 0; border-left-width: 0; }
 .month .span-bar.cr { border-top-right-radius: 0; border-bottom-right-radius: 0; margin-right: 0; }
-.month .cell.other { background: var(--color-background-alt); color: var(--dim); }
+/* Days outside the month recede into the page background, leaving the tint
+   to today alone. */
+.month .cell.other { background: var(--bg); color: var(--dim); }
+.month .cell.other .chip { opacity: .6; }
 .month .cell.today { background: var(--today); }
 /* tint layers over any cell background (today/other keep their color); ink-based
    so it darkens light cells and lightens dark ones */
@@ -200,18 +223,30 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 .month .cell .num { font-size: .78rem; padding: .05rem .3rem; display: inline-block; }
 .month .cell.today .num { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .chip {
-  display: block; width: 100%; text-align: left; border: none;
-  padding: .1rem .35rem; margin: .12rem 0; font-size: .74rem; color: #fff;
+  display: block; width: 100%; text-align: left;
+  padding: .1rem .35rem; margin: .12rem 0; font-size: .74rem;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
 }
-.chip.timed { background: none !important; color: var(--ink); padding-left: .2rem; }
+/* Event fills: a tint of the calendar colour (--c, set inline) with a solid
+   edge in the full colour and ink-coloured text — readable for any colour a
+   user picks, in both schemes, where a solid fill needed black-or-white text
+   that went low-contrast on mid tones. */
+.chip, .month .span-bar, .week .block {
+  background: color-mix(in srgb, var(--c, var(--accent)) 26%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--c, var(--accent)) 45%, var(--panel));
+  border-left: 3px solid var(--c, var(--accent));
+  color: var(--ink);
+}
+.chip.timed { background: none !important; border: none; padding-left: .2rem; }
 .chip.timed .dot { display: inline-block; width: 7px; height: 7px; margin-right: .3rem; }
 /* unconfirmed invitations (no reply yet, or "maybe") in any view */
 .chip.tentative, .month .span-bar.tentative, .week .block.tentative,
 .agenda .item.tentative { opacity: .6; font-style: italic; }
 /* slight hover on events; timed chips have no fill, so give them one instead */
-.chip:hover, .month .span-bar:hover, .week .block:hover { filter: brightness(1.08); }
-.chip.timed:hover { background: var(--color-background-alt) !important; filter: none; }
+.chip:hover, .month .span-bar:hover, .week .block:hover {
+  background: color-mix(in srgb, var(--c, var(--accent)) 40%, var(--panel));
+}
+.chip.timed:hover { background: var(--color-background-alt) !important; }
 .more { border: none; background: none; font-size: .72rem; color: var(--dim); cursor: pointer; padding: 0 .35rem; }
 
 /* an incoming push flashes the events it changed, so a background update is
@@ -238,18 +273,19 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 .week .col.today { background: var(--today); }
 .week .hline { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
 .week .block {
-  position: absolute; left: 2px; right: 4px; color: #fff;
+  position: absolute; left: 2px; right: 4px;
   font-size: .72rem; padding: .15rem .3rem; overflow: hidden; cursor: pointer; text-align: left;
-  border: 1px solid rgba(255, 255, 255, .5);   /* separates adjacent overlap columns */
 }
+/* too short for two lines: one truncated line, no vertical padding */
+.week .block.short { padding: 0 .3rem; line-height: 1rem; white-space: nowrap; text-overflow: ellipsis; }
 /* current-time indicator, drawn across today's column in the day/week grid */
 .week .now-line {
   position: absolute; left: 0; right: 0; height: 0; z-index: 3; pointer-events: none;
-  border-top: 2px solid var(--color-crimson);
+  border-top: 2px solid var(--danger);
 }
 .week .now-line::before {
   content: ""; position: absolute; left: -3px; top: -4px;
-  width: 7px; height: 7px; background: var(--color-crimson);
+  width: 7px; height: 7px; background: var(--danger);
 }
 
 /* ---- agenda ---- */
@@ -260,9 +296,11 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 .agenda h3.today { color: var(--accent); }
 .agenda .item {
   display: flex; gap: .8rem; align-items: baseline; background: var(--panel);
-  border: 1px solid var(--line); padding: .5rem .8rem; margin: .3rem 0;
+  border: 1px solid var(--line); padding: .5rem .8rem; margin: 0;
   cursor: pointer; width: 100%; text-align: left;
 }
+/* a day's items form one box divided by hairlines, not a stack of cards */
+.agenda .item + .item { border-top: none; }
 .agenda .item:hover { background: var(--color-background-alt); border-color: var(--line); }
 .agenda .time { color: var(--dim); font-size: .8rem; min-width: 7.5rem; }
 .agenda .dot { width: 10px; height: 10px; flex-shrink: 0; align-self: center; }
@@ -276,7 +314,8 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 }
 .dialog {
   background: var(--panel); box-shadow: var(--shadow);
-  width: 34rem; max-width: 100%; padding: 1.2rem 1.4rem; position: relative;
+  --dialog-pad-x: 1.4rem; --dialog-pad-y: 1.2rem;
+  width: 34rem; max-width: 100%; padding: var(--dialog-pad-y) var(--dialog-pad-x); position: relative;
 }
 /* corner dismiss for read-only detail popovers (editors use an explicit Cancel) */
 .dialog-close {
@@ -291,9 +330,19 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 .dialog .grid .full { grid-column: 1 / -1; }
 .dialog label { display: flex; flex-direction: column; gap: .2rem; font-size: .8rem; color: var(--dim); }
 .dialog label.row { flex-direction: row; align-items: center; gap: .4rem; font-size: .85rem; color: var(--ink); }
-.dialog label.cm-private { align-items: flex-start; margin-top: .5rem; }
-.dialog label.cm-private input { margin-top: .15rem; }
-.dialog .actions { display: flex; gap: .5rem; margin-top: 1rem; justify-content: flex-end; }
+.dialog label.cm-private { margin-top: .5rem; }
+.dialog .cm-private-hint { margin: .1rem 0 0; }
+/* "More options" in the event editor: a quiet left-aligned disclosure */
+#ev-more { justify-self: start; padding: .2rem .3rem; font-size: .85rem; }
+/* The action row sticks to the bottom of the scrolling overlay, so Save and
+   Cancel stay in reach however tall the form is. It bleeds to the dialog's
+   edges so the content scrolling underneath is fully covered. */
+.dialog .actions {
+  display: flex; gap: .5rem; justify-content: flex-end;
+  position: sticky; bottom: 0; z-index: 6; background: var(--panel);
+  margin: 1rem calc(-1 * var(--dialog-pad-x)) calc(-1 * var(--dialog-pad-y));
+  padding: .7rem var(--dialog-pad-x); border-top: 1px solid var(--line);
+}
 .dialog .actions .danger { margin-right: auto; }
 .dialog input[type="text"], .dialog input[type="email"], .dialog input[type="url"], .dialog input[type="tel"] { width: 100%; }
 /* Starts/Ends: a native date picker beside the app-formatted time field, so
@@ -371,6 +420,9 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 .rem-custom { display: inline-flex; align-items: center; gap: .3rem; }
 .rem-add { padding: .1rem .3rem; font-size: .8rem; }
 .rem-kept { color: var(--dim); font-size: .85rem; display: inline-flex; align-items: center; gap: .4rem; }
+
+/* the availability strip takes no room (or grid gap) until it has content */
+.dialog .avail:empty { display: none; }
 
 /* a small dim explanatory line inside the dialog grid */
 .dialog .hint { color: var(--dim); font-size: .78rem; margin: -.2rem 0 .2rem; }
@@ -476,7 +528,9 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 .ct-nav-row .ct-nav { flex: 1; min-width: 0; }
 .ct-nav-act { border: none; background: none; color: var(--dim); cursor: pointer;
   font-size: 1rem; line-height: 1; padding: .1rem .3rem; visibility: hidden; }
-.ct-nav-row:hover .ct-nav-act { visibility: visible; }
+.ct-nav-row:hover .ct-nav-act, .ct-nav-row:focus-within .ct-nav-act { visibility: visible; }
+/* no hover on touch: show the row actions permanently, like the calendar gear */
+@media (hover: none) { .ct-nav-act { visibility: visible; } }
 .ct-nav-act:hover { color: var(--accent); background: var(--color-background-alt); }
 .ct-nav-del:hover { color: var(--danger); }
 .ct-nav { display: flex; align-items: center; gap: .5rem; width: 100%; text-align: left;
@@ -488,15 +542,17 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 .ct-nav-count { font-size: .78rem; color: var(--dim); flex-shrink: 0; }
 .ct-nav.active .ct-nav-count { color: var(--accent-ink); }
 @media (max-width: 640px) {
-  .contacts-2col { flex-direction: column; }
+  /* stretch, or the column sizes to its widest row and runs off-screen */
+  .contacts-2col { flex-direction: column; align-items: stretch; }
   .ct-side { width: auto; flex-direction: row; flex-wrap: wrap; }
   .ct-side-h { width: 100%; }
 }
 .contact {
   display: flex; align-items: center; gap: .8rem; background: var(--panel);
-  border: 1px solid var(--line); padding: .55rem .8rem; margin: .35rem 0;
+  border: 1px solid var(--line); padding: .55rem .8rem; margin: 0;
   width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
 }
+.contact + .contact { border-top: none; }
 .contact:hover { background: var(--color-background-alt); }
 /* Square chip for a contact's initials or photo (the shared theme squares all
    corners), shared by the list row, the detail head (avatar-lg) and the editor
@@ -677,17 +733,83 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
 
 /* ---- narrow screens ---- */
 @media (max-width: 760px) {
+  /* Top bar: one row of section links and account controls, and on the
+     calendar a second row of date navigation — never wider than the screen. */
+  #topbar { gap: .4rem; padding: .4rem .6rem; }
   #menu-toggle { display: inline-flex; align-items: center; }
-  #cal-title { min-width: 0; }
+  body:not([data-view="calendar"]) #menu-toggle { display: none; }   /* the drawer is the calendar's */
+  #mainnav { display: flex; min-width: 0; }
+  #mainnav a { padding: .3rem .45rem; }
+  #whoami { max-width: 5.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #cal-controls { order: 10; flex: 1 0 100%; margin-left: 0; }
+  #cal-title { flex: 1; min-width: 0; margin-left: .2rem; font-size: .9rem; line-height: 1.15; }
+  #view-seg { display: none; }
+  #view-select { display: block; flex: none; }
+  .overlay { padding: .6rem; }
+  .dialog { --dialog-pad-x: 1rem; --dialog-pad-y: 1rem; }
   .dialog .grid { grid-template-columns: 1fr; }
   /* the calendar list slides in as an off-canvas drawer over the content,
      so calendar visibility/create/recolor stay reachable on a phone. */
   body[data-view="calendar"] #sidebar {
-    position: fixed; top: 0; left: 0; bottom: 0; width: 15rem; z-index: 45;
+    position: fixed; top: 0; left: 0; bottom: 0; width: min(19rem, 88vw); z-index: 45;
     transform: translateX(-100%); transition: transform .2s ease;
   }
   body[data-view="calendar"].sidebar-open #sidebar { transform: translateX(0); box-shadow: var(--shadow); }
   body.sidebar-open #scrim { display: block; }
+}
+
+/* ---- phones: month cells too narrow for titles ----
+   Events shrink to colour dots and a tap on the day opens it (grid.js routes
+   the cell click to the day view at this width), so the chips themselves
+   take no pointer events. */
+@media (max-width: 600px) {
+  #content { padding: .4rem; }
+  .month { min-height: 0; }
+  .month .cell { padding: .15rem; min-height: 3.4rem; }
+  .month .cell .num { display: block; width: fit-content; }   /* dots start on their own line */
+  .month .cell .chip, .month .more, .month .span-bar { pointer-events: none; }
+  .month .cell .chip {
+    display: inline-block; width: 8px; height: 8px; padding: 0; margin: 2px 1px 0;
+    font-size: 0; border: none; vertical-align: top;
+    background: var(--c) !important; border-radius: 50% !important;
+  }
+  .month .cell .chip.timed { background: none !important; }
+  .month .cell .chip.timed .dot { display: block; width: 8px; height: 8px; margin: 0; }
+  .month .cell .chip.needs-action { outline-width: 1px; outline-offset: 1px; }
+  .month .cell .chip.needs-action::before { display: none; }
+  .month .more { display: block; font-size: .62rem; padding: 0 .1rem; white-space: nowrap; }
+  .month .span-bar { font-size: .62rem; padding: 0 .2rem; }
+}
+
+/* ---- touch: finger-sized targets ---- */
+@media (pointer: coarse) {
+  .mm-day { height: 2.4rem; }
+  .mm-head .icon-btn, #cal-list .gear, .ct-nav-act, .ct-side-add, .st-del,
+  .multi-row .mr-del, .rem-row .rem-remove, .dialog-close {
+    min-width: 2.5rem; min-height: 2.5rem;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .chips .guest button { min-width: 2rem; min-height: 2rem; }
+  #cal-list li { padding: .1rem .2rem; }
+  #cal-list label { min-height: 2.5rem; }
+  #topbar button, #topbar select, #mainnav a { min-height: 2.5rem; }
+  #mainnav a { display: inline-flex; align-items: center; }
+}
+
+/* ---- dark scheme: a hairline ring keeps dark calendar colours visible
+   against the near-black panel ---- */
+@media (prefers-color-scheme: dark) {
+  /* (not the sidebar checkbox-dot: its own coloured border already rings it) */
+  .dot:not(input), .cal-dot, .cal-swatch { box-shadow: 0 0 0 1px var(--line); }
+  /* event tints need more colour to lift off the near-black panel */
+  .chip, .month .span-bar, .week .block {
+    background: color-mix(in srgb, var(--c, var(--accent)) 45%, var(--panel));
+    border-color: color-mix(in srgb, var(--c, var(--accent)) 70%, var(--panel));
+    border-left-color: var(--c, var(--accent));
+  }
+  .chip:hover, .month .span-bar:hover, .week .block:hover {
+    background: color-mix(in srgb, var(--c, var(--accent)) 58%, var(--panel));
+  }
 }
 
 /* ---- tasks view ---- */
@@ -703,8 +825,8 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
 .task-row {
   display: flex; align-items: center; gap: .6rem; padding: .35rem .5rem;
   background: var(--panel); border: 1px solid var(--line);
-  margin-bottom: .3rem;
 }
+.task-row + .task-row { border-top: none; }
 .task-row .task-check { width: 1.05rem; height: 1.05rem; flex-shrink: 0; }
 .task-row .task-main {
   flex: 1; display: flex; align-items: baseline; gap: .6rem; min-width: 0;

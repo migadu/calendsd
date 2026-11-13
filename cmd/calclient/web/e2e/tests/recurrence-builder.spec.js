@@ -38,6 +38,7 @@ test('every-2-weeks on selected weekdays writes INTERVAL and BYDAY', async ({ pa
   await login(page);
   await page.click('#new-event');
   await page.fill('#ev-title', title);
+  await page.click('#ev-more');   // repeat lives behind More options
   await page.selectOption('#ev-freq', 'WEEKLY');
 
   await expect(page.locator('#ev-interval-wrap')).toBeVisible();

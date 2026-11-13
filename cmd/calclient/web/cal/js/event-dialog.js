@@ -6,6 +6,7 @@
 import * as store from '/shared/store.js';
 import * as ical from '/shared/ical.js';
 import { $, html, frag } from '/shared/dom.js';
+import { icon } from '/shared/icons.js';
 import { DAY, localDate, formatTimeOfDay, parseTimeOfDay, startOfDay, addDays, writeZone, zoneFields,
   zonedToInstant, fieldsFromInputs, fieldsFromWallMs, wallMs, dateValueIn, weekdayIn, formatHM } from '/shared/time.js';
 import { toast, showError, busyWhile } from './ui.js';
@@ -122,8 +123,6 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
     </div>`}
     <div class="grid">
       <label class="full">Title<input id="ev-title" type="text" value="${inst?.summary === '(no title)' ? '' : inst?.summary ?? ''}" placeholder="Add a title"></label>
-      <label>Calendar<select id="ev-cal"></select></label>
-      <label class="row" style="align-self:end"><input type="checkbox" id="ev-allday" ${(inst?.allDay || o.allDay) ? 'checked' : ''}> All day</label>
       <label>Starts<span class="dt-pair">
         <input id="ev-start" type="date">
         <input id="ev-start-time" type="text" class="time-field" list="ev-times" autocomplete="off" spellcheck="false">
@@ -133,36 +132,42 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
         <input id="ev-end-time" type="text" class="time-field" list="ev-times" autocomplete="off" spellcheck="false">
       </span></label>
       <datalist id="ev-times"></datalist>
-      <label>Repeat<select id="ev-freq" ${isRecurring ? 'disabled' : ''}>
-        <option value="">Does not repeat</option>
-        <option value="DAILY">Every day</option>
-        <option value="WEEKLY">Every week</option>
-        <option value="MONTHLY">Every month</option>
-        <option value="YEARLY">Every year</option>
-      </select></label>
-      <label id="ev-interval-wrap" hidden>Every<span style="display:flex;gap:.3rem;align-items:center">
-        <input id="ev-interval" type="number" min="1" max="365" value="1" style="width:4.5rem" ${isRecurring ? 'disabled' : ''}>
-        <span id="ev-interval-unit"></span>
-      </span></label>
-      <label id="ev-byday-wrap" class="full" hidden>On<span id="ev-byday" class="byday"></span></label>
-      <label id="ev-ends-wrap" hidden>Repeat ends<span style="display:flex;gap:.3rem;align-items:center">
-        <select id="ev-ends">
-          <option value="never">never</option>
-          <option value="count">after a number of times…</option>
-          <option value="until">on a date…</option>
-        </select>
-        <input id="ev-count" type="number" min="1" value="10" style="width:4.5rem" hidden>
-        <span id="ev-count-unit" hidden>times</span>
-        <input id="ev-until" type="date" hidden>
-      </span></label>
-      <label class="full" id="ev-remind-field">Reminders</label>
-      <label class="full">Location<input id="ev-loc" type="text" value="${inst?.location ?? ''}" placeholder="Add a location"></label>
-      <label class="full">Meeting link<input id="ev-url" type="url" value="${inst?.url ?? ''}" placeholder="e.g. https://zoom.us/j/123456789"></label>
-      <label class="full row"><input type="checkbox" id="ev-private" ${inst?.confidential ? 'checked' : ''}> Private — anyone this calendar is shared with read-only sees only “Busy”, not the title or details</label>
+      <label class="full row"><input type="checkbox" id="ev-allday" ${(inst?.allDay || o.allDay) ? 'checked' : ''}> All day</label>
       <label class="full" id="ev-guests">Guests</label>
       <span class="full hint" id="ev-guest-hint" hidden>When you save, your guests are notified of the change automatically; removing a guest cancels their copy.</span>
       <span class="full avail" id="ev-avail"></span>
-      <label class="full">Notes<textarea id="ev-desc" rows="3">${inst?.description ?? ''}</textarea></label>
+      <label class="full">Location<input id="ev-loc" type="text" value="${inst?.location ?? ''}" placeholder="Add a location"></label>
+      <label>Calendar<select id="ev-cal"></select></label>
+      <button type="button" class="ghost full" id="ev-more" aria-expanded="false" aria-controls="ev-more-body">${icon('plus', 13)} More options</button>
+      <div class="grid full" id="ev-more-body" hidden>
+        <label>Repeat<select id="ev-freq" ${isRecurring ? 'disabled' : ''}>
+          <option value="">Does not repeat</option>
+          <option value="DAILY">Every day</option>
+          <option value="WEEKLY">Every week</option>
+          <option value="MONTHLY">Every month</option>
+          <option value="YEARLY">Every year</option>
+        </select></label>
+        <label id="ev-interval-wrap" hidden>Every<span style="display:flex;gap:.3rem;align-items:center">
+          <input id="ev-interval" type="number" min="1" max="365" value="1" style="width:4.5rem" ${isRecurring ? 'disabled' : ''}>
+          <span id="ev-interval-unit"></span>
+        </span></label>
+        <label id="ev-byday-wrap" class="full" hidden>On<span id="ev-byday" class="byday"></span></label>
+        <label id="ev-ends-wrap" hidden>Repeat ends<span style="display:flex;gap:.3rem;align-items:center">
+          <select id="ev-ends">
+            <option value="never">never</option>
+            <option value="count">after a number of times…</option>
+            <option value="until">on a date…</option>
+          </select>
+          <input id="ev-count" type="number" min="1" value="10" style="width:4.5rem" hidden>
+          <span id="ev-count-unit" hidden>times</span>
+          <input id="ev-until" type="date" hidden>
+        </span></label>
+        <label class="full" id="ev-remind-field">Reminders</label>
+        <label class="full">Meeting link<input id="ev-url" type="url" value="${inst?.url ?? ''}" placeholder="e.g. https://zoom.us/j/123456789"></label>
+        <label class="full row"><input type="checkbox" id="ev-private" ${inst?.confidential ? 'checked' : ''}> Private</label>
+        <span class="full hint">Anyone this calendar is shared with read-only sees only “Busy”, not the title or details.</span>
+        <label class="full">Notes<textarea id="ev-desc" rows="3">${inst?.description ?? ''}</textarea></label>
+      </div>
     </div>
     <p class="error" id="ev-error"></p>
     <div class="actions">
@@ -400,6 +405,19 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
   const curReminders = masterVevent ? ical.readReminders(masterVevent) : { triggers: [], custom: false };
   const remField = createReminderField(curReminders.triggers, { custom: curReminders.custom });
   q('#ev-remind-field').append(remField.el);
+
+  // The less common fields (repeat, reminders, meeting link, private, notes)
+  // sit behind "More options", so a new event is a short form. An event that
+  // already uses any of them opens expanded — nothing it holds is ever hidden.
+  const moreBtn = q('#ev-more');
+  const showMore = () => {
+    q('#ev-more-body').hidden = false;
+    moreBtn.hidden = true;
+    moreBtn.setAttribute('aria-expanded', 'true');
+  };
+  moreBtn.addEventListener('click', () => { showMore(); freqSel.focus(); });
+  if (inst && (isRecurring || freqSel.value || inst.url || inst.confidential || inst.description
+    || curReminders.triggers.length || curReminders.custom)) showMore();
 
   // Live validation: keep Save disabled until there's a title and a sane
   // start/end, and surface a time problem inline as the user edits rather than

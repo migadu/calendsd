@@ -54,8 +54,9 @@ export function createMiniMonth() {
 
     const first = startOfWeekOf(shown, wk);
     // Tint the days the main view is showing — except in agenda, whose
-    // 30-day window is an implementation detail, not a visible selection.
-    const inRange = d => view !== 'agenda' && range && +d >= +range.start && +d < +range.end;
+    // 30-day window is an implementation detail, not a visible selection, and
+    // in month, where the tint would cover the whole grid and say nothing.
+    const inRange = d => view !== 'agenda' && view !== 'month' && range && +d >= +range.start && +d < +range.end;
     for (let i = 0; i < 42; i++) {
       const day = addDays(first, i);
       const other = day.getMonth() !== shown.getMonth();

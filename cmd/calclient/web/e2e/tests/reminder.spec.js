@@ -24,11 +24,19 @@ const todayYMD = () => {
 
 // Reminders control helpers, scoped to the event field container.
 const rows = page => page.locator('#ev-remind-field .rem-row');
+// Reminders sit behind "More options" on a new event; an event that already
+// has some opens expanded, and the button is gone.
+async function showReminders(page) {
+  const more = page.locator('#ev-more');
+  if (await more.isVisible()) await more.click();
+}
 async function addPreset(page, trigger) {
+  await showReminders(page);
   await page.locator('#ev-remind-field .rem-add').click();
   await rows(page).last().locator('.rem-preset').selectOption(trigger);
 }
 async function addCustom(page, { amount, unit, when }) {
+  await showReminders(page);
   await page.locator('#ev-remind-field .rem-add').click();
   const row = rows(page).last();
   await row.locator('.rem-preset').selectOption('custom');
@@ -60,6 +68,8 @@ async function reopen(page, title) {
   await page.locator('.chip', { hasText: title }).first().click();
   await expect(page.locator('#ed-edit')).toBeVisible();
   await page.click('#ed-edit');
+  await expect(page.locator('#ev-title')).toBeVisible();
+  await showReminders(page);
   await expect(page.locator('#ev-remind-field')).toBeVisible();
 }
 
