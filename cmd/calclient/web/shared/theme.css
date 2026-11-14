@@ -1,118 +1,124 @@
-/* theme.css — shared design system for calclient: IBM Plex Sans/Mono, a
-   cool-blue palette with a light/dark scheme, sharp corners, and mono
-   uppercase labels. Linked before each app's own stylesheet;
-   cal.css and app.css map their semantic vars (--bg, --panel, --accent, …) onto
-   the --color-* tokens defined here. */
+/* theme.css — shared design system for calclient, taken over from alps
+   (alps/frontend/src/index.css and the default theme bundle in
+   alps/frontend/src/store/themes.ts): Inter, a neutral grey palette with a
+   blue accent, small rounded corners and soft shadows. The token names are
+   alps's own, so a value copied from an alps component means the same thing
+   here. Linked before each app's own stylesheet; cal.css, app.css and
+   admin.css build on these tokens. */
 
 /* ---- Self-hosted fonts (offline; no external requests) ---- */
 @font-face {
-  font-family: "IBM Plex Sans"; font-style: normal; font-weight: 300; font-display: swap;
-  src: url("fonts/IBMPlexSans-Light.woff2") format("woff2");
+  font-family: "Inter"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("fonts/inter-latin-400-normal.woff2") format("woff2");
 }
 @font-face {
-  font-family: "IBM Plex Sans"; font-style: normal; font-weight: 400; font-display: swap;
-  src: url("fonts/IBMPlexSans-Regular.woff2") format("woff2");
+  font-family: "Inter"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url("fonts/inter-latin-500-normal.woff2") format("woff2");
 }
 @font-face {
-  font-family: "IBM Plex Sans"; font-style: normal; font-weight: 600; font-display: swap;
-  src: url("fonts/IBMPlexSans-SemiBold.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap;
-  src: url("fonts/IBMPlexMono-Regular.woff2") format("woff2");
-}
-@font-face {
-  font-family: "IBM Plex Mono"; font-style: normal; font-weight: 600; font-display: swap;
-  src: url("fonts/IBMPlexMono-SemiBold.woff2") format("woff2");
+  font-family: "Inter"; font-style: normal; font-weight: 600; font-display: swap;
+  src: url("fonts/inter-latin-600-normal.woff2") format("woff2");
 }
 
-/* ---- Design tokens (light) ---- */
+/* ---- Design tokens (light: alps "default-light") ---- */
 :root {
   color-scheme: light dark;
 
-  --font-sans: "IBM Plex Sans", -apple-system, blinkmacsystemfont, "Segoe UI", roboto, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, sfmono-regular, "SF Mono", menlo, monospace;
-  --font-weight-light: 300;
-  --font-weight-regular: 400;
-  --font-weight-semibold: 600;
-  --label-letter-spacing: 0.08em;
+  --font-base: "Inter", -apple-system, blinkmacsystemfont, "Segoe UI", roboto, helvetica, arial, sans-serif;
+  --font-mono: ui-monospace, sfmono-regular, "SF Mono", menlo, monospace;
 
-  --color-text-primary: #0B1A3A;
-  --color-text-secondary: #334A7A;
-  --color-text-muted: #5A6F9C;
-  --color-text-subtle: #7F90B8;
-  --color-background-base: #EEF3FF;
-  --color-background-alt: #E3EBFF;
-  --color-background-sidebar: #D6E2FF;
-  --color-background-command: #F4F7FF;
-  --color-background-active: #FFF;
-  --color-border-subtle: #B8C8F2;
-  --color-border-active: #5B7FFF;
-  --color-button-label: #EAF0FF;
-  --color-brand-blue: #3570FF;
-  --color-canary-yellow: #F2F230;
-  --color-crimson: #F6511D;
-  --color-status-green: #388E3C;
-  --color-status-blue: #1976D2;
-  --color-status-yellow: #D4A500;
-  --color-status-red: #C62828;
+  --bg-primary: #ffffff;
+  --bg-secondary: #f9fafb;
+  --bg-tertiary: #f3f4f6;
+  --bg-selected: #eff6ff;
+  --hover-color: #f3f4f6;
+
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #9ca3af;
+
+  --border-color: #e5e7eb;
+
+  --accent-color: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-light: #dbeafe;
+  --accent-contrast: #ffffff;   /* text on an accent fill */
+
+  --success: #10b981;
+  --warning: #f59e0b;
+  --error: #ef4444;
+
+  --modal-backdrop: rgba(17, 24, 39, .4);
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, .05);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, .1), 0 2px 4px -1px rgba(0, 0, 0, .06);
+  --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, .15), 0 4px 10px -4px rgba(0, 0, 0, .08);
+
+  --header-height: 57px;   /* alps's header and toolbar rows */
 }
 
-/* ---- Design tokens (dark) ---- */
+/* ---- Design tokens (dark: alps "default-dark") ---- */
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-text-primary: #EAF0FF;
-    --color-text-secondary: #B6C4E6;
-    --color-text-muted: #8FA3D1;
-    --color-text-subtle: #6E84B8;
-    --color-background-base: #0E1D42;
-    --color-background-alt: #13285A;
-    --color-background-sidebar: #183372;
-    --color-background-command: #050A1A;
-    --color-background-active: #030617;
-    --color-border-subtle: #3B4F85;
-    --color-border-active: #AFC3FF;
-    --color-brand-blue: #3570FF;
-    --color-status-green: #4DAF8B;
-    --color-status-blue: #63A3E2;
-    --color-status-yellow: #FEFE7C;
-    --color-status-red: #FF7171;
+    --bg-primary: #1f2937;
+    --bg-secondary: #111827;
+    --bg-tertiary: #374151;
+    --bg-selected: #1e3a8a;
+    --hover-color: rgba(255, 255, 255, .1);
+
+    --text-primary: #f9fafb;
+    --text-secondary: #d1d5db;
+    --text-muted: #9ca3af;
+
+    --border-color: #374151;
+
+    --accent-color: #3b82f6;
+    --accent-hover: #60a5fa;
+    --accent-light: #1e3a8a;
+
+    --modal-backdrop: rgba(0, 0, 0, .5);
+    --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, .4), 0 2px 4px -1px rgba(0, 0, 0, .3);
+    --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, .5), 0 4px 10px -4px rgba(0, 0, 0, .4);
   }
 }
 
 /* ---- Base ---- */
 body {
-  font-family: var(--font-sans);
+  font-family: var(--font-base);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizelegibility;
 }
 
-/* Sharp, blueprint-like corners everywhere (--layout-radius: 0). This is
-   deliberately heavy-handed; genuinely circular primitives (avatars, dots,
-   spinners) must restore their radius with !important — see cal.css. */
-*, *::before, *::after { border-radius: 0 !important; }
-
 :focus-visible {
-  outline: 2px solid var(--color-brand-blue);
+  outline: 2px solid var(--accent-color);
   outline-offset: 2px;
 }
 
-/* Thin blue scrollbars. */
+/* Grey scrollbars, as in alps. */
 @supports not selector(::-webkit-scrollbar) {
-  * { scrollbar-width: thin; scrollbar-color: var(--color-border-active) transparent; }
+  * { scrollbar-width: thin; scrollbar-color: #d1d5db transparent; }
 }
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: var(--color-background-alt); }
-::-webkit-scrollbar-thumb { background: var(--color-border-active); }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
+@media (prefers-color-scheme: dark) {
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-color: #4b5563 transparent; }
+  }
+  ::-webkit-scrollbar-thumb { background: #4b5563; }
+  ::-webkit-scrollbar-thumb:hover { background: #6b7280; }
+}
 
-/* Mono, uppercase, letter-spaced labels — the "label" style. Opt-in
-   utilities for markup; cal.css also applies this treatment to specific
-   label-like elements via its own selectors, sharing --label-letter-spacing. */
+/* Small section heading — alps's sidebar "My calendars" style. */
 .u-label {
-  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
   text-transform: uppercase;
-  letter-spacing: var(--label-letter-spacing);
-  color: var(--color-text-subtle);
+  letter-spacing: .05em;
+  color: var(--text-muted);
 }
 .u-mono { font-family: var(--font-mono); }

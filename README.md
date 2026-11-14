@@ -181,5 +181,5 @@ and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
 MIT, see [LICENSE](LICENSE). The reference sabre/dav checkout in `dav/` (and
 the test corpus extracted from it) keeps its own BSD license, see
-[dav/LICENSE](dav/LICENSE). The bundled IBM Plex fonts are under the SIL Open
+[dav/LICENSE](dav/LICENSE). The bundled Inter fonts are under the SIL Open
 Font License.

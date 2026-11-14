@@ -93,8 +93,8 @@ test('new calendar dialog picks a colour, and delete confirm puts danger left', 
   const li = page.locator('#cal-list li', { hasText: name });
   await expect(li).toBeVisible();
   await expect(li.locator('.dot')).toHaveCSS('background-color', /rgb/i);   // stored colour renders
-  // the sidebar dot is round (the only circular primitive alongside avatars)
-  await expect(li.locator('.dot')).toHaveCSS('border-radius', '50%');
+  // the sidebar dot is alps's rounded-square calendar checkbox
+  await expect(li.locator('.dot')).toHaveCSS('border-radius', '4px');
 
   // delete through the manage dialog: the destructive confirm's action
   // button sits LEFT of Cancel (the app-wide danger-left convention).
