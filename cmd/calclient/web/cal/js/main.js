@@ -174,7 +174,9 @@ function showApp(loggedIn) {
   $('#topbar').hidden = !loggedIn;
   $('#layout').hidden = !loggedIn;
   if (loggedIn) {
-    $('#whoami').textContent = store.state.displayName || store.state.user;
+    const who = store.state.displayName || store.state.user || '';
+    $('#whoami').textContent = who;
+    $('#user-avatar').textContent = (who.trim()[0] || '?').toUpperCase();
     route();
   }
 }

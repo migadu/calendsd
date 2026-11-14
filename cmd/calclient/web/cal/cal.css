@@ -93,20 +93,34 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #login button { margin-top: .4rem; height: 36px; padding: 0 1rem; background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 #login input:not([type="checkbox"]) { height: 36px; padding: 0 12px; }
 
-/* ---- topbar ---- */
+/* ---- app header (alps): logo + section tabs left, bell + account right ---- */
 #topbar {
-  display: flex; align-items: center; gap: .8rem; padding: .45rem .9rem;
-  background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap;
+  display: flex; align-items: center; gap: 12px; height: var(--header-height); padding: 0 16px;
+  background: var(--panel); border-bottom: 1px solid var(--line); flex-shrink: 0;
 }
-#mainnav a { text-decoration: none; color: var(--dim); padding: .3rem .6rem; font-weight: 500; border-radius: var(--radius-md); }
-#mainnav a.active { color: var(--accent); background: var(--accent-light); }
-/* The controls fill the bar: date navigation and the title on the left, the
-   view switcher pinned right — so a title of any length moves nothing. */
-#cal-controls { display: flex; align-items: center; gap: .4rem; margin-left: .6rem; flex: 1; min-width: 0; }
-#cal-title { font-weight: 600; margin-left: .4rem; }
+#logo { display: flex; align-items: center; justify-content: center; width: 36px; color: var(--accent); }
+/* tabs fill the header's height and mark the active one with an underline */
+#mainnav { display: flex; align-self: stretch; gap: 8px; }
+#mainnav a {
+  display: flex; align-items: center; padding: 0 12px; text-decoration: none;
+  color: var(--dim); font-weight: 500; font-size: 14px;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color .2s, border-color .2s;
+}
+#mainnav a:hover { color: var(--ink); }
+#mainnav a.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* ---- calendar toolbar (alps): title left, view toggle centred, date nav right ---- */
+#cal-controls {
+  display: flex; align-items: center; gap: 12px; height: var(--header-height); padding: 0 24px;
+  border-bottom: 1px solid var(--line); background: var(--panel); flex-shrink: 0;
+}
+#cal-title {
+  flex: 1 1 0; min-width: 0; font-size: 22px; font-weight: 600; line-height: 1.2;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 /* alps's segmented toggle: a grey track with the active option raised white. */
 #view-seg {
-  display: inline-flex; margin-left: auto; padding: 2px;
+  display: inline-flex; flex: none; padding: 2px;
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-md);
 }
 /* narrow screens swap the segmented control for this select (media query) */
@@ -117,6 +131,16 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 }
 #view-seg button:hover { color: var(--ink); }
 #view-seg button.active { background: var(--panel); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .1); }
+/* alps's nav buttons: ‹ Today › joined into one bordered group */
+#date-nav { flex: 1 1 0; display: flex; justify-content: flex-end; }
+#date-nav button {
+  height: 30px; padding: 0 12px; font-size: 13px; border-radius: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+#date-nav button + button { border-left: none; }
+#date-nav button:first-child { border-radius: var(--radius-md) 0 0 var(--radius-md); padding: 0 8px; }
+#date-nav button:last-child { border-radius: 0 var(--radius-md) var(--radius-md) 0; padding: 0 8px; }
+#nav-today { padding: 0 16px; }
 /* ---- icons (see shared/icons.js) ----
    An icon that leads a label gets breathing room; a trailing or lone one
    doesn't (later :last-child wins the tie for an only icon). */
@@ -129,7 +153,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
    the bell in a square). */
 #bell {
   margin-left: auto; position: relative; border: none; background: none;
-  padding: .35rem; font-size: 1.2rem; line-height: 1; color: var(--dim);
+  padding: .4rem; font-size: 1.2rem; line-height: 1; color: var(--dim);
 }
 #bell:hover { background: var(--hover-color); color: var(--ink); }
 /* A small round count badge. */
@@ -139,16 +163,18 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   min-width: 1.4em; height: 1.4em; padding: 0 .3em; box-sizing: border-box;
   display: inline-flex; align-items: center; justify-content: center;
 }
-#whoami { color: var(--dim); font-size: .85rem; }
+#whoami { font-size: 14px; font-weight: 500; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* menu toggle appears only on narrow screens (see media query) */
-#menu-toggle { display: none; border: none; background: none; font-size: 1.1rem; padding: .2rem .4rem; }
+#menu-toggle { display: none; border: none; background: none; color: var(--dim); padding: .4rem; }
+#menu-toggle:hover { color: var(--ink); }
 
-/* identity dropdown: name → Settings / Sign out */
+/* identity dropdown (alps profile menu): avatar + name → Settings / Sign out */
 #usermenu { position: relative; }
-#user-btn { display: inline-flex; align-items: center; gap: .3rem; border: none; background: none; padding: .3rem .5rem; }
+#user-btn { display: inline-flex; align-items: center; gap: 8px; border: none; background: none; padding: 4px 8px 4px 4px; }
 #user-btn:hover { background: var(--hover-color); }
 #user-btn .caret { color: var(--dim); font-size: .7rem; }
+#user-avatar { width: 28px; height: 28px; font-size: 13px; }
 #user-pop {
   position: absolute; right: 0; top: 100%; margin-top: .35rem; min-width: 10rem; z-index: 40;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg);
@@ -166,16 +192,25 @@ body:not([data-view="calendar"]) #cal-controls,
 body:not([data-view="calendar"]) #sidebar { display: none; }
 
 /* full-screen dimmer behind the narrow-screen drawer (only ever shown there) */
-#scrim { display: none; position: fixed; inset: 0; background: rgba(15, 25, 40, .4); z-index: 44; }
+#scrim { display: none; position: fixed; inset: 0; background: var(--modal-backdrop); z-index: 44; }
 
-/* ---- layout ---- */
+/* ---- layout: sidebar | (toolbar over content) ---- */
 #layout { display: flex; flex: 1; min-height: 0; }
+#main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--panel); }
+/* alps sidebar: a 250px grey column, the create button on top, the
+   calendar list and then the mini-month below it */
 #sidebar {
-  width: 14rem; padding: .9rem; border-right: 1px solid var(--line);
-  background: var(--panel); overflow-y: auto; flex-shrink: 0;
+  width: 250px; border-right: 1px solid var(--line); background: var(--bg);
+  flex-shrink: 0; display: flex; flex-direction: column; min-height: 0;
 }
-#sidebar h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--dim); margin: 1.2rem 0 .4rem; }
-#new-event { width: 100%; padding: .55rem; margin-bottom: .9rem; }
+#new-event { flex: none; height: 36px; margin: 10px 12px; padding: 0 16px; justify-content: center; display: flex; align-items: center; gap: 8px; }
+#new-event .icon { margin: 0; }
+#sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 16px 16px; }
+#sidebar h2 {
+  font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--subtle); margin: 4px 0 12px;
+}
+#new-calendar { margin: 4px 0 20px; padding: .4rem .5rem; font-size: 14px; }
 #cal-list { list-style: none; margin: 0; padding: 0; }
 #cal-list li { display: flex; align-items: center; gap: .45rem; padding: 0 .5rem; min-height: 36px; border-radius: var(--radius-md); margin-bottom: 2px; }
 #cal-list li:hover { background: var(--hover-color); }
@@ -204,7 +239,12 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 /* Hover reveal is invisible on touch — keyboard focus covers pointer users, and
    a coarse pointer (no hover) gets the gear shown permanently. */
 @media (hover: none) { #cal-list .gear { visibility: visible; } }
-#content { flex: 1; overflow: auto; padding: .8rem; }
+#content { flex: 1; min-height: 0; overflow: auto; padding: 1rem 1.5rem; }
+/* the grids run edge to edge under the toolbar, as in alps */
+body[data-view="calendar"] #content { padding: 0; }
+/* the sidebar already draws the grid's left edge */
+body[data-view="calendar"] .month .weeks { border-left: none; }
+body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-box; }
 
 /* ---- month grid ---- */
 .month { display: flex; flex-direction: column; height: 100%; min-height: 34rem; }
@@ -764,16 +804,18 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
 
 /* ---- narrow screens ---- */
 @media (max-width: 760px) {
-  /* Top bar: one row of section links and account controls, and on the
-     calendar a second row of date navigation — never wider than the screen. */
-  #topbar { gap: .4rem; padding: .4rem .6rem; }
+  /* Header: drawer toggle, section tabs and account controls in one row;
+     the toolbar below keeps the title, a view picker and the date nav. */
+  #topbar { gap: .25rem; padding: 0 .5rem; }
+  #logo { display: none; }
   #menu-toggle { display: inline-flex; align-items: center; }
   body:not([data-view="calendar"]) #menu-toggle { display: none; }   /* the drawer is the calendar's */
-  #mainnav { display: flex; min-width: 0; }
-  #mainnav a { padding: .3rem .45rem; }
-  #whoami { max-width: 5.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #cal-controls { order: 10; flex: 1 0 100%; margin-left: 0; }
-  #cal-title { flex: 1; min-width: 0; margin-left: .2rem; font-size: .9rem; line-height: 1.15; }
+  #mainnav { gap: 0; min-width: 0; }
+  #mainnav a { padding: 0 .5rem; }
+  #whoami, #user-btn .caret { display: none; }
+  #cal-controls { gap: 8px; padding: 0 12px; }
+  #cal-title { font-size: 17px; }
+  #date-nav { flex: none; }
   #view-seg { display: none; }
   #view-select { display: block; flex: none; }
   .overlay { padding: .6rem; }
@@ -823,8 +865,7 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
   .chips .guest button { min-width: 2rem; min-height: 2rem; }
   #cal-list li { padding: .1rem .2rem; }
   #cal-list label { min-height: 2.5rem; }
-  #topbar button, #topbar select, #mainnav a { min-height: 2.5rem; }
-  #mainnav a { display: inline-flex; align-items: center; }
+  #topbar button, #cal-controls button, #cal-controls select { min-height: 2.5rem; }
 }
 
 /* ---- dark scheme: a hairline ring keeps dark calendar colours visible
@@ -877,11 +918,11 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
 
 /* ---- corners (alps: 4px small parts, 6px controls, 8px cards and popovers) ---- */
 .dialog .share, .settings section, .invite, .field-group, .mg-preview,
-#cal-popover, .suggest-list, #toast, .chips {
+#cal-popover, .suggest-list, #toast {
   border-radius: var(--radius-lg);
 }
 .dup-banner, .detail-warn, a.join-btn, .ct-nav, .mm-today, .drag-ghost,
-.sc-row kbd, .swatch, .avail .track {
+.sc-row kbd, .swatch, .avail .track, .chips {
   border-radius: var(--radius-md);
 }
 .type-tag, .byday .wd, .ct-nav-act, .ct-side-add, .st-del, .mm-head .icon-btn {
@@ -974,9 +1015,9 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
    (browsers omit backgrounds otherwise — the printout would be colourless). */
 @media print {
   @page { size: A4 landscape; margin: 10mm; }
-  #topbar, #sidebar, #invites-panel, #scrim, #toast, #menu-toggle { display: none !important; }
+  #topbar, #cal-controls, #sidebar, #invites-panel, #scrim, #toast, #menu-toggle { display: none !important; }
   body { display: block; background: #fff; }
-  #layout { display: block; }
+  #layout, #main-col { display: block; }
   #content { overflow: visible; padding: 0; }
   .month { min-height: 0; height: auto; }
   .month .weeks { grid-auto-rows: minmax(4.5rem, auto); }
