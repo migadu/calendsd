@@ -1,5 +1,5 @@
-/* calweb — end-user calendar UI. Hand-written, no framework. */
-* { box-sizing: border-box; }
+/* calweb — end-user calendar UI. Hand-written, no framework. Base buttons and
+   inputs come from /shared/theme.css. */
 /* The `hidden` attribute must win over the explicit `display` rules below
    (an ID selector like #login{display:flex} otherwise beats [hidden]). */
 [hidden] { display: none !important; }
@@ -22,51 +22,53 @@ html, body { height: 100%; }
 body {
   margin: 0; background: var(--panel); color: var(--ink);
   font: 14px/1.45 var(--font-base);
-  /* A flex column so the topbar takes its natural height (it can wrap onto two
-     rows) and #layout fills the rest — otherwise a wrapped topbar overflows a
-     fixed-height layout and the page grows a second scrollbar behind #content's. */
+  /* A flex column: the header takes its own height and #layout fills the
+     rest, so the page never grows a second scrollbar behind #content's. */
   display: flex; flex-direction: column;
 }
-/* alps's button: 6px corners, medium weight, a light press. */
-button {
-  font: inherit; font-weight: 500; border: 1px solid var(--line); background: transparent;
-  color: var(--ink); padding: .4rem .9rem; cursor: pointer;
-  border-radius: var(--radius-md); transition: background-color .15s ease, color .15s ease;
-}
-button:hover { background: var(--hover-color); }
-button:active:not(:disabled) { transform: scale(.98); }
-/* Primary darkens on hover: the main action stays a solid, filled button
-   (inverting it to transparent made it look like it had gone away). */
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-button.ghost { border: none; background: none; color: var(--accent); }
+button.ghost, button.ghost:hover, button.ghost:disabled:hover { border: none; background: none; color: var(--accent); }
 button.danger { color: var(--danger); }
-/* A disabled action button must read as disabled — dim it, show not-allowed,
-   and neutralise the hover flip so an inactive Share/Save can't look clickable. */
-button:disabled { opacity: .5; cursor: not-allowed; }
-button:disabled:hover { background: transparent; }
-button:disabled:active { transform: none; }
-button.primary:disabled, button.primary:disabled:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-button.ghost:disabled, button.ghost:disabled:hover { background: none; }
-/* The sign-in button behaves like every other primary: darkens on hover.
-   (A former ID-pinned colour set used to silently beat button:hover, leaving
-   the app's most important CTA without any hover feedback.) */
-#login button:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-/* alps's input: 6px corners, an accent border plus a soft ring on focus. */
-input, select, textarea {
-  font: inherit; color: var(--ink); border: 1px solid var(--line);
-  padding: .4rem .7rem; background: var(--panel); border-radius: var(--radius-md);
-  transition: border-color .15s ease, box-shadow .15s ease;
+
+/* Borderless icon and text buttons: no frame, dim until hovered. Each one's
+   own rule below adds only its size and any special hover colour. */
+#bell, #menu-toggle, #user-btn, #cal-list .gear, .mm-head .icon-btn, .more,
+.dialog-close, .ct-side-add, .ct-nav-act, .st-del, .multi-row .mr-del,
+.rem-row .rem-remove, .chips .guest button {
+  border: none; background: none; color: var(--dim);
 }
-input::placeholder, textarea::placeholder { color: var(--subtle); }
-input:focus, select:focus, textarea:focus {
-  outline: none; border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
+#bell:hover, #menu-toggle:hover, #user-btn:hover, #cal-list .gear:hover,
+.mm-head .icon-btn:hover, .dialog-close:hover {
+  background: var(--hover-color); color: var(--ink);
 }
-input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
-input[type="checkbox"]:focus, input[type="radio"]:focus { box-shadow: none; }
-input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Events and list rows are buttons but must not look like them: regular
+   weight, and no press-shrink (events are dragged by the same press). */
+.chip, .month .span-bar, .week .block, .agenda .item, .contact, .task-row .task-main {
+  font-weight: 400;
+}
+.chip:active, .month .span-bar:active, .week .block:active, .agenda .item:active,
+.contact:active, .task-row .task-main:active { transform: none; }
+
+/* Rows that stack into one bordered box (agenda days, contacts, tasks): round
+   the box's outer corners only. Rows sit between headings, so "first" means
+   "not preceded by a row" and "last" means "not followed by one". */
+.agenda .item, .contact, .task-row { border-radius: 0; }
+.agenda .item:first-child, .agenda :not(.item) + .item,
+.contact:first-child, :not(.contact) + .contact,
+.task-row:first-child, :not(.task-row) + .task-row {
+  border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg);
+}
+.agenda .item:last-child, .agenda .item:has(+ :not(.item)),
+.contact:last-child, .contact:has(+ :not(.contact)),
+.task-row:last-child, .task-row:has(+ :not(.task-row)) {
+  border-bottom-left-radius: var(--radius-lg); border-bottom-right-radius: var(--radius-lg);
+}
+
+/* Small uppercase section headings (alps's "My calendars"). */
+#sidebar h2, .ct-side-h, .task-section h3 {
+  font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--subtle);
+}
 .error { color: var(--danger); min-height: 1.2em; }
 
 /* ---- login: alps's auth card ---- */
@@ -90,7 +92,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* the error line takes no room until there is an error to show */
 #login-error:empty { display: none; }
 #login-error { margin: 0; }
-#login button { margin-top: .4rem; height: 36px; padding: 0 1rem; background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+#login button { margin-top: .4rem; height: 36px; padding: 0 1rem; }
 #login input:not([type="checkbox"]) { height: 36px; padding: 0 12px; }
 
 /* ---- app header (alps): logo + section tabs left, bell + account right ---- */
@@ -149,13 +151,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .icon:last-child { margin-right: 0; }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; }
 
-/* Borderless icon button (the global button box/border would otherwise frame
-   the bell in a square). */
-#bell {
-  margin-left: auto; position: relative; border: none; background: none;
-  padding: .4rem; font-size: 1.2rem; line-height: 1; color: var(--dim);
-}
-#bell:hover { background: var(--hover-color); color: var(--ink); }
+#bell { margin-left: auto; position: relative; padding: .4rem; font-size: 1.2rem; line-height: 1; }
 /* A small round count badge. */
 #bell-badge {
   position: absolute; top: -2px; right: -2px; background: var(--danger); color: #fff;
@@ -166,13 +162,11 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #whoami { font-size: 14px; font-weight: 500; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* menu toggle appears only on narrow screens (see media query) */
-#menu-toggle { display: none; border: none; background: none; color: var(--dim); padding: .4rem; }
-#menu-toggle:hover { color: var(--ink); }
+#menu-toggle { display: none; padding: .4rem; }
 
 /* identity dropdown (alps profile menu): avatar + name → Settings / Sign out */
 #usermenu { position: relative; }
-#user-btn { display: inline-flex; align-items: center; gap: 8px; border: none; background: none; padding: 4px 8px 4px 4px; }
-#user-btn:hover { background: var(--hover-color); }
+#user-btn { display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px 4px 4px; color: var(--ink); }
 #user-btn .caret { color: var(--dim); font-size: .7rem; }
 #user-avatar { width: 28px; height: 28px; font-size: 13px; }
 #user-pop {
@@ -206,10 +200,7 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 #new-event { flex: none; height: 36px; margin: 10px 12px; padding: 0 16px; justify-content: center; display: flex; align-items: center; gap: 8px; }
 #new-event .icon { margin: 0; }
 #sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 16px 16px; }
-#sidebar h2 {
-  font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em;
-  color: var(--subtle); margin: 4px 0 12px;
-}
+#sidebar h2 { margin: 4px 0 12px; }
 #new-calendar { margin: 4px 0 20px; padding: .4rem .5rem; font-size: 14px; }
 #cal-list { list-style: none; margin: 0; padding: 0; }
 #cal-list li { display: flex; align-items: center; gap: .45rem; padding: 0 .5rem; min-height: 36px; border-radius: var(--radius-md); margin-bottom: 2px; }
@@ -231,10 +222,8 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
           mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m6.5 12.5 3.5 3.5 7.5-8' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 #cal-list label { flex: 1; display: flex; align-items: center; gap: .45rem; cursor: pointer; overflow: hidden; }
-#cal-list .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#cal-list .name { font-size: 14px; }
-#cal-list .gear { border: none; background: none; color: var(--dim); padding: .3rem; visibility: hidden; }
-#cal-list .gear:hover { background: var(--hover-color); color: var(--ink); }
+#cal-list .name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#cal-list .gear { padding: .3rem; visibility: hidden; }
 #cal-list li:hover .gear, #cal-list li:focus-within .gear { visibility: visible; }
 /* Hover reveal is invisible on touch — keyboard focus covers pointer users, and
    a coarse pointer (no hover) gets the gear shown permanently. */
@@ -242,9 +231,6 @@ body:not([data-view="calendar"]) #sidebar { display: none; }
 #content { flex: 1; min-height: 0; overflow: auto; padding: 1rem 1.5rem; }
 /* the grids run edge to edge under the toolbar, as in alps */
 body[data-view="calendar"] #content { padding: 0; }
-/* the sidebar already draws the grid's left edge */
-body[data-view="calendar"] .month .weeks { border-left: none; }
-body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-box; }
 
 /* ---- month grid ---- */
 .month { display: flex; flex-direction: column; height: 100%; min-height: 34rem; }
@@ -252,7 +238,8 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
   display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
 }
 .month .dow div { padding: 8px 12px; font-size: 13px; font-weight: 500; color: var(--dim); }
-.month .weeks { flex: 1; display: grid; grid-auto-rows: 1fr; border-left: 1px solid var(--line); border-top: 1px solid var(--line); }
+/* no left border: the sidebar draws the grid's left edge (print adds it back) */
+.month .weeks { flex: 1; display: grid; grid-auto-rows: 1fr; border-top: 1px solid var(--line); }
 .month .weeks-row { position: relative; }
 .month .cell {
   border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
@@ -286,7 +273,7 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 .month .cell.today .num { background: var(--danger); color: #fff; font-weight: 600; }
 .chip {
   display: block; width: 100%; text-align: left; border-radius: var(--radius-sm);
-  padding: .1rem .35rem; margin: .12rem 0; font-size: .74rem; font-weight: 400;
+  padding: .1rem .35rem; margin: .12rem 0; font-size: .74rem;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
 }
 /* Event fills: a tint of the calendar colour (--c, set inline) with a solid
@@ -299,8 +286,6 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
   border-left: 3px solid var(--c, var(--accent));
   color: var(--ink);
 }
-/* events are dragged, so the global button press-scale stays off them */
-.chip:active, .month .span-bar:active, .week .block:active { transform: none; }
 .chip.timed { background: none !important; border: none; padding-left: .2rem; }
 .chip.timed .dot { display: inline-block; width: 7px; height: 7px; margin-right: .3rem; }
 /* unconfirmed invitations (no reply yet, or "maybe") in any view */
@@ -311,7 +296,7 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
   background: color-mix(in srgb, var(--c, var(--accent)) 40%, var(--panel));
 }
 .chip.timed:hover { background: var(--hover-color) !important; }
-.more { border: none; background: none; font-size: .72rem; color: var(--dim); cursor: pointer; padding: 0 .35rem; }
+.more { font-size: .72rem; padding: 0 .35rem; }
 
 /* an incoming push flashes the events it changed, so a background update is
    visible instead of silently redrawing under the user */
@@ -329,7 +314,7 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 .week { display: grid; grid-template-columns: 3.4rem repeat(7, minmax(0, 1fr)); position: relative; }
 .week .head { position: sticky; top: 0; background: var(--panel); z-index: 4; text-align: center; font-size: 13px; font-weight: 500; color: var(--dim); padding: .4rem 0; border-bottom: 1px solid var(--line); }
 .week .head.today { color: var(--accent); font-weight: 600; }
-.week .head.weeknum { color: var(--dim); font-weight: 600; font-size: .72rem; align-self: center; }
+.week .head.weeknum { font-weight: 600; font-size: .72rem; align-self: center; }
 .week .allday { min-height: 1.4rem; border-bottom: 1px solid var(--line); border-left: 1px solid var(--line); padding: .1rem; }
 .week .hours { position: relative; }
 .week .hourlabel { height: 3rem; font-size: .68rem; color: var(--dim); text-align: right; padding-right: .35rem; transform: translateY(-.5em); }
@@ -337,7 +322,7 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 .week .col.today { background: var(--today); }
 .week .hline { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
 .week .block {
-  position: absolute; left: 2px; right: 4px; border-radius: var(--radius-sm); font-weight: 400;
+  position: absolute; left: 2px; right: 4px; border-radius: var(--radius-sm);
   font-size: .72rem; padding: .15rem .3rem; overflow: hidden; cursor: pointer; text-align: left;
 }
 /* too short for two lines: one truncated line, no vertical padding */
@@ -353,7 +338,8 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 }
 
 /* ---- agenda ---- */
-.agenda { max-width: 46rem; margin: 0 auto; }
+/* box-sizing: the padding sits outside the 46rem column */
+.agenda { max-width: 46rem; margin: 0 auto; padding: 1rem 1.5rem; box-sizing: content-box; }
 .agenda-search { margin: .3rem 0 .6rem; }
 .agenda-search input { width: 100%; padding: .5rem .8rem; }
 .agenda h3 { margin: 1rem 0 .3rem; font-size: .85rem; color: var(--dim); }
@@ -365,11 +351,6 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 }
 /* a day's items form one box divided by hairlines, not a stack of cards */
 .agenda .item + .item { border-top: none; }
-.agenda .item { border-radius: 0; font-weight: 400; }
-/* round the outer corners of each day's box (items sit between h3 siblings) */
-.agenda .item:first-child, .agenda :not(.item) + .item { border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); }
-.agenda .item:last-child, .agenda .item:has(+ :not(.item)) { border-bottom-left-radius: var(--radius-lg); border-bottom-right-radius: var(--radius-lg); }
-.agenda .item:active { transform: none; }
 .agenda .item:hover { background: var(--hover-color); border-color: var(--line); }
 .agenda .time { color: var(--dim); font-size: .8rem; min-width: 7.5rem; }
 .agenda .dot { width: 10px; height: 10px; flex-shrink: 0; align-self: center; }
@@ -389,10 +370,9 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 }
 /* corner dismiss for read-only detail popovers (editors use an explicit Cancel) */
 .dialog-close {
-  position: absolute; top: .6rem; right: .7rem; border: none; background: none;
-  color: var(--dim); font-size: 1.4rem; line-height: 1; padding: .1rem .35rem; cursor: pointer;
+  position: absolute; top: .6rem; right: .7rem;
+  font-size: 1.4rem; line-height: 1; padding: .1rem .35rem;
 }
-.dialog-close:hover { color: var(--ink); }
 .dialog.dialog-wide { width: 40rem; }
 .dialog h2 { margin: 0 0 .9rem; font-size: 18px; font-weight: 600; }
 .dialog .grid { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem .8rem; }
@@ -452,7 +432,7 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 .multi-row { display: flex; gap: .4rem; margin: .25rem 0; align-items: center; }
 .multi-row .mr-val { flex: 1; }
 .multi-row .mr-type { width: 6rem; flex-shrink: 0; }
-.multi-row .mr-del { border: none; background: none; color: var(--dim); font-size: 1.1rem; line-height: 1; padding: 0 .3rem; cursor: pointer; }
+.multi-row .mr-del { font-size: 1.1rem; line-height: 1; padding: 0 .3rem; }
 .multi-row .mr-del:hover { color: var(--danger); }
 
 /* guests */
@@ -467,7 +447,7 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 .chips .guest.declined { background: color-mix(in srgb, var(--danger) 15%, var(--panel)); text-decoration: line-through; }
 /* a booked room/resource, not a person */
 .chips .guest.room { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
-.chips .guest button { border: none; background: none; padding: 0 .25rem; color: var(--dim); }
+.chips .guest button { padding: 0 .25rem; }
 .chips input { border: none; flex: 1; min-width: 8rem; padding: .2rem; }
 .chips input:focus { outline: none; }
 /* Flag a typed value that isn't an address (cleared as soon as they retype). */
@@ -486,7 +466,7 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 .rem-list { display: flex; flex-direction: column; gap: .35rem; width: 100%; }
 .rem-row { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
 .rem-row .rem-amount { width: 4rem; }
-.rem-row .rem-remove { border: none; background: none; color: var(--dim); font-size: 1.1rem; line-height: 1; padding: 0 .3rem; cursor: pointer; }
+.rem-row .rem-remove { font-size: 1.1rem; line-height: 1; padding: 0 .3rem; }
 .rem-row .rem-remove:hover { color: var(--danger); }
 .rem-custom { display: inline-flex; align-items: center; gap: .3rem; }
 .rem-add { padding: .1rem .3rem; font-size: .8rem; }
@@ -587,18 +567,15 @@ body[data-view="calendar"] .agenda { padding: 1rem 1.5rem; box-sizing: content-b
 .contacts-2col { display: flex; gap: 1rem; max-width: 60rem; align-items: flex-start; }
 .ct-side { width: 13rem; flex-shrink: 0; display: flex; flex-direction: column; gap: .1rem; }
 .ct-main { flex: 1; min-width: 0; }
-.ct-side-h { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em;
-  color: var(--dim); margin: .7rem .4rem .2rem; display: flex; align-items: center;
+.ct-side-h { margin: .7rem .4rem .2rem; display: flex; align-items: center;
   justify-content: space-between; gap: .4rem; }
 .ct-side-h:first-child { margin-top: 0; }
-.ct-side-add { border: none; background: none; color: var(--dim); cursor: pointer;
-  font-size: 1rem; line-height: 1; padding: 0 .25rem; }
+.ct-side-add { font-size: 1rem; line-height: 1; padding: 0 .25rem; }
 .ct-side-add:hover { background: var(--hover-color); color: var(--accent); }
 /* a book/group row: the selectable nav button plus hover-revealed actions */
 .ct-nav-row { display: flex; align-items: center; }
 .ct-nav-row .ct-nav { flex: 1; min-width: 0; }
-.ct-nav-act { border: none; background: none; color: var(--dim); cursor: pointer;
-  font-size: 1rem; line-height: 1; padding: .1rem .3rem; visibility: hidden; }
+.ct-nav-act { font-size: 1rem; line-height: 1; padding: .1rem .3rem; visibility: hidden; }
 .ct-nav-row:hover .ct-nav-act, .ct-nav-row:focus-within .ct-nav-act { visibility: visible; }
 /* no hover on touch: show the row actions permanently, like the calendar gear */
 @media (hover: none) { .ct-nav-act { visibility: visible; } }
@@ -783,7 +760,7 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
 .st-in, .st-count { color: var(--dim); font-size: .8rem; flex-shrink: 0; }
 .st-size { flex-shrink: 0; min-width: 4.5rem; text-align: right; font-variant-numeric: tabular-nums; font-size: .82rem; }
 .st-err { color: var(--danger); font-size: .8rem; }
-.st-del { border: none; background: none; color: var(--dim); padding: .1rem .3rem; flex-shrink: 0; }
+.st-del { padding: .1rem .3rem; flex-shrink: 0; }
 .st-del:hover { color: var(--danger); }
 
 /* ---- drag & drop ---- */
@@ -863,7 +840,6 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
     display: inline-flex; align-items: center; justify-content: center;
   }
   .chips .guest button { min-width: 2rem; min-height: 2rem; }
-  #cal-list li { padding: .1rem .2rem; }
   #cal-list label { min-height: 2.5rem; }
   #topbar button, #cal-controls button, #cal-controls select { min-height: 2.5rem; }
 }
@@ -889,10 +865,7 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
 .task-add { display: flex; gap: .5rem; margin-bottom: 1.1rem; }
 .task-add input[type="text"] { flex: 1; }
 .task-section { margin-bottom: 1rem; }
-.task-section h3 {
-  margin: 0 0 .3rem; font-size: .78rem; text-transform: uppercase;
-  letter-spacing: .04em; color: var(--dim);
-}
+.task-section h3 { margin: 0 0 .3rem; }
 .task-section.overdue h3 { color: var(--danger); }
 .task-row {
   display: flex; align-items: center; gap: .6rem; padding: .35rem .5rem;
@@ -921,37 +894,18 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
 #cal-popover, .suggest-list, #toast {
   border-radius: var(--radius-lg);
 }
-.dup-banner, .detail-warn, a.join-btn, .ct-nav, .mm-today, .drag-ghost,
-.sc-row kbd, .swatch, .avail .track, .chips {
+.dup-banner, .detail-warn, a.join-btn, .sc-row kbd, .avail .track, .chips {
   border-radius: var(--radius-md);
 }
-.type-tag, .byday .wd, .ct-nav-act, .ct-side-add, .st-del, .mm-head .icon-btn {
-  border-radius: var(--radius-sm);
-}
+.type-tag { border-radius: var(--radius-sm); }
 .chips .guest, .st-meter, .st-meter span { border-radius: 999px; }
 .suggest-list { overflow: hidden; }
-.drag-ghost, .agenda .item:active, .contact:active, .task-row .task-main:active { transform: none; }
-/* rows that stack into one box: round the box's outer corners only */
-.contact:first-child, :not(.contact) + .contact,
-.task-row:first-child, :not(.task-row) + .task-row {
-  border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg);
-}
-.contact:last-child, .contact:has(+ :not(.contact)),
-.task-row:last-child, .task-row:has(+ :not(.task-row)) {
-  border-bottom-left-radius: var(--radius-lg); border-bottom-right-radius: var(--radius-lg);
-}
-.contact, .task-row .task-main { font-weight: 400; }
-
-/* small uppercase section headings (alps's "My calendars") */
-.ct-side-h > span { font-size: 12px; font-weight: 500; letter-spacing: .05em; color: var(--subtle); }
-.fg-head > span, .detail-row .dl { font-weight: 500; }
-.type-tag { font-weight: 500; }
+.fg-head > span, .detail-row .dl, .type-tag { font-weight: 500; }
 
 /* ---- mini-month (sidebar date picker + title popover) ---- */
 .mm { margin: 0 0 1rem; }
 .mm-head { display: flex; align-items: center; gap: .2rem; margin-bottom: .25rem; }
-.mm-head .icon-btn { border: none; background: none; color: var(--dim); padding: .15rem .3rem; }
-.mm-head .icon-btn:hover { background: var(--hover-color); color: var(--ink); }
+.mm-head .icon-btn { padding: .15rem .3rem; }
 .mm-title { flex: 1; text-align: center; font-size: .82rem; font-weight: 600; }
 .mm-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .mm-dow { display: contents; }
@@ -964,7 +918,7 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
   height: 1.55rem; font: inherit; font-size: .78rem; color: var(--ink); cursor: pointer;
 }
 .mm-day:hover { background: var(--hover-color); }
-.mm-day.other { color: var(--text-muted); }
+.mm-day.other { color: var(--subtle); }
 .mm-day.in-range { background: var(--bg-tertiary); }
 .mm-day.in-range.other { background: color-mix(in srgb, var(--bg-tertiary) 55%, transparent); }
 .mm-day.today { color: var(--danger); font-weight: 600; }
@@ -1020,11 +974,11 @@ button.st-item { border: none; background: none; padding: .1rem 0; color: var(--
   #layout, #main-col { display: block; }
   #content { overflow: visible; padding: 0; }
   .month { min-height: 0; height: auto; }
-  .month .weeks { grid-auto-rows: minmax(4.5rem, auto); }
+  .month .weeks { grid-auto-rows: minmax(4.5rem, auto); border-left: 1px solid var(--line); }
   .month .cell { min-height: 0; }
   .agenda { max-width: none; }
   .agenda .item, .month .cell, .week .col { break-inside: avoid; }
-  .chip, .span-bar, .block, .month .cell.today, .month .cell.other,
+  .chip, .span-bar, .block, .month .cell.today .num, .month .cell.other,
   .agenda .dot, .week .col.today, #cal-list .dot {
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }

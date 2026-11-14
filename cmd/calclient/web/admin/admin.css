@@ -9,14 +9,15 @@ body {
 header, main { max-width: 860px; margin: 0 auto; padding: 0 20px; }
 header { padding-top: 28px; }
 h1 { font-size: 24px; font-weight: 600; margin: 0 0 4px; }
-h2 {
+/* small uppercase headings, for sections and table columns */
+h2, th {
   font-size: 12px;
   font-weight: 500;
   letter-spacing: .05em;
   text-transform: uppercase;
   color: var(--text-muted);
-  margin: 0 0 12px;
 }
+h2 { margin: 0 0 12px; }
 .sub { margin: 0 0 12px; color: var(--text-secondary); font-size: 14px; }
 section {
   background: var(--bg-primary);
@@ -27,38 +28,19 @@ section {
 }
 .row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 12px; }
 .row label { font-size: 13px; color: var(--text-secondary); }
-input[type="text"], select {
-  font: inherit; height: 36px; padding: 0 12px; min-width: 0;
-  border: 1px solid var(--border-color); border-radius: var(--radius-md);
-  background: var(--bg-primary); color: inherit;
-  transition: border-color .15s ease, box-shadow .15s ease;
-}
-input[type="text"]:focus, select:focus {
-  outline: none; border-color: var(--accent-color);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 25%, transparent);
-}
+input[type="text"], select { height: 36px; padding: 0 12px; min-width: 0; }
 #user-name { flex: 1 1 240px; }
 #domain-name { flex: 1 1 180px; }
 #domain-size, .limit-input { width: 110px; }
-button {
-  font: inherit; font-weight: 500; padding: 0 16px; height: 36px; cursor: pointer;
-  border: 1px solid var(--border-color); border-radius: var(--radius-md);
-  background: transparent; color: inherit;
-  transition: background-color .15s ease;
-}
-button:hover:not(:disabled) { background: var(--hover-color); }
-button.primary { background: var(--accent-color); border-color: var(--accent-color); color: var(--accent-contrast); }
-button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+button { padding: 0 16px; height: 36px; }
 button.danger { color: var(--error); }
-button:disabled { opacity: .5; cursor: default; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border-color); }
-th { font-size: 12px; font-weight: 500; letter-spacing: .05em; text-transform: uppercase; color: var(--text-muted); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td.act { text-align: right; white-space: nowrap; }
 td.act button { height: 30px; padding: 0 12px; font-size: 13px; }
 .name-link { background: none; border: 0; padding: 0; height: auto; font-weight: 400; color: var(--accent-color); cursor: pointer; text-align: left; }
-.name-link:hover:not(:disabled) { background: none; text-decoration: underline; }
+.name-link:hover { background: none; text-decoration: underline; }
 .bar { height: 8px; background: var(--bg-tertiary); border-radius: 999px; overflow: hidden; margin: 8px 0 4px; }
 .bar > span { display: block; height: 100%; background: var(--accent-color); }
 .bar.warn > span { background: var(--warning); }

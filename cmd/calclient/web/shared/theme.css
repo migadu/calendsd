@@ -57,6 +57,9 @@
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, .1), 0 2px 4px -1px rgba(0, 0, 0, .06);
   --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, .15), 0 4px 10px -4px rgba(0, 0, 0, .08);
 
+  --scrollbar: #d1d5db;
+  --scrollbar-hover: #9ca3af;
+
   --header-height: 57px;   /* alps's header and toolbar rows */
 }
 
@@ -80,12 +83,15 @@
     --accent-light: #1e3a8a;
 
     --modal-backdrop: rgba(0, 0, 0, .5);
+    --scrollbar: #4b5563;
+    --scrollbar-hover: #6b7280;
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, .4), 0 2px 4px -1px rgba(0, 0, 0, .3);
     --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, .5), 0 4px 10px -4px rgba(0, 0, 0, .4);
   }
 }
 
 /* ---- Base ---- */
+*, *::before, *::after { box-sizing: border-box; }
 body {
   font-family: var(--font-base);
   -webkit-font-smoothing: antialiased;
@@ -94,31 +100,46 @@ body {
 
 :focus-visible {
   outline: 2px solid var(--accent-color);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
 /* Grey scrollbars, as in alps. */
 @supports not selector(::-webkit-scrollbar) {
-  * { scrollbar-width: thin; scrollbar-color: #d1d5db transparent; }
+  * { scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; }
 }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
-@media (prefers-color-scheme: dark) {
-  @supports not selector(::-webkit-scrollbar) {
-    * { scrollbar-color: #4b5563 transparent; }
-  }
-  ::-webkit-scrollbar-thumb { background: #4b5563; }
-  ::-webkit-scrollbar-thumb:hover { background: #6b7280; }
-}
+::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); }
 
-/* Small section heading — alps's sidebar "My calendars" style. */
-.u-label {
-  font-size: 12px;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: .05em;
-  color: var(--text-muted);
+/* ---- Controls: alps's button and input, for every page ----
+   Each page's stylesheet only sizes them. */
+button {
+  font: inherit; font-weight: 500; color: var(--text-primary); cursor: pointer;
+  background: transparent; border: 1px solid var(--border-color); border-radius: var(--radius-md);
+  padding: .4rem .9rem; transition: background-color .15s ease, color .15s ease;
 }
-.u-mono { font-family: var(--font-mono); }
+button:hover { background: var(--hover-color); }
+button:active:not(:disabled) { transform: scale(.98); }
+/* Primary darkens on hover: the main action stays a solid, filled button. */
+button.primary { background: var(--accent-color); border-color: var(--accent-color); color: var(--accent-contrast); }
+button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+/* A disabled button must read as disabled: dimmed, and no hover change. */
+button:disabled { opacity: .5; cursor: not-allowed; }
+button:disabled:hover { background: transparent; }
+button.primary:disabled:hover { background: var(--accent-color); border-color: var(--accent-color); }
+
+input, select, textarea {
+  font: inherit; color: var(--text-primary); background: var(--bg-primary);
+  border: 1px solid var(--border-color); border-radius: var(--radius-md);
+  padding: .4rem .7rem; transition: border-color .15s ease, box-shadow .15s ease;
+}
+input::placeholder, textarea::placeholder { color: var(--text-muted); }
+/* focus: an accent border plus a soft ring */
+input:focus, select:focus, textarea:focus {
+  outline: none; border-color: var(--accent-color);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 25%, transparent);
+}
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent-color); }
+input[type="checkbox"]:focus, input[type="radio"]:focus { box-shadow: none; }
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outline: 2px solid var(--accent-color); }
