@@ -1022,7 +1022,9 @@ func unescapePath(p string) (string, error) {
 		if strings.Contains(seg, "%") {
 			var err error
 			if dec, err = url.PathUnescape(seg); err != nil {
-				return "", err
+				// A Destination or href with a broken escape ("%", "%zz") is
+				// the client's error; returned raw it became a 500.
+				return "", ErrBadRequest("Path segment %q has an invalid escape", seg)
 			}
 			// gopath.Clean ran before decoding, so a segment that decodes to
 			// ".", ".." or "", or one holding an encoded "/", would smuggle a

@@ -51,3 +51,21 @@ func TestEncodedSlashRequestPathIsRefused(t *testing.T) {
 		t.Error("an encoded-slash DELETE removed a node")
 	}
 }
+
+// Found by FuzzServeHTTP: a Destination with a broken percent escape was
+// answered 500, because the unescape error was not a client error.
+func TestBrokenEscapeDestinationIs400(t *testing.T) {
+	for _, method := range []string{"MOVE", "COPY"} {
+		for _, dest := range []string{"%", "/x%", "/%zz.txt", "http://example.com/a%g0"} {
+			src := &memFile{name: "src.txt", contents: []byte("source"), etag: `"s"`}
+			s := NewServer("/", newMemColl("root", src))
+			req := httptest.NewRequest(method, "/src.txt", nil)
+			req.Header.Set("Destination", dest)
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("%s with Destination %q = %d, want 400: %s", method, dest, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}
