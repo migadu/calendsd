@@ -69,7 +69,14 @@ WITH checks AS (
         ('principals',         'displayname',  255),
         ('addressbooks',       'principaluri', 320),
         ('deleted_principals', 'principal',    320),
-        ('deleted_principals', 'username',     255)
+        ('deleted_principals', 'username',     255),
+        ('calendarinstances',     'principaluri', 320),
+        ('calendarsubscriptions', 'principaluri', 320),
+        ('notifications',         'principaluri', 320),
+        ('notifications',         'organizer',    320),
+        ('share_declines',        'principaluri', 320),
+        ('calendarinstances',     'share_href',   320),
+        ('schedulingobjects',     'principaluri', 320)
       ) AS v(tbl, col, len)
       LEFT JOIN LATERAL (
         SELECT a.atttypmod - 4 AS len FROM pg_attribute a
@@ -162,7 +169,11 @@ SELECT count(*) FILTER (WHERE NOT ok) AS problems,
         ('users','username',255), ('principals','uri',320),
         ('principals','email',255), ('principals','displayname',255),
         ('addressbooks','principaluri',320),
-        ('deleted_principals','principal',320), ('deleted_principals','username',255)
+        ('deleted_principals','principal',320), ('deleted_principals','username',255),
+        ('calendarinstances','principaluri',320), ('calendarsubscriptions','principaluri',320),
+        ('notifications','principaluri',320), ('notifications','organizer',320),
+        ('share_declines','principaluri',320), ('schedulingobjects','principaluri',320),
+        ('calendarinstances','share_href',320)
       ) AS v(tbl, col, len)
     UNION ALL
     SELECT NOT EXISTS (SELECT 1 FROM calendarobjects WHERE etag IS NULL)
