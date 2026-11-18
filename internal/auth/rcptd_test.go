@@ -26,6 +26,11 @@ type fakeRcptd struct {
 	users  map[string][]string // email → password_hashes
 	hits   int32
 	status int // when non-zero, force this status for a known user (e.g. 503)
+	// accounts and identities, when they hold the login, are served as the
+	// reply's "account" and "identity"; a login in neither gets a reply
+	// without them, as from an rcptd that has no destuser table.
+	accounts   map[string]string
+	identities map[string]string
 }
 
 func (f *fakeRcptd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,10 +53,17 @@ func (f *fakeRcptd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forced", f.status)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	reply := map[string]any{
 		"password_hashes": hashes,
 		"allowed_from":    []string{email},
-	})
+	}
+	if a, ok := f.accounts[email]; ok {
+		reply["account"] = a
+	}
+	if i, ok := f.identities[email]; ok {
+		reply["identity"] = i
+	}
+	_ = json.NewEncoder(w).Encode(reply)
 }
 
 func bcryptHashT(t *testing.T, pw string) string {

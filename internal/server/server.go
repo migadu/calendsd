@@ -469,6 +469,12 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 			rb = auth.NewRcptdBackend(cfg.Realm, cfg.RcptdURL, cfg.RcptdToken, 5*time.Minute)
 		}
 		rb.Provision = prov.ensure
+		// A login identity that already has an account of its own keeps it;
+		// any other works in its mailbox's account (auth.RcptdBackend).
+		rb.HasAccount = func(ctx context.Context, principal string) (bool, error) {
+			found, err := principals.PrincipalByPath(ctx, principal)
+			return found != nil, err
+		}
 		rb.Logger = slog.Default()
 		rb.Metrics = cfg.Metrics
 		// The limiter wraps the backend, not the plugin, so the contacts API

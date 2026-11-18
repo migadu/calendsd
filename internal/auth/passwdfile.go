@@ -14,7 +14,9 @@ import (
 // passwdFile is a Dovecot passwd-file (https://doc.dovecot.org/configuration_manual/authentication/passwd_file/)
 // read as a hash source for the hash-verifying backend: one
 // "user:{SCHEME}hash[:uid:gid:gecos:home:shell:extra]" line per account,
-// '#' comments and blank lines ignored. Only the first two fields are used.
+// '#' comments and blank lines ignored. Only the first two fields are used,
+// and from the extra fields the destuser: the mailbox a login identity or a
+// master login logs into, which is the account such a login works in.
 // The file is re-read when its size or mtime changes, checked at most once
 // per statEvery, so `doveadm pw` edits take effect without a restart.
 type passwdFile struct {
@@ -25,6 +27,8 @@ type passwdFile struct {
 	modTime time.Time
 	size    int64
 	hashes  map[string]string
+	// accounts holds the destuser of the users that have one.
+	accounts map[string]string
 }
 
 // statEvery bounds how often a lookup stats the file for changes.
@@ -42,19 +46,19 @@ func openPasswdFile(path string) (*passwdFile, error) {
 // both sources alike. A reload failure after a successful load keeps serving
 // the previous contents — a half-written file must not lock everyone out —
 // and is reported as unavailable only if nothing was ever loaded.
-func (f *passwdFile) lookup(user string) (hashes []string, status int, err error) {
+func (f *passwdFile) lookup(user string) (hashes []string, account string, status int, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if now := time.Now(); now.Sub(f.checked) >= statEvery {
 		if err := f.refresh(now); err != nil && f.hashes == nil {
-			return nil, 0, err
+			return nil, "", 0, err
 		}
 	}
 	h, ok := f.hashes[user]
 	if !ok {
-		return nil, http.StatusNotFound, nil
+		return nil, "", http.StatusNotFound, nil
 	}
-	return []string{h}, http.StatusOK, nil
+	return []string{h}, f.accounts[user], http.StatusOK, nil
 }
 
 // refresh re-reads the file if it changed; f.mu is held (or f is not yet
@@ -68,24 +72,26 @@ func (f *passwdFile) refresh(now time.Time) error {
 	if f.hashes != nil && st.ModTime().Equal(f.modTime) && st.Size() == f.size {
 		return nil
 	}
-	hashes, err := parsePasswdFile(f.path)
+	hashes, accounts, err := parsePasswdFile(f.path)
 	if err != nil {
 		return err
 	}
-	f.hashes, f.modTime, f.size = hashes, st.ModTime(), st.Size()
+	f.hashes, f.accounts, f.modTime, f.size = hashes, accounts, st.ModTime(), st.Size()
 	return nil
 }
 
 // parsePasswdFile maps each lowercased user to its password field. An empty
 // password field is skipped (Dovecot treats it as "no password", which can
 // never match), and a repeated user keeps its first line, as Dovecot does.
-func parsePasswdFile(path string) (map[string]string, error) {
+// accounts maps a user to the destuser its extra fields (the eighth field)
+// name, lowercased, where they name one.
+func parsePasswdFile(path string) (hashes, accounts map[string]string, err error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("passwd-file: %w", err)
+		return nil, nil, fmt.Errorf("passwd-file: %w", err)
 	}
 	defer file.Close()
-	hashes := map[string]string{}
+	hashes, accounts = map[string]string{}, map[string]string{}
 	sc := bufio.NewScanner(file)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20)
 	for sc.Scan() {
@@ -93,27 +99,37 @@ func parsePasswdFile(path string) (map[string]string, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		user, rest, ok := strings.Cut(line, ":")
-		if !ok || user == "" {
+		// Seven fields and the rest: the extra fields may hold colons.
+		fields := strings.SplitN(line, ":", 8)
+		if len(fields) < 2 || fields[0] == "" {
 			continue
 		}
-		pass, _, _ := strings.Cut(rest, ":")
-		user = strings.ToLower(user)
+		user, pass := strings.ToLower(fields[0]), fields[1]
 		if _, dup := hashes[user]; pass == "" || dup {
 			continue
 		}
 		hashes[user] = pass
+		if len(fields) == 8 {
+			for _, word := range strings.Fields(fields[7]) {
+				if dest, ok := strings.CutPrefix(word, "destuser="); ok {
+					if dest != "" {
+						accounts[user] = strings.ToLower(dest)
+					}
+					break
+				}
+			}
+		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("passwd-file %s: %w", path, err)
+		return nil, nil, fmt.Errorf("passwd-file %s: %w", path, err)
 	}
-	return hashes, nil
+	return hashes, accounts, nil
 }
 
 // CheckPasswdFile reports whether path is a readable passwd-file, so a
 // server can refuse to start before it builds the backend.
 func CheckPasswdFile(path string) error {
-	_, err := parsePasswdFile(path)
+	_, _, err := parsePasswdFile(path)
 	return err
 }
 

@@ -54,6 +54,12 @@ type RcptdBackend struct {
 	// — it runs on every cache-missed login. ctx is the request's, so a
 	// stalled provisioning write ends with the request.
 	Provision func(ctx context.Context, principal, email string) error
+	// HasAccount reports whether a principal exists. It decides one case: a
+	// login that leads to another mailbox's account (a login identity) but
+	// already has an account of its own keeps that one. Such accounts are
+	// from before a login identity led to its mailbox's account, and hold
+	// data. Nil means no login has an account of its own to keep.
+	HasAccount func(ctx context.Context, principal string) (bool, error)
 	// Logger records unusable stored hashes (a user whose only hash uses an
 	// unsupported scheme can never authenticate). Nil disables logging.
 	Logger *slog.Logger
@@ -270,6 +276,9 @@ func (b *RcptdBackend) dummyHash() string {
 type cacheEntry struct {
 	mac    []byte
 	expiry time.Time
+	// account is what the login resolved to when it was verified, so a hit
+	// needs neither the lookup nor the database to name the principal.
+	account string
 }
 
 // NewRcptdBackend builds a backend with a positive-auth cache of the given
@@ -318,15 +327,17 @@ func (b *RcptdBackend) Check(r *http.Request) (string, error) {
 		return "", ErrBadCredentials
 	}
 	start := time.Now()
-	outcome, err := b.verify(r.Context(), username, password)
+	account, outcome, err := b.verify(r.Context(), username, password)
 	b.Metrics.ObserveAuthCheck(b.name(), time.Since(start).Seconds())
 	if err != nil {
 		b.Metrics.AuthAttempt(b.name(), outcome)
 		return "", err
 	}
-	principal := principalPath(b.PrincipalPrefix, username)
+	// The principal is the account's, not the login's: a login identity and
+	// a master login work in their mailbox's account.
+	principal := principalPath(b.PrincipalPrefix, account)
 	if b.Provision != nil {
-		if err := b.Provision(r.Context(), principal, username); err != nil {
+		if err := b.Provision(r.Context(), principal, account); err != nil {
 			// Fail closed: an authenticated user with no principal would hit
 			// confusing downstream errors, so surface it as an auth failure.
 			// Operationally nothing like bad_credentials: a first-login DB
@@ -347,10 +358,10 @@ func (b *RcptdBackend) Challenge(h http.Header, _ *http.Request) { basicChalleng
 // deliberately share ErrBadCredentials so the response can't be used to
 // enumerate accounts (the metric outcome merges them too — it is aggregate,
 // so nothing leaks, but per-user separation stays out on principle).
-func (b *RcptdBackend) verify(ctx context.Context, username, password string) (outcome string, err error) {
-	if b.cacheHit(username, password) {
+func (b *RcptdBackend) verify(ctx context.Context, username, password string) (account, outcome string, err error) {
+	if account, ok := b.cacheHit(username, password); ok {
 		b.Metrics.AuthCacheEvent("hit")
-		return "ok", nil
+		return account, "ok", nil
 	}
 	if b.ttl != 0 {
 		// Only a real consultation counts: with the cache disabled (ttl 0) a
@@ -359,24 +370,27 @@ func (b *RcptdBackend) verify(ctx context.Context, username, password string) (o
 	}
 
 	var hashes []string
+	var served string // the account the source names for this login, if it names one
 	var status int
 	if b.file != nil {
-		hashes, status, err = b.file.lookup(username)
+		hashes, served, status, err = b.file.lookup(username)
 	} else {
-		hashes, status, err = b.lookup(ctx, username)
+		hashes, served, status, err = b.lookup(ctx, username)
 	}
 	if err != nil {
-		return "unavailable", &serverError{msg: "authentication service is unreachable",
+		return "", "unavailable", &serverError{msg: "authentication service is unreachable",
 			err: errors.Join(ErrUnavailable, err)}
 	}
 	// The semaphore bounds only the CPU work (bcrypt), never the rcptd
 	// round trip above: holding it across a slow rcptd would turn a slow
 	// lookup service into an auth outage for everyone.
+	release := func() {}
 	select {
 	case b.sem() <- struct{}{}:
-		defer func() { <-b.verifySem }()
+		release = sync.OnceFunc(func() { <-b.verifySem })
+		defer release()
 	case <-ctx.Done():
-		return "unavailable", ErrUnavailable
+		return "", "unavailable", ErrUnavailable
 	}
 	switch status {
 	case http.StatusOK:
@@ -384,15 +398,15 @@ func (b *RcptdBackend) verify(ctx context.Context, username, password string) (o
 		// fall through to verification
 	case http.StatusNotFound:
 		b.payUnknownUser(password)
-		return "bad_credentials", ErrBadCredentials
+		return "", "bad_credentials", ErrBadCredentials
 	case http.StatusServiceUnavailable:
 		// Transient CDB fault on rcptd's side; retryable, not a definitive no.
-		return "unavailable", ErrUnavailable
+		return "", "unavailable", ErrUnavailable
 	case http.StatusUnauthorized:
 		// Our own bearer token is wrong — an operator misconfiguration.
-		return "error", errors.New("authentication service rejected this server's credentials")
+		return "", "error", errors.New("authentication service rejected this server's credentials")
 	default:
-		return "error", fmt.Errorf("authentication service returned status %d", status)
+		return "", "error", fmt.Errorf("authentication service returned status %d", status)
 	}
 
 	res := passwd.VerifyAny(hashes, password)
@@ -401,23 +415,81 @@ func (b *RcptdBackend) verify(ctx context.Context, username, password string) (o
 			"user", username, "unsupported", res.Unsupported, "malformed", res.Malformed)
 	}
 	if !res.Matched {
-		return "bad_credentials", ErrBadCredentials
+		return "", "bad_credentials", ErrBadCredentials
 	}
-	b.cacheStore(username, password)
-	return "ok", nil
+	// The hashing is done; what follows may ask the database, which the
+	// semaphore must not wait on any more than on rcptd.
+	release()
+	account, err = b.resolveAccount(ctx, username, served)
+	if errors.Is(err, errBadAccount) {
+		// The source's data is wrong for this login; retrying changes nothing.
+		return "", "error", err
+	}
+	if err != nil {
+		// Not a guess either way: the wrong answer would put the user in an
+		// empty account, or in someone else's.
+		return "", "unavailable", &serverError{msg: "the account of this login could not be looked up",
+			err: errors.Join(ErrUnavailable, err)}
+	}
+	b.cacheStore(username, password, account)
+	return account, "ok", nil
 }
+
+// resolveAccount names the account a verified login works in. served is what
+// the source says: the mailbox the login logs into, or "" when it does not
+// say (an rcptd without the destuser table), which leaves the login its own
+// account, as it always was.
+//
+// A login identity whose own account exists keeps it (HasAccount). A master
+// login never does: it is support access to the mailbox, and an account of
+// its own was only ever an empty artefact.
+func (b *RcptdBackend) resolveAccount(ctx context.Context, login, served string) (string, error) {
+	served = strings.ToLower(strings.TrimSpace(served))
+	if served == "" || served == login {
+		return login, nil
+	}
+	if strings.ContainsAny(served, "/\x00\r\n") || len(served) > 320 {
+		return "", fmt.Errorf("%w %q for %q", errBadAccount, served, login)
+	}
+	if isMasterLogin(login) || b.HasAccount == nil {
+		return served, nil
+	}
+	own, err := b.HasAccount(ctx, principalPath(b.PrincipalPrefix, login))
+	if err != nil {
+		return "", fmt.Errorf("checking for an account of %q: %w", login, err)
+	}
+	if own {
+		return login, nil
+	}
+	return served, nil
+}
+
+// errBadAccount is a served account that cannot name a principal.
+var errBadAccount = errors.New("authentication service named an unusable account")
+
+// isMasterLogin reports whether login is "address@suffix": access to the
+// mailbox at address, granted by a master password or token. rcptd splits at
+// the second "@" (rcptengine/login), so a second "@" is the whole test.
+func isMasterLogin(login string) bool { return strings.Count(login, "@") >= 2 }
 
 // authResponse is the subset of rcptd's /auth JSON we consume. allowed_from
 // (send-as authorization) is meaningless for CalDAV and intentionally ignored.
 type authResponse struct {
 	PasswordHashes []string `json:"password_hashes"`
+	// Identity is the address the login acts as: the login itself, or for a
+	// master login the mailbox address without the suffix.
+	Identity string `json:"identity"`
+	// Account is the mailbox the login logs into, served where rcptd has
+	// the destuser table: itself for a mailbox, the mailbox for a login
+	// identity or a master login. Absent from an rcptd without the table.
+	Account string `json:"account"`
 }
 
-func (b *RcptdBackend) lookup(ctx context.Context, email string) (hashes []string, status int, err error) {
+func (b *RcptdBackend) lookup(ctx context.Context, email string) (hashes []string, account string, status int, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		b.URL+"/auth?email="+url.QueryEscape(email), nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	if b.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+b.Token)
@@ -426,7 +498,7 @@ func (b *RcptdBackend) lookup(ctx context.Context, email string) (hashes []strin
 	resp, err := b.client().Do(req)
 	if err != nil {
 		b.Metrics.RcptdRequest("error", time.Since(start).Seconds())
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	defer resp.Body.Close()
 
@@ -434,7 +506,7 @@ func (b *RcptdBackend) lookup(ctx context.Context, email string) (hashes []strin
 		// Drain a bounded amount so the connection can be reused.
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		b.Metrics.RcptdRequest(rcptdCodeLabel(resp.StatusCode), time.Since(start).Seconds())
-		return nil, resp.StatusCode, nil
+		return nil, "", resp.StatusCode, nil
 	}
 	var ar authResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&ar); err != nil {
@@ -442,10 +514,16 @@ func (b *RcptdBackend) lookup(ctx context.Context, email string) (hashes []strin
 		// rcptd) fails every login; counting it as code="200" would keep the
 		// rcptd health alert green through the outage.
 		b.Metrics.RcptdRequest("error", time.Since(start).Seconds())
-		return nil, 0, fmt.Errorf("decoding /auth response: %w", err)
+		return nil, "", 0, fmt.Errorf("decoding /auth response: %w", err)
 	}
 	b.Metrics.RcptdRequest("200", time.Since(start).Seconds())
-	return ar.PasswordHashes, http.StatusOK, nil
+	account = ar.Account
+	// Every rcptd names the mailbox behind a master login, as the identity;
+	// only one with the destuser table names an account.
+	if account == "" && isMasterLogin(email) {
+		account = ar.Identity
+	}
+	return ar.PasswordHashes, account, http.StatusOK, nil
 }
 
 // rcptdCodeLabel keeps the code label a closed set: the statuses verify()
@@ -469,21 +547,25 @@ func (b *RcptdBackend) mac(email, password string) []byte {
 	return h.Sum(nil)
 }
 
-func (b *RcptdBackend) cacheHit(email, password string) bool {
+// cacheHit returns the account a cached credential resolved to.
+func (b *RcptdBackend) cacheHit(email, password string) (account string, ok bool) {
 	if b.ttl == 0 {
-		return false
+		return "", false
 	}
 	want := b.mac(email, password)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	e, ok := b.cache[email]
 	if !ok || time.Now().After(e.expiry) {
-		return false
+		return "", false
 	}
-	return subtle.ConstantTimeCompare(e.mac, want) == 1
+	if subtle.ConstantTimeCompare(e.mac, want) != 1 {
+		return "", false
+	}
+	return e.account, true
 }
 
-func (b *RcptdBackend) cacheStore(email, password string) {
+func (b *RcptdBackend) cacheStore(email, password, account string) {
 	if b.ttl == 0 {
 		return
 	}
@@ -501,5 +583,5 @@ func (b *RcptdBackend) cacheStore(email, password string) {
 			}
 		}
 	}
-	b.cache[email] = cacheEntry{mac: b.mac(email, password), expiry: now.Add(b.ttl)}
+	b.cache[email] = cacheEntry{mac: b.mac(email, password), expiry: now.Add(b.ttl), account: account}
 }
