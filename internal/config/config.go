@@ -66,6 +66,19 @@ type Config struct {
 		// PasswdFile authenticates against a local Dovecot passwd-file
 		// instead of the users table (see [server] passwd_file).
 		PasswdFile string
+		// AdminAPI, when Addr is set, serves the account API
+		// (docs/design/ACCOUNT-API-PLAN.md §3) on its own plain-HTTP
+		// listener: account soft-delete, restore and purge for the mailbox
+		// control panel. See [server.admin_api].
+		AdminAPI struct {
+			Addr string
+			// APIKey is the bearer token; $CALSERVER_ADMIN_API_KEY when
+			// empty. The API never starts without one.
+			APIKey string
+			// AllowedHosts are the client addresses (IPs or CIDR prefixes)
+			// that may connect. Empty means loopback only.
+			AllowedHosts []string
+		}
 		// TempFileFilter intercepts OS junk files (._*, .DS_Store, ...) into a
 		// scratch directory instead of the backend. TempFileDir is that
 		// directory (defaults to a subdir of the system temp dir when empty).
@@ -361,6 +374,9 @@ func Load(path string) (*Config, error) {
 	cfg.Server.Rcptd.URL = str("server.rcptd.url")
 	cfg.Server.Rcptd.Token = str("server.rcptd.token")
 	cfg.Server.PasswdFile = str("server.passwd_file")
+	cfg.Server.AdminAPI.Addr = str("server.admin_api.addr")
+	cfg.Server.AdminAPI.APIKey = str("server.admin_api.api_key")
+	cfg.Server.AdminAPI.AllowedHosts = list("server.admin_api.allowed_hosts")
 	cfg.Server.TempFileFilter = boolean("server.temp_file_filter")
 	cfg.Server.TempFileDir = str("server.temp_file_dir")
 	cfg.Server.WebURL = str("server.web_url")

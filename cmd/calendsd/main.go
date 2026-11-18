@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/migadu/calendsd/internal/adminapi"
 	"github.com/migadu/calendsd/internal/auth"
 	"github.com/migadu/calendsd/internal/config"
 	"github.com/migadu/calendsd/internal/dav"
@@ -79,8 +80,20 @@ func main() {
 	var srv http.Handler
 	var pushWorker *push.Worker
 	var jobQueue *jobs.Queue
-	var contactsAPI http.Handler
+	var contactsAPI, accountAPI http.Handler
 	var db *sql.DB
+	// The account API has no flags: its token must not sit on a command
+	// line. A listener without a token is refused here, before anything
+	// starts, whether or not there is a database to serve it from.
+	adminAPI := m.File.Server.AdminAPI
+	adminAPIKey := adminAPI.APIKey
+	if adminAPIKey == "" {
+		adminAPIKey = os.Getenv("CALSERVER_ADMIN_API_KEY")
+	}
+	if adminAPI.Addr != "" && adminAPIKey == "" {
+		slog.Error("[server.admin_api] addr is set but api_key is empty (and $CALSERVER_ADMIN_API_KEY is unset); the account API never runs without a token")
+		os.Exit(1)
+	}
 	if m.DSN != "" {
 		db, err = storage.OpenPool(m.DSN, m.DBPool)
 		if err != nil {
@@ -109,6 +122,19 @@ func main() {
 		if apiAddrV != "" {
 			contactsAPI = built.ContactsAPI(db)
 		}
+		if adminAPI.Addr != "" {
+			accountAPI, err = adminapi.New(&storage.AdminWrites{DB: db}, adminapi.Options{
+				APIKey:        adminAPIKey,
+				AllowedHosts:  adminAPI.AllowedHosts,
+				RetentionDays: m.Server.RetentionDays,
+				Metrics:       set,
+			})
+			if err != nil {
+				slog.Error("configuring the account API", "err", err)
+				os.Exit(1)
+			}
+			accountAPI = server.WrapRecoverJSON(accountAPI)
+		}
 	} else {
 		// Dead-property capable in-memory root, so WebDAV suites
 		// (litmus props class) can exercise PROPPATCH.
@@ -135,7 +161,19 @@ func main() {
 		background.Add(1)
 		go func() {
 			defer background.Done()
-			serveContactsAPI(ctx, apiAddrV, contactsAPI)
+			serveAPI(ctx, "contacts api", apiAddrV, contactsAPI)
+		}()
+	}
+
+	// The account API: its own listener too, on the private network.
+	switch {
+	case adminAPI.Addr != "" && accountAPI == nil:
+		slog.Warn("[server.admin_api] addr set but no database configured; the account API is not started", "addr", adminAPI.Addr)
+	case accountAPI != nil:
+		background.Add(1)
+		go func() {
+			defer background.Done()
+			serveAPI(ctx, "account api", adminAPI.Addr, accountAPI)
 		}()
 	}
 
@@ -242,12 +280,12 @@ func waitBackground(wg *sync.WaitGroup, limit time.Duration) {
 	}
 }
 
-// serveContactsAPI runs the contacts API listener until ctx is cancelled,
-// then shuts it down gracefully, returning once in-flight requests have
-// drained. It exits the process on a bind failure, the
-// same posture as the metrics listener: a configured listener that silently
-// is not there is worse than a crash at startup.
-func serveContactsAPI(ctx context.Context, addr string, h http.Handler) {
+// serveAPI runs one of the side listeners (the contacts API, the account
+// API) until ctx is cancelled, then shuts it down gracefully, returning once
+// in-flight requests have drained. It exits the process on a bind failure,
+// the same posture as the metrics listener: a configured listener that
+// silently is not there is worse than a crash at startup.
+func serveAPI(ctx context.Context, name, addr string, h http.Handler) {
 	asrv := &http.Server{
 		Addr:              addr,
 		Handler:           h,
@@ -264,12 +302,12 @@ func serveContactsAPI(ctx context.Context, addr string, h http.Handler) {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := asrv.Shutdown(shutCtx); err != nil {
-			slog.Warn("contacts api shutdown", "err", err)
+			slog.Warn(name+" shutdown", "err", err)
 		}
 	}()
-	slog.Info("contacts api listening", "addr", addr)
+	slog.Info(name+" listening", "addr", addr)
 	if err := asrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		slog.Error("contacts api server exited", "err", err)
+		slog.Error(name+" server exited", "err", err)
 		os.Exit(1)
 	}
 	<-shutDone

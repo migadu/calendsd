@@ -35,6 +35,7 @@ type Set struct {
 	rcptdRequests     *prometheus.CounterVec
 	rcptdDuration     prometheus.Histogram
 	authCacheEvents   *prometheus.CounterVec
+	adminAPIRequests  *prometheus.CounterVec
 
 	dbOpDuration  *prometheus.HistogramVec
 	syncTruncated *prometheus.CounterVec
@@ -95,6 +96,10 @@ func New(version string) *Set {
 			Name: "calserver_auth_cache_events_total",
 			Help: "Positive-credential cache consultations (hit skips the rcptd roundtrip and hash verify).",
 		}, []string{"result"}),
+		adminAPIRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "calserver_admin_api_requests_total",
+			Help: "Account API requests by endpoint and status class; 4xx on auth means a caller with a wrong token or address.",
+		}, []string{"endpoint", "status"}),
 
 		dbOpDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "calserver_db_op_duration_seconds",
@@ -136,7 +141,7 @@ func New(version string) *Set {
 		buildInfo,
 		s.httpRequests, s.httpDuration, s.httpInFlight, s.reportRequests,
 		s.authAttempts, s.authCheckDuration, s.rcptdRequests, s.rcptdDuration,
-		s.authCacheEvents,
+		s.authCacheEvents, s.adminAPIRequests,
 		s.dbOpDuration, s.syncTruncated,
 		s.imipDeliveries, s.imipDuration, s.shareNotify,
 	)
@@ -289,6 +294,16 @@ func (s *Set) AuthCacheEvent(result string) {
 		return
 	}
 	s.authCacheEvents.WithLabelValues(result).Inc()
+}
+
+// AdminAPIRequest counts one account API request. endpoint is a fixed name
+// (never the path, which holds an address); status is the class, "2xx" to
+// "5xx".
+func (s *Set) AdminAPIRequest(endpoint, status string) {
+	if s == nil {
+		return
+	}
+	s.adminAPIRequests.WithLabelValues(endpoint, status).Inc()
 }
 
 // DBOpTimer starts timing a named storage operation; the returned func

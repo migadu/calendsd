@@ -85,6 +85,27 @@ token = ""              # Bearer token rcptd requires (its auth_token). May also
 # Mutually exclusive with [server.rcptd] url. Set it in [server] above:
 #   passwd_file = "/usr/local/etc/dovecot/users"
 
+# ACCOUNT API (optional)
+# -----------------------------------------------------------------------------
+# A machine-to-machine API through which the mailbox control panel tells this
+# server that an address is gone or back: soft delete, restore, purge, and the
+# reads that go with them, under /admin/ (docs/design/ACCOUNT-API-PLAN.md).
+# It serves account lifecycle only — no passwords, no properties.
+#
+# A listener of its own, plain HTTP: bind it to a private-network address,
+# never a public one. Every request needs the bearer token and must come from
+# an allowed address. Needs [database] dsn. A soft delete keeps the account
+# for [retention] deleted_days unless the request says otherwise.
+[server.admin_api]
+addr = ""               # e.g. "10.0.0.5:8093". Empty = disabled.
+api_key = ""            # Bearer token callers must send. May also be supplied
+                        # via the $CALSERVER_ADMIN_API_KEY environment
+                        # variable, which keeps the secret out of the file.
+                        # The server refuses to start with addr set and no key.
+allowed_hosts = []      # Client addresses that may connect: IP addresses or
+                        # CIDR prefixes, e.g. ["10.0.0.7", "10.0.1.0/24"].
+                        # Empty = loopback only.
+
 
 # DATABASE
 # =============================================================================

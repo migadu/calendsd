@@ -175,12 +175,31 @@ func (w *AdminWrites) DeleteUser(ctx context.Context, username string) error {
 // and users row. All in one transaction, so a failure leaves the account and
 // its data intact. Property-storage rows are left for the doctor's
 // orphaned-property sweep, same as DeleteUser.
+//
+// A pending-deletion tombstone goes in the same transaction. Left behind, it
+// would refuse a later account of the same name with 403, and the retention
+// sweep would then delete that account's data: a tombstone is matched by
+// name alone. A tombstone whose principal is already gone is removed too,
+// and that counts as success; ErrNoPrincipal means neither existed.
 func (w *AdminWrites) DeleteUserCascade(ctx context.Context, username string) error {
 	if username == "" || strings.ContainsAny(username, "/\n") {
 		return fmt.Errorf("invalid username %q: %w", username, ErrInvalidUsername)
 	}
 	return withTx(ctx, w.DB, func(tx *sql.Tx) error {
-		return deleteUserCascadeRows(ctx, tx, username)
+		res, err := tx.ExecContext(ctx,
+			`DELETE FROM deleted_principals WHERE principal = $1`, "principals/"+username)
+		if err != nil {
+			return err
+		}
+		tombstones, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		err = deleteUserCascadeRows(ctx, tx, username)
+		if errors.Is(err, ErrNoPrincipal) && tombstones > 0 {
+			return nil
+		}
+		return err
 	})
 }
 
@@ -252,7 +271,8 @@ DELETE FROM groupmembers
 		`DELETE FROM schedulingobjects WHERE principaluri = $1`, principal); err != nil {
 		return err
 	}
-	// Share notifications the principal received, and the ones it sent as
+	// Share notifications the principal received (a later account with the
+	// same name must not inherit the invites), and the ones it sent as
 	// sharer (they name it as organizer); neither table has a foreign key
 	// (audit 6.5). Push subscriptions likewise.
 	if _, err := tx.ExecContext(ctx,
@@ -276,12 +296,6 @@ DELETE FROM groupmembers
 	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM calendar_availability WHERE principal = $1`, principal); err != nil {
-		return err
-	}
-	// Their share-invite inbox: no foreign key, and a later account with the
-	// same name must not inherit the invites.
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM notifications WHERE principaluri = $1`, principal); err != nil {
 		return err
 	}
 	// Their own free-busy setting, and their place on everyone else's
@@ -340,24 +354,31 @@ func (w *AdminWrites) ScheduleDelete(ctx context.Context, username string, retai
 		return fmt.Errorf("retention days must be positive, got %d", retainDays)
 	}
 	principal := "principals/" + username
-	var exists bool
-	if err := w.DB.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM principals WHERE uri = $1)`, principal).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		return fmt.Errorf("no principal %q: %w", principal, ErrNoPrincipal)
-	}
-	// purge_after is materialized now so a later config change never moves it.
-	_, err := w.DB.ExecContext(ctx, `
+	return withTx(ctx, w.DB, func(tx *sql.Tx) error {
+		// The row lock holds the principal in place until the tombstone is
+		// written. Without it a concurrent purge could remove the principal
+		// between the check and the insert and leave a tombstone that blocks
+		// the name, and later takes a new account of that name with it.
+		var one int
+		err := tx.QueryRowContext(ctx,
+			`SELECT 1 FROM principals WHERE uri = $1 FOR SHARE`, principal).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("no principal %q: %w", principal, ErrNoPrincipal)
+		}
+		if err != nil {
+			return err
+		}
+		// purge_after is materialized now so a later config change never moves it.
+		_, err = tx.ExecContext(ctx, `
 INSERT INTO deleted_principals (principal, username, purge_after, reason)
 VALUES ($1, $2, now() + make_interval(days => $3), nullif($4, ''))
 ON CONFLICT (principal) DO UPDATE
    SET purge_after = excluded.purge_after,
        reason      = excluded.reason,
        deleted_at  = now()`,
-		principal, username, retainDays, reason)
-	return err
+			principal, username, retainDays, reason)
+		return err
+	})
 }
 
 // CancelDelete removes a pending-deletion tombstone (restore). It errors if the
