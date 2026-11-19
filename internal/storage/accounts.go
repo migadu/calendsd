@@ -75,6 +75,11 @@ type AccountFilter struct {
 	// listed under its login's domain. Provisioned accounts have email =
 	// username.
 	Domain string
+	// After, when set, keeps the accounts whose username sorts after it:
+	// the last one of the previous page. Unlike an offset it stays in
+	// place when accounts leave the listing between two pages, as they do
+	// under a caller that soft-deletes what it lists.
+	After string
 }
 
 // ErrInvalidFilter is returned (wrapped) for an AccountFilter.Status that is
@@ -82,7 +87,8 @@ type AccountFilter struct {
 var ErrInvalidFilter = errors.New("invalid filter")
 
 // Accounts lists accounts by username, limit of them from offset on, and
-// returns the number the filter matches in all.
+// returns the number the filter matches in all (with After: the number still
+// to come, this page included).
 func (w *AdminWrites) Accounts(ctx context.Context, f AccountFilter, limit, offset int) ([]Account, int, error) {
 	// A tombstone whose principal is gone still blocks its name, and
 	// AccountStatus reports it as existing and deleted, so the listing shows
@@ -101,6 +107,10 @@ func (w *AdminWrites) Accounts(ctx context.Context, f AccountFilter, limit, offs
 	if f.Domain != "" {
 		args = append(args, strings.ToLower(f.Domain))
 		where = append(where, fmt.Sprintf(`lower(split_part(p.email, '@', -1)) = $%d`, len(args)))
+	}
+	if f.After != "" {
+		args = append(args, "principals/"+f.After)
+		where = append(where, fmt.Sprintf(`coalesce(p.uri, d.principal) > $%d`, len(args)))
 	}
 	from := `
   FROM (SELECT uri, email FROM principals

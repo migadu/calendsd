@@ -159,6 +159,10 @@ func TestAccounts(t *testing.T) {
 	check("domain and status", storage.AccountFilter{Domain: "one.example", Status: "active"}, 10, 0, 1, "a@one.example")
 	check("page", storage.AccountFilter{}, 2, 1, 4, "b@one.example", "c@two.example")
 	check("past the end", storage.AccountFilter{}, 2, 10, 4)
+	// After pages by name, and the total is what is still to come.
+	check("after", storage.AccountFilter{After: "b@one.example"}, 10, 0, 2, "c@two.example", "d@two.example")
+	check("after, active", storage.AccountFilter{After: "a@one.example", Status: "active"}, 1, 0, 2, "c@two.example")
+	check("after the last", storage.AccountFilter{After: "d@two.example"}, 10, 0, 0)
 
 	got, _, err := writes.Accounts(ctx, storage.AccountFilter{Status: "deleted"}, 10, 0)
 	if err != nil || len(got) != 1 || !got[0].Deleted || got[0].PurgeAfter.IsZero() {

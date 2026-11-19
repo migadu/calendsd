@@ -326,7 +326,16 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request) int {
 		}
 		offset = n
 	}
-	f := storage.AccountFilter{Status: q.Get("status"), Domain: r.PathValue("domain")}
+	// after is a username, the last of the previous page; it is only ever
+	// compared, so it needs no more checking than its length.
+	after := q.Get("after")
+	if len(after) > 320 {
+		return writeError(w, http.StatusBadRequest, "after must be at most 320 bytes")
+	}
+	if after != "" && offset != 0 {
+		return writeError(w, http.StatusBadRequest, "after and offset cannot be combined")
+	}
+	f := storage.AccountFilter{Status: q.Get("status"), Domain: r.PathValue("domain"), After: after}
 	accounts, total, err := h.store.Accounts(r.Context(), f, limit, offset)
 	if err != nil {
 		return h.fail(w, r, err)

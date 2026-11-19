@@ -97,7 +97,7 @@ token = ""              # Bearer token rcptd requires (its auth_token). May also
 # an allowed address. Needs [database] dsn. A soft delete keeps the account
 # for [retention] deleted_days unless the request says otherwise.
 [server.admin_api]
-addr = ""               # e.g. "10.0.0.5:8093". Empty = disabled.
+addr = ""               # e.g. "10.0.0.5:8094". Empty = disabled.
 api_key = ""            # Bearer token callers must send. May also be supplied
                         # via the $CALSERVER_ADMIN_API_KEY environment
                         # variable, which keeps the secret out of the file.

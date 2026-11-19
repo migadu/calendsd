@@ -95,8 +95,12 @@ func (f *fakeStore) Accounts(_ context.Context, flt storage.AccountFilter, limit
 	}
 	// One synthetic row that echoes the arguments, so the test can see what
 	// the handler passed down.
+	after := ""
+	if flt.After != "" {
+		after = " after=" + flt.After
+	}
 	return []storage.Account{{
-		Username: fmt.Sprintf("status=%s domain=%s limit=%d offset=%d", flt.Status, flt.Domain, limit, offset),
+		Username: fmt.Sprintf("status=%s domain=%s limit=%d offset=%d", flt.Status, flt.Domain, limit, offset) + after,
 	}}, 42, nil
 }
 
@@ -354,15 +358,17 @@ func TestList(t *testing.T) {
 	}
 	for target, want := range map[string]string{
 		"/admin/accounts": "status= domain= limit=100 offset=0",
-		"/admin/accounts?status=deleted&limit=5&offset=10":  "status=deleted domain= limit=5 offset=10",
-		"/admin/domains/example.org/accounts?status=active": "status=active domain=example.org limit=100 offset=0",
+		"/admin/accounts?status=deleted&limit=5&offset=10":    "status=deleted domain= limit=5 offset=10",
+		"/admin/domains/example.org/accounts?status=active":   "status=active domain=example.org limit=100 offset=0",
+		"/admin/accounts?status=active&after=b%40one.example": "status=active domain= limit=100 offset=0 after=b@one.example",
 	} {
 		code, body := call(t, h, "GET", target, nil)
 		if code != 200 || body["total"] != float64(42) || first(body) != want {
 			t.Errorf("GET %s = %d %v, want %q", target, code, body, want)
 		}
 	}
-	for _, q := range []string{"status=bogus", "limit=0", "limit=1001", "limit=x", "offset=-1"} {
+	for _, q := range []string{"status=bogus", "limit=0", "limit=1001", "limit=x", "offset=-1",
+		"after=a%40one.example&offset=5", "after=" + strings.Repeat("a", 321)} {
 		if code, _ := call(t, h, "GET", "/admin/accounts?"+q, nil); code != http.StatusBadRequest {
 			t.Errorf("GET /admin/accounts?%s = %d, want 400", q, code)
 		}

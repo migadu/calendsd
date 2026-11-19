@@ -471,9 +471,20 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 		rb.Provision = prov.ensure
 		// A login identity that already has an account of its own keeps it;
 		// any other works in its mailbox's account (auth.RcptdBackend).
+		//
+		// A soft-deleted account is not one to keep. It is on its way out,
+		// and keeping it would refuse the identity with 403 until someone
+		// restores or purges it, while the mailbox it logs into is open. A
+		// restore makes it the identity's account again. Unlike the auth
+		// gate this does not fail open: a wrong answer here picks the wrong
+		// account, so the error fails the login (auth.RcptdBackend).
 		rb.HasAccount = func(ctx context.Context, principal string) (bool, error) {
 			found, err := principals.PrincipalByPath(ctx, principal)
-			return found != nil, err
+			if err != nil || found == nil {
+				return false, err
+			}
+			deleted, err := users.IsDeleted(ctx, principal)
+			return !deleted, err
 		}
 		rb.Logger = slog.Default()
 		rb.Metrics = cfg.Metrics

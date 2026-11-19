@@ -113,6 +113,27 @@ func TestLoginIdentityWorksInItsMailboxAccount(t *testing.T) {
 		t.Errorf("old identity login is %q, want its own principal", got)
 	}
 
+	// Soft-deleted, the identity's own account is no longer one to keep: the
+	// login works in the mailbox's account instead of being refused. Restored,
+	// it is the identity's again. The second server starts without the first
+	// one's cached logins.
+	if err := writes.ScheduleDelete(t.Context(), "amy.old@example.com", 14, ""); err != nil {
+		t.Fatal(err)
+	}
+	fresh := httptest.NewServer(server.Build(db, server.Config{
+		BaseURI: "/", PasswdFile: passwd, AutoProvision: true,
+	}, "").Handler)
+	old := srv
+	srv = fresh
+	if got := whoami("amy.old@example.com"); got != "/principals/amy@example.com/" {
+		t.Errorf("identity login with a soft-deleted account of its own is %q, want the mailbox's principal", got)
+	}
+	fresh.Close()
+	srv = old
+	if err := writes.CancelDelete(t.Context(), "amy.old@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
 	// A master login is in the mailbox's account, although an account of its
 	// own exists.
 	if got := whoami("amy@example.com@tok"); got != "/principals/amy@example.com/" {
