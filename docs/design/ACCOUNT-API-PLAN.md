@@ -284,15 +284,26 @@ that a master login already leads to its mailbox: every rcptd names that as
 - Deploy calserver last. Before that, and while a store is only partly
   rebuilt, an identity login gets an account of its own, as it always did.
 
-**Known limit: invitations from an identity login.** Invitations are
-submitted with the Basic credential of the request
-(`internal/caldav/imip.go`). An identity login now acts as the mailbox's
-principal, so the submission authenticates as the identity and sends as the
-mailbox address. `sender_login` does not list a mailbox's own login
-identities as allowed senders of its address, so such a send is refused and
-the organizer gets a scheduling status instead. Identities that kept their
-own account are not affected. A master login may send as the mailbox, so
-support access can send invitations in the user's name.
+**Invitations from an identity login work.** Invitations are submitted with
+the Basic credential of the request (`internal/caldav/imip.go`). An identity
+login now acts as the mailbox's principal, so the submission authenticates as
+the identity and sends as the mailbox address. The generator allows exactly
+that: for a mailbox with login identities it writes
+`postfix/sender_login|<mailbox address> <mailbox address>, <identity address>, ...`
+("any authenticated identity may send as mailbox address"), which `/auth`
+serves inverted as the identity's `allowed_from`. Checked on 2026-11-20 by
+running the generator on a mailbox with two login identities.
+
+Two cases do not send, both as they should:
+
+- An identity with `may_send` off is in `deny.smtp`, so its submission is
+  refused and the organizer gets a scheduling status. It cannot send mail
+  either.
+- An identity whose address collides with a mailbox or another identity has
+  no login at all.
+
+A master login may also send as the mailbox, so support access can send
+invitations in the user's name.
 
 ### 3.7 Existing identity and master-access accounts
 
