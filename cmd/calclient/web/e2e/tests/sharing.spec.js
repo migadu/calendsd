@@ -106,6 +106,21 @@ test.describe('calendar sharing (owner side)', () => {
     await expect(row.locator('.lvl')).toContainText('read-only');
   });
 
+  // The server drops an address it won't share with (no account here, another
+  // domain, an alias) and still answers 200; the dialog must say so rather
+  // than claim success, and keep the address in the field to fix.
+  test('an address with no account is reported as not added', async ({ page }) => {
+    await login(page);
+    const dialog = await newCalendarSettings(page, `${TAG} Nobody`);
+    const nobody = 'nobody-here@example.org';
+    await dialog.locator('#cm-share-email').fill(nobody);
+    await dialog.locator('#cm-share').click();
+    await expect(page.locator('#toast.error')).toContainText(`${nobody} wasn’t added`);
+    await expect(page.locator('#toast')).not.toContainText(`Shared with ${nobody}`);
+    await expect(dialog.locator('#cm-share-email')).toHaveValue(nobody);
+    await expect(dialog.locator('#cm-sharees')).toContainText('Not shared with anyone yet.');
+  });
+
   test('the Share button is disabled until a valid address is entered', async ({ page }) => {
     await login(page);
     const dialog = await newCalendarSettings(page, `${TAG} Gate`);

@@ -369,7 +369,7 @@ function calendarMenu(cal) {
     try {
       const sharees = await store.loadSharees(cal.href);
       box.innerHTML = '';
-      if (!sharees.length) { box.append(html`<p class="note">Not shared with anyone yet.</p>`); return; }
+      if (!sharees.length) { box.append(html`<p class="note">Not shared with anyone yet.</p>`); return sharees; }
       for (const s of sharees) {
         const detail = (s.readWrite ? 'can edit' : 'read-only') +
           (s.status === 'pending' ? ' · pending' : s.status === 'declined' ? ' · declined' : '');
@@ -388,6 +388,7 @@ function calendarMenu(cal) {
         });
         box.append(row);
       }
+      return sharees;
     } catch {
       box.innerHTML = '';
       box.append(html`<p class="note">Couldn’t load the sharing list.</p>`);
@@ -403,10 +404,18 @@ function calendarMenu(cal) {
       const email = shareEmail();
       try {
         await store.shareCalendar(cal.href, { email, readWrite: $('#cm-share-rw', dialog).checked });
+        // The server answers 200 even for an address it won't share with (no
+        // account, another domain, or an alias rather than the primary
+        // address) and just leaves it off the roster, so the roster is the
+        // only way to tell whether the share took.
+        const sharees = await refreshSharees();
+        if (sharees && !sharees.some(s => s.email.toLowerCase() === email.toLowerCase())) {
+          toast(`${email} wasn’t added. You can only share with people who have an account in your domain, using their primary address.`, true);
+          return;
+        }
         toast(`Shared with ${email}.`);
         shareInput.value = '';
         $('#cm-share-rw', dialog).checked = false;
-        await refreshSharees();
       } catch (e) { showError(e); }
     }));
   }
