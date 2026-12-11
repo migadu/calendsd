@@ -555,7 +555,41 @@ Choices the plan left open, as made:
 ### Opting a domain in
 
 Nothing reaches a recipient until their domain admits the sender's. For two
-domains that work together, each lists the other:
+domains that work together, each lists the other.
+
+The web apps set the policy through the admin API (the same listener, key
+and `allowed_hosts` as the account endpoints; the plan is
+`docs/calserver-sharing-api-plan.md` in the ansible repo). Code:
+`internal/adminapi/sharing.go` over `storage.DomainPolicy.SharingPolicy`,
+`SetSharingPolicy`, `ForgetDomain` and `ListSharingPolicies`
+(`internal/storage/sharing_policy.go`).
+
+| Method and path | Effect |
+|---|---|
+| `GET /admin/domains/{domain}/sharing` | The domain's policy; the defaults (`same_domain`, `off`, `[]`) when it has none. Never 404. |
+| `PUT /admin/domains/{domain}/sharing` | Replace the whole policy in one transaction; answers what was stored. `local_notify` is left alone. |
+| `DELETE /admin/domains/{domain}/sharing` | Forget the domain: its policy row, its partner rows, and every partner row in another domain that names it. 200 also when there was nothing. |
+| `GET /admin/sharing?limit=&offset=&after=` | Every domain with a policy row or partner rows of its own (`"stored": true`), or only named as a partner (`"stored": false`, the defaults), by name. At most 1000 a page; `after` as in the account listing. `{"domains": [...], "total": n}` |
+
+The body of GET and PUT:
+
+```json
+{"domain": "subsidiary.example", "share_from": "partners",
+ "share_notify": "email", "partners": ["parent.example", "brand.example"]}
+```
+
+PUT requires `share_from` and `share_notify`; `domain` may be left out and
+must otherwise match the path; unknown fields are refused. Partners are
+lower-cased, deduplicated and sorted. 400, with the reason, for a value
+outside the CHECK constraints, a partner that is not a domain name, the
+domain as its own partner, more than 50 partners. `same_domain` with
+partners is stored: the list admits nobody in that mode. A domain name is
+ASCII (IDNs as `xn--` labels), at least two labels of letters, digits, `-`
+and `_`, looser than the web apps' own check so that every name they store
+can be forgotten. Requests count under `sharing_get`, `sharing_put`,
+`sharing_forget` and `sharing_list` in `calserver_admin_api_requests_total`.
+
+By hand, as an operator, the same in SQL:
 
 ```sql
 INSERT INTO domain_scheduling_policy (domain, share_from)
