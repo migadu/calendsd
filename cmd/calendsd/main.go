@@ -127,6 +127,7 @@ func main() {
 				APIKey:        adminAPIKey,
 				AllowedHosts:  adminAPI.AllowedHosts,
 				RetentionDays: m.Server.RetentionDays,
+				Sharing:       &storage.DomainPolicy{DB: db},
 				Metrics:       set,
 			})
 			if err != nil {

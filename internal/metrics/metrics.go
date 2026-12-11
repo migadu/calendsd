@@ -98,7 +98,7 @@ func New(version string) *Set {
 		}, []string{"result"}),
 		adminAPIRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "calserver_admin_api_requests_total",
-			Help: "Account API requests by endpoint and status class; 4xx on auth means a caller with a wrong token or address.",
+			Help: "Admin API requests (accounts and sharing policy) by endpoint and status class; 4xx on auth means a caller with a wrong token or address.",
 		}, []string{"endpoint", "status"}),
 
 		dbOpDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{

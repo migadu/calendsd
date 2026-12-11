@@ -403,7 +403,7 @@ func TestRequestMetric(t *testing.T) {
 	call(t, h, "GET", "/admin/accounts/amy@example.org", nil)
 	call(t, h, "GET", "/admin/accounts/nobody@example.org", nil)
 	call(t, h, "DELETE", "/admin/accounts/amy@example.org", func(r *http.Request) { r.Header.Del("Authorization") })
-	want := `# HELP calserver_admin_api_requests_total Account API requests by endpoint and status class; 4xx on auth means a caller with a wrong token or address.
+	want := `# HELP calserver_admin_api_requests_total Admin API requests (accounts and sharing policy) by endpoint and status class; 4xx on auth means a caller with a wrong token or address.
 # TYPE calserver_admin_api_requests_total counter
 calserver_admin_api_requests_total{endpoint="delete",status="4xx"} 1
 calserver_admin_api_requests_total{endpoint="get",status="2xx"} 1

@@ -1,11 +1,12 @@
 // Package adminapi is the account API: a small machine-to-machine HTTP API
 // through which the mailbox control panel soft-deletes, restores and purges
-// calendar accounts (docs/design/ACCOUNT-API-PLAN.md §3).
+// calendar accounts (docs/design/ACCOUNT-API-PLAN.md §3), and reads and sets
+// each domain's cross-domain sharing policy (docs/cross-domain-sharing.md §7).
 //
-// It exposes account lifecycle only. Passwords, properties and provisioning
-// stay with `calctl` and its panel. Every request needs the bearer token and
-// has to come from an allowed address; the listener is plain HTTP and
-// belongs on a private network.
+// It exposes account lifecycle and the sharing policy only. Passwords,
+// properties and provisioning stay with `calctl` and its panel. Every
+// request needs the bearer token and has to come from an allowed address;
+// the listener is plain HTTP and belongs on a private network.
 package adminapi
 
 import (
@@ -19,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +39,15 @@ type Store interface {
 	Ping(ctx context.Context) error
 }
 
+// SharingStore is the storage of the sharing endpoints; *storage.DomainPolicy
+// satisfies it.
+type SharingStore interface {
+	SharingPolicy(ctx context.Context, domain string) (storage.SharingPolicy, error)
+	SetSharingPolicy(ctx context.Context, p storage.SharingPolicy) (storage.SharingPolicy, error)
+	ForgetDomain(ctx context.Context, domain string) error
+	ListSharingPolicies(ctx context.Context, limit, offset int, after string) ([]storage.SharingPolicy, int, error)
+}
+
 // Options configures New.
 type Options struct {
 	// APIKey is the bearer token every request must carry. Required.
@@ -46,8 +57,11 @@ type Options struct {
 	AllowedHosts []string
 	// RetentionDays is the soft-delete window when a request gives none.
 	RetentionDays int
-	Logger        *slog.Logger
-	Metrics       *metrics.Set
+	// Sharing serves the /admin/domains/{domain}/sharing and /admin/sharing
+	// endpoints. Without it they are not routed (404).
+	Sharing SharingStore
+	Logger  *slog.Logger
+	Metrics *metrics.Set
 }
 
 const (
@@ -57,10 +71,13 @@ const (
 	maxDays = 3650
 	// maxReason bounds ?reason, which is stored and shown to operators.
 	maxReason = 200
+	// maxPolicyBody bounds a PUT body: 50 partners of 253 bytes and some.
+	maxPolicyBody = 64 << 10
 )
 
 type handler struct {
 	store   Store
+	sharing SharingStore
 	keySum  [sha256.Size]byte
 	allowed []netip.Prefix // empty: loopback only
 	days    int
@@ -80,6 +97,7 @@ func New(store Store, o Options) (http.Handler, error) {
 	}
 	h := &handler{
 		store:   store,
+		sharing: o.Sharing,
 		keySum:  sha256.Sum256([]byte(o.APIKey)),
 		days:    o.RetentionDays,
 		log:     o.Logger,
@@ -111,6 +129,12 @@ func New(store Store, o Options) (http.Handler, error) {
 	route("GET /admin/accounts/{email}", "get", h.get)
 	route("DELETE /admin/accounts/{email}", "delete", h.delete)
 	route("POST /admin/accounts/{email}/restore", "restore", h.restore)
+	if h.sharing != nil {
+		route("GET /admin/domains/{domain}/sharing", "sharing_get", h.getSharing)
+		route("PUT /admin/domains/{domain}/sharing", "sharing_put", h.putSharing)
+		route("DELETE /admin/domains/{domain}/sharing", "sharing_forget", h.forgetSharing)
+		route("GET /admin/sharing", "sharing_list", h.listSharing)
+	}
 	route("/", "other", func(w http.ResponseWriter, r *http.Request) int {
 		return writeError(w, http.StatusNotFound, "not found")
 	})
@@ -216,7 +240,10 @@ func writeError(w http.ResponseWriter, status int, msg string) int {
 // fail maps a storage error to a status. Only the refusals a caller can act
 // on are named; anything else is a 500 whose cause goes to the log.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) int {
+	var invalid *storage.InvalidPolicyError
 	switch {
+	case errors.As(err, &invalid):
+		return writeError(w, http.StatusBadRequest, invalid.Reason)
 	case errors.Is(err, storage.ErrInvalidUsername):
 		return writeError(w, http.StatusBadRequest, "invalid address")
 	case errors.Is(err, storage.ErrInvalidFilter):
@@ -311,29 +338,10 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) int {
 // list serves both listings; the domain one carries a {domain} path value.
 func (h *handler) list(w http.ResponseWriter, r *http.Request) int {
 	q := r.URL.Query()
-	limit, offset := defaultLimit, 0
-	if s := q.Get("limit"); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 || n > maxLimit {
-			return writeError(w, http.StatusBadRequest, fmt.Sprintf("limit must be between 1 and %d", maxLimit))
-		}
-		limit = n
-	}
-	if s := q.Get("offset"); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 0 {
-			return writeError(w, http.StatusBadRequest, "offset must not be negative")
-		}
-		offset = n
-	}
-	// after is a username, the last of the previous page; it is only ever
-	// compared, so it needs no more checking than its length.
-	after := q.Get("after")
-	if len(after) > 320 {
-		return writeError(w, http.StatusBadRequest, "after must be at most 320 bytes")
-	}
-	if after != "" && offset != 0 {
-		return writeError(w, http.StatusBadRequest, "after and offset cannot be combined")
+	// after is a username, the last of the previous page.
+	limit, offset, after, msg := paging(q, 320)
+	if msg != "" {
+		return writeError(w, http.StatusBadRequest, msg)
 	}
 	f := storage.AccountFilter{Status: q.Get("status"), Domain: r.PathValue("domain"), After: after}
 	accounts, total, err := h.store.Accounts(r.Context(), f, limit, offset)
@@ -345,6 +353,35 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request) int {
 		out = append(out, toJSON(a))
 	}
 	return writeJSON(w, http.StatusOK, map[string]any{"accounts": out, "total": total})
+}
+
+// paging reads a listing's limit, offset and after, or says what is wrong
+// with them. after, the last entry of the previous page, is only ever
+// compared, so it needs no more checking than its length.
+func paging(q url.Values, maxAfter int) (limit, offset int, after, msg string) {
+	limit = defaultLimit
+	if s := q.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > maxLimit {
+			return 0, 0, "", fmt.Sprintf("limit must be between 1 and %d", maxLimit)
+		}
+		limit = n
+	}
+	if s := q.Get("offset"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			return 0, 0, "", "offset must not be negative"
+		}
+		offset = n
+	}
+	after = q.Get("after")
+	if len(after) > maxAfter {
+		return 0, 0, "", fmt.Sprintf("after must be at most %d bytes", maxAfter)
+	}
+	if after != "" && offset != 0 {
+		return 0, 0, "", "after and offset cannot be combined"
+	}
+	return limit, offset, after, ""
 }
 
 // delete soft-deletes, or with ?purge=true removes the account and its data
