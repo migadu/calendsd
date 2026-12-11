@@ -382,6 +382,8 @@ body[data-view="calendar"] #content { padding: 0; }
 .dialog label.row { flex-direction: row; align-items: center; gap: .4rem; font-size: .85rem; color: var(--ink); }
 .dialog label.cm-private { margin-top: .5rem; }
 .dialog .cm-private-hint { margin: .1rem 0 0; }
+/* Sits inside the Calendar label, under the picker: no pull-up into it. */
+.dialog #ev-cal-hint { margin: 0; }
 /* "More options" in the event editor: a quiet left-aligned disclosure */
 #ev-more { justify-self: start; padding: .2rem .3rem; font-size: .85rem; }
 /* The action row sticks to the bottom of the scrolling overlay, so Save and

@@ -137,7 +137,8 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
       <span class="full hint" id="ev-guest-hint" hidden>When you save, your guests are notified of the change automatically; removing a guest cancels their copy.</span>
       <span class="full avail" id="ev-avail"></span>
       <label class="full">Location<input id="ev-loc" type="text" value="${inst?.location ?? ''}" placeholder="Add a location"></label>
-      <label>Calendar<select id="ev-cal"></select></label>
+      <label>Calendar<select id="ev-cal"></select>
+        <span class="hint" id="ev-cal-hint" hidden>One event of a series stays on the series’ calendar. To move it, apply the change to all events in the series${canFuture ? ', or to this and all following' : ''}.</span></label>
       <button type="button" class="ghost full" id="ev-more" aria-expanded="false" aria-controls="ev-more-body">${icon('plus', 13)} More options</button>
       <div class="grid full" id="ev-more-body" hidden>
         <label>Repeat<select id="ev-freq" ${isRecurring ? 'disabled' : ''}>
@@ -211,6 +212,9 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
     const locked = roCal || (scopeSel && scopeSel.value === 'one');
     calSel.disabled = locked;
     if (locked && inst) calSel.value = inst.calHref;
+    // Say why the picker is greyed out — but only when the scope is the
+    // reason and there is another calendar the event could have gone to.
+    q('#ev-cal-hint').hidden = roCal || !locked || writable.length < 2;
   }
   syncCalLock();
   scopeSel?.addEventListener('change', syncCalLock);
