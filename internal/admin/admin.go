@@ -73,6 +73,9 @@ type App struct {
 	// Quota reads a principal's storage usage and limit for its page and
 	// sets the per-user override of the limit; nil hides both.
 	Quota Quota
+	// Sharing reads and sets the cross-domain calendar sharing policies;
+	// nil hides the page.
+	Sharing Sharing
 	// Writes is the §1 carve-out (users/principals, orphan deletion); nil
 	// plus ReadOnly=true is the safe default.
 	Writes   Writes
@@ -105,6 +108,7 @@ func (a *App) Handler() http.Handler {
 	page("/sync", "sync", a.syncData)
 	page("/simulate", "simulate", a.simulateData)
 	page("/doctor", "doctor", a.doctorData)
+	page("/calendar-sharing", "calendar-sharing", a.sharingData)
 	mux.HandleFunc("POST /api/check-credentials", a.checkCredentials)
 	mux.HandleFunc("POST /api/create-user", a.createUser)
 	mux.HandleFunc("POST /api/set-password", a.setPassword)
@@ -116,6 +120,8 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/proppatch", a.propPatch)
 	mux.HandleFunc("POST /api/provision", a.provision)
 	mux.HandleFunc("POST /api/delete-orphans", a.deleteOrphans)
+	mux.HandleFunc("POST /api/set-calendar-sharing", a.setSharing)
+	mux.HandleFunc("POST /api/forget-calendar-sharing", a.forgetSharing)
 	return securityHeaders(mux)
 }
 

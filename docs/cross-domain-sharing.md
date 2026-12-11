@@ -589,7 +589,13 @@ and `_`, looser than the web apps' own check so that every name they store
 can be forgotten. Requests count under `sharing_get`, `sharing_put`,
 `sharing_forget` and `sharing_list` in `calserver_admin_api_requests_total`.
 
-By hand, as an operator, the same in SQL:
+By hand, as an operator: `calctl panel`'s calendar sharing page
+(`/calendar-sharing`) lists every domain calserver holds, shows one domain
+from both sides (its partners, and the domains that admit it), and behind
+`-readonly=false` sets or forgets a policy with the API's rules
+(`/api/set-calendar-sharing`, `/api/forget-calendar-sharing`,
+audit-logged). Unlike the web apps it does not check that a partner is
+hosted here. Or the same in SQL:
 
 ```sql
 INSERT INTO domain_scheduling_policy (domain, share_from)

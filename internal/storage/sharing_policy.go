@@ -200,6 +200,28 @@ func (d *DomainPolicy) ForgetDomain(ctx context.Context, domain string) error {
 	})
 }
 
+// AdmittedBy returns the domains that list domain as a partner, by name.
+// People in domain may invite the users of each of them that is on
+// partners. For the admin panel, which shows both sides of a domain.
+func (d *DomainPolicy) AdmittedBy(ctx context.Context, domain string) ([]string, error) {
+	rows, err := d.DB.QueryContext(ctx, `
+SELECT s.domain FROM domain_share_partners s
+ WHERE s.partner_domain = $1 ORDER BY s.domain COLLATE "C"`, strings.ToLower(domain))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // ListSharingPolicies pages through every domain that has a policy row,
 // partner rows of its own, or is named as a partner, sorted by name: limit
 // of them from offset on, or, with after set, those that sort after it. The
