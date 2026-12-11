@@ -42,11 +42,16 @@ function route(r = router.parseRoute()) {
     // Canonicalize when the path is bare (/cal, /cal/calendar) or the shown view
     // differs from what the URL asked — e.g. a narrow screen coerced week→day —
     // so the address bar stays shareable and matches the grid (replace only, no
-    // re-render). A ?cal= target stays, so a reload or a sign-in as another
-    // account retries it.
+    // re-render). A ?cal= target and ?invites=1 stay, so a reload or a sign-in
+    // as another account retries them.
     const cur = currentCalendarRoute();
-    if (!r.view || cur.view !== r.view) router.replaceUrl(router.calendarPath({ ...cur, cal: r.cal }));
+    if (!r.view || cur.view !== r.view) {
+      router.replaceUrl(router.calendarPath({ ...cur, cal: r.cal, invites: r.invites }));
+    }
     setCalTarget(r.cal);
+    // A cross-domain invitation email links here: the invitation is in the
+    // panel, and its calendar is not in the list until it is accepted.
+    if (r.invites) toggleInvites(true);
   } else {
     render();
     // The two sections that show storage figures re-read the quota on entry
@@ -324,7 +329,8 @@ function calendarMenu(cal) {
     ${!ro && frag`<section class="share">
       <h3>Shared with</h3>
       <div id="cm-sharees" class="sharee-list"><p class="note">Loading…</p></div>
-      <p class="note">Invite someone by email. They'll see the calendar in their own list and get an invitation to accept.</p>
+      <p class="note">Invite someone by email. They'll see the calendar in their own list and get an invitation to accept.
+        People in other domains get an invitation and see the calendar once they accept. They need an account on this server.</p>
       <div class="share-row">
         <input id="cm-share-email" type="email" placeholder="person@example.org" autocomplete="off">
         <label class="row"><input type="checkbox" id="cm-share-rw"> Can edit</label>
@@ -372,7 +378,7 @@ function calendarMenu(cal) {
       if (!sharees.length) { box.append(html`<p class="note">Not shared with anyone yet.</p>`); return sharees; }
       for (const s of sharees) {
         const detail = (s.readWrite ? 'can edit' : 'read-only') +
-          (s.status === 'pending' ? ' · pending' : s.status === 'declined' ? ' · declined' : '');
+          (s.status === 'pending' ? ' · invited' : s.status === 'declined' ? ' · declined' : '');
         const row = html`<div class="sharee">
           <span class="who">${s.commonName || s.email}</span>
           <span class="lvl">${detail}</span>
@@ -404,16 +410,21 @@ function calendarMenu(cal) {
       const email = shareEmail();
       try {
         await store.shareCalendar(cal.href, { email, readWrite: $('#cm-share-rw', dialog).checked });
-        // The server answers 200 even for an address it won't share with (no
-        // account, another domain, or an alias rather than the primary
+        // Inside the owner's domain the server answers 200 even for an address
+        // it won't share with (no account, or an alias rather than the primary
         // address) and just leaves it off the roster, so the roster is the
-        // only way to tell whether the share took.
+        // only way to tell whether the share took. An address of another
+        // domain is always added, as an invitation awaiting an answer; the
+        // roster cannot say whether it reaches anyone, and must not.
         const sharees = await refreshSharees();
-        if (sharees && !sharees.some(s => s.email.toLowerCase() === email.toLowerCase())) {
-          toast(`${email} wasn’t added. You can only share with people who have an account in your domain, using their primary address.`, true);
+        const added = sharees?.find(s => s.email.toLowerCase() === email.toLowerCase());
+        if (sharees && !added) {
+          toast(`${email} wasn’t added. In your own domain you can only share with people who have an account, using their primary address.`, true);
           return;
         }
-        toast(`Shared with ${email}.`);
+        toast(added?.status === 'pending'
+          ? `Invited ${email}. They’ll see the calendar once they accept.`
+          : `Shared with ${email}.`);
         shareInput.value = '';
         $('#cm-share-rw', dialog).checked = false;
       } catch (e) { showError(e); }

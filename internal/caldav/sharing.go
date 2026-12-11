@@ -39,6 +39,15 @@ type Sharee struct {
 	Comment      string
 	Access       int
 	InviteStatus int
+	// Invitation marks a share across email domains
+	// (docs/cross-domain-sharing.md). On a request entry it means: match the
+	// roster by this address only, and store a new entry as an invitation
+	// awaiting an answer, with no principal unless Principal is set. Principal
+	// is then the recipient the invitation may reach, already checked against
+	// the recipient domain's policy; the backend may still store the entry
+	// unbound (see UpdateInvites). On a roster entry it means the row was
+	// made as such an invitation.
+	Invitation bool
 }
 
 // SharingSupport marks backends that implement calendar sharing.
@@ -47,7 +56,14 @@ type SharingSupport interface {
 	// result: at most one ShareChange per sharee instance the request leaves
 	// in place (removals report nothing). It returns changes only after the
 	// write committed. An entry with no Principal only ever matches a sharee
-	// already stored under its address: it never adds one. A request that
+	// already stored under its address: it never adds one, unless it is an
+	// Invitation. An Invitation entry is matched by its address only; a new
+	// one is stored pending, bound to its Principal only when the recipient
+	// may get it (no refusal of this calendar, no other entry of theirs on
+	// it, under MaxInvitationsPerRecipient), and a set never changes the
+	// status or unbinds an entry made as an invitation. A request that adds
+	// an invitation past MaxOutstandingInvitations is refused whole with
+	// TooManyInvitations. A request that
 	// would leave more than MaxSharees sharees is refused whole with
 	// TooManySharees. Removing a sharee also removes the invite notification
 	// (NotificationID) from their inbox, where the backend keeps one.
@@ -68,9 +84,40 @@ type ShareChange struct {
 	// an unchanged re-send is false.
 	Created bool
 	// Pending is true when the share awaits the sharee's answer: they
-	// refused this calendar before, so it is an invitation in their inbox
-	// and not yet a calendar in their home.
+	// refused this calendar before, or it is an invitation across domains, so
+	// it is an invitation in their inbox and not yet a calendar in their home.
 	Pending bool
+	// Invitation is true for an entry stored as a cross-domain invitation.
+	Invitation bool
+}
+
+// InvitationPolicy says whether a recipient domain admits invitations from
+// users of another domain (domain_scheduling_policy.share_from). Both domains
+// are lower-cased.
+type InvitationPolicy interface {
+	AdmitsInvitation(ctx context.Context, recipientDomain, senderDomain string) (bool, error)
+}
+
+// Limits on cross-domain invitations (docs/cross-domain-sharing.md, 3.5).
+const (
+	// MaxOutstandingInvitations caps the unanswered cross-domain invitations
+	// one owner has across all their calendars, bound or not. A request that
+	// would add one more is refused.
+	MaxOutstandingInvitations = 100
+	// MaxInvitationsPerRecipient caps the unanswered invitations from one
+	// owner that reach one recipient. A further one is stored unbound, not
+	// refused: a refusal would say that the address is an account.
+	MaxInvitationsPerRecipient = 3
+	// InvitationLifetime is how long an invitation waits for an answer before
+	// the expiry sweep deletes it.
+	InvitationLifetime = 30 * 24 * time.Hour
+)
+
+// TooManyInvitations is the refusal UpdateInvites returns when a request
+// would leave the owner with more than MaxOutstandingInvitations.
+func TooManyInvitations() error {
+	return dav.ErrForbidden("You have %d invitations to people in other domains that are not answered yet; "+
+		"remove some, or wait until they are answered or expire", MaxOutstandingInvitations)
 }
 
 // PublishSupport marks backends supporting calendar publishing.
@@ -110,6 +157,31 @@ func (m *MockSharingBackend) UpdateInvites(ctx context.Context, id CalendarID, s
 				existing = i
 			}
 		}
+		if sharee.Invitation && sharee.Access != AccessNoAccess {
+			// As storage does: matched by address; an entry keeps its
+			// principal and status, an unbound one is bound when it can be.
+			if existing >= 0 {
+				cur := &m.Shares[id][existing]
+				created := cur.Principal == "" && sharee.Principal != "" && m.mayBind(id, sharee.Principal)
+				if created {
+					cur.Principal = sharee.Principal
+				}
+				cur.Access, cur.Comment = sharee.Access, sharee.Comment
+				if sharee.CommonName != "" {
+					cur.CommonName = sharee.CommonName
+				}
+				changes = append(changes, m.change(id, *cur, created))
+				continue
+			}
+			if sharee.Principal != "" && !m.mayBind(id, sharee.Principal) {
+				sharee.Principal = ""
+			}
+			sharee.InviteStatus = InviteNoResponse
+			m.Shares[id] = append(m.Shares[id], sharee)
+			changes = append(changes, m.change(id, sharee, true))
+			added = true
+			continue
+		}
 		sharee.InviteStatus = InviteNoResponse
 		switch {
 		case sharee.Access == AccessNoAccess && existing >= 0:
@@ -138,6 +210,18 @@ func (m *MockSharingBackend) UpdateInvites(ctx context.Context, id CalendarID, s
 	return changes, nil
 }
 
+// mayBind reports whether the mock may bind an invitation to principal: it
+// has no other entry on the calendar (the mock records no refusals or
+// per-recipient counts).
+func (m *MockSharingBackend) mayBind(id CalendarID, principal string) bool {
+	for _, cur := range m.Shares[id] {
+		if cur.Principal == principal {
+			return false
+		}
+	}
+	return true
+}
+
 // change reports a mock share with a stable per-(calendar, sharee) identity;
 // the mock has no instance rows, so the id is the sharee's position + 1.
 func (m *MockSharingBackend) change(id CalendarID, s Sharee, created bool) ShareChange {
@@ -151,6 +235,7 @@ func (m *MockSharingBackend) change(id CalendarID, s Sharee, created bool) Share
 		Href: s.Href, Principal: s.Principal, InstanceID: n,
 		InstanceURI: "shared-" + id.Calendar + "-" + strings.TrimPrefix(s.Principal, "principals/"),
 		Access:      s.Access, Comment: s.Comment, Created: created,
+		Pending: s.Invitation, Invitation: s.Invitation,
 	}
 }
 
@@ -175,6 +260,10 @@ type SharingPlugin struct {
 	// Notifier, when non-nil, is told about every sharee a {cs}share request
 	// newly granted a usable local share, so it can email them.
 	Notifier ShareNotifier
+	// Invitations decides which recipient domains admit invitations from
+	// which other domains. Nil admits none: a cross-domain address is still
+	// stored as a pending invitation, but it reaches nobody.
+	Invitations InvitationPolicy
 	// Now stamps invite notifications; nil uses time.Now (tests pin it).
 	Now func() time.Time
 
@@ -297,6 +386,11 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 	// share has committed, so a failed notification is logged rather than
 	// failing the request.
 	if notif, ok := calNode.backend.(NotificationsBackend); ok {
+		// The card names the sharer by their primary address and carries the
+		// calendar's name: a recipient in another domain cannot look either
+		// up before accepting.
+		ownerAddress, _ := acl.PrincipalEmail(r.Context(), p.server, calNode.Owner())
+		calName := calendarDisplayName(calNode)
 		for _, c := range changes {
 			if c.Principal == "" || c.Principal == calNode.Owner() {
 				continue
@@ -311,13 +405,15 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 			// spelled their address, and the sharer's text capped: the
 			// {cs}summary is otherwise bounded only by the request body limit.
 			err := notif.AddNotification(r.Context(), c.Principal, InviteNotification{
-				ID:           NotificationID(calNode.Info.ID.Calendar, c.Principal),
-				DTStamp:      p.now(),
-				HostURL:      calPath,
-				Organizer:    calNode.Owner(),
-				Access:       c.Access,
-				InviteStatus: InviteNoResponse,
-				Summary:      capComment(c.Comment),
+				ID:            NotificationID(calNode.Info.ID.Calendar, c.Principal),
+				DTStamp:       p.now(),
+				HostURL:       calPath,
+				Organizer:     calNode.Owner(),
+				OrganizerName: ownerAddress,
+				CalendarName:  calName,
+				Access:        c.Access,
+				InviteStatus:  InviteNoResponse,
+				Summary:       capComment(c.Comment),
 			})
 			if err != nil {
 				slog.Warn("share invite notification not stored",
@@ -333,11 +429,12 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 			if !c.Created || c.Principal == "" || c.Principal == calNode.Owner() {
 				continue
 			}
-			// No mail for an invitation that awaits an answer: the notice
-			// says the calendar is in the sharee's list, which it is not,
-			// and someone who refused it should not be mailed about it
-			// again. The invitation is in their inbox.
-			if c.Pending {
+			// No same-domain mail for an invitation that awaits an answer:
+			// that notice says the calendar is in the sharee's list, which it
+			// is not, and someone who refused it should not be mailed about
+			// it again. The invitation is in their inbox. A cross-domain
+			// invitation gets its own, fixed notice pointing there.
+			if c.Pending && !c.Invitation {
 				continue
 			}
 			p.Notifier.NotifyShare(r, ShareNotice{
@@ -348,6 +445,7 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 				InstanceID:     c.InstanceID,
 				InstanceURI:    c.InstanceURI,
 				Comment:        c.Comment,
+				Invitation:     c.Invitation,
 			})
 		}
 	}
@@ -357,27 +455,34 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 }
 
 // admitSharees resolves each entry of a share request to a local principal
-// and drops the ones that may not become sharees. A new sharee has to be a
-// principal of the calendar owner's own email domain, the scope listings, the
-// directory search, free-busy and delegation already have: otherwise any user
-// could put a calendar, with a name, events and alarms of their choosing,
-// into the home of any account on the server, and put it back each time it
-// was declined. An address that belongs to another domain's account is
-// handled exactly as one that belongs to nobody, and neither is stored, so
-// nothing the owner can read afterwards tells the two apart or says whether
-// an address is an account here.
+// and drops the ones that may not become sharees.
 //
-// A sharee the calendar already has may stay: its entry is let through so
-// its access can be changed, and a share made before this rule does not
-// block editing the roster; it just cannot be made anew. That includes a
-// stored entry for an address that never resolved. Removals are always let
-// through. Admins are not restricted to the owner's domain.
+// Inside the owner's email domain a new sharee has to be a principal of that
+// domain, the scope listings, the directory search, free-busy and delegation
+// already have. An address of the owner's domain that names nobody is
+// dropped, and nothing the owner can read afterwards says whether it was an
+// account; inside a domain the directory search answers that anyway.
+//
+// An address of another domain is a cross-domain invitation
+// (docs/cross-domain-sharing.md). Every one is let through, marked
+// Invitation, whether or not it is an account, the recipient's domain admits
+// the owner's, or the domain is hosted here at all, so the roster looks the
+// same for all of them. Only one that resolves, to someone other than the
+// owner, in a domain whose policy admits the owner's, keeps its Principal;
+// storage still decides whether it may be bound. Shares are never planted
+// across domains: an invitation waits for the recipient to accept it.
+//
+// A same-domain sharee the calendar already has may stay: its entry is let
+// through so its access can be changed, and a share made before the domain
+// rule does not block editing the roster. That includes a stored entry for
+// an address that never resolved. Removals are always let through. Admins are
+// not restricted to the owner's domain, and their shares are not invitations.
 func (p *SharingPlugin) admitSharees(ctx context.Context, owner string, roster, sharees []Sharee) []Sharee {
 	admin := p.requesterIsAdmin(ctx)
 	ownerDomain := principalEmailDomain(ctx, p.server, owner)
 	onRoster := func(match func(Sharee) bool) bool {
 		for _, cur := range roster {
-			if (cur.Access == AccessRead || cur.Access == AccessReadWrite) && match(cur) {
+			if (cur.Access == AccessRead || cur.Access == AccessReadWrite) && !cur.Invitation && match(cur) {
 				return true
 			}
 		}
@@ -385,6 +490,18 @@ func (p *SharingPlugin) admitSharees(ctx context.Context, owner string, roster, 
 	}
 	out := make([]Sharee, 0, len(sharees))
 	for _, s := range sharees {
+		if domain := mailtoDomain(s.Href); !admin && ownerDomain != "" && domain != "" && domain != ownerDomain {
+			// Matched by address only, also for a removal: a removal by
+			// principal would take away a row stored under another address
+			// and so tell the owner whose address this is.
+			s.Invitation = true
+			s.Principal = ""
+			if s.Access != AccessNoAccess {
+				s.Principal = p.invitee(ctx, s.Href, owner, ownerDomain)
+			}
+			out = append(out, s)
+			continue
+		}
 		s.Principal = principalForAddress(ctx, p.server, s.Href)
 		if s.Access == AccessNoAccess {
 			out = append(out, s)
@@ -401,6 +518,46 @@ func (p *SharingPlugin) admitSharees(ctx context.Context, owner string, roster, 
 		out = append(out, s)
 	}
 	return out
+}
+
+// invitee is the principal a cross-domain invitation to address may reach,
+// or "" when it may reach nobody: the address names no account, names the
+// owner, or the account's domain does not admit invitations from
+// ownerDomain. A policy that cannot be read admits nothing.
+func (p *SharingPlugin) invitee(ctx context.Context, address, owner, ownerDomain string) string {
+	principal := principalForAddress(ctx, p.server, address)
+	if principal == "" || principal == owner || p.Invitations == nil {
+		return ""
+	}
+	domain := principalEmailDomain(ctx, p.server, principal)
+	if domain == "" || domain == ownerDomain {
+		return ""
+	}
+	ok, err := p.Invitations.AdmitsInvitation(ctx, domain, ownerDomain)
+	if err != nil {
+		slog.Warn("share invitation policy not read", "domain", domain, "err", err)
+		return ""
+	}
+	if !ok {
+		return ""
+	}
+	return principal
+}
+
+// mailtoDomain is the lower-cased domain of a mailto: address, or "" for any
+// other href.
+func mailtoDomain(href string) string {
+	if len(href) < len("mailto:") || !strings.EqualFold(href[:len("mailto:")], "mailto:") {
+		return ""
+	}
+	return acl.EmailDomain(href[len("mailto:"):])
+}
+
+// calendarDisplayName is the owner's name for a calendar, one line and capped
+// like the names in a share notice, or "" when it has none.
+func calendarDisplayName(c *Calendar) string {
+	name, _ := c.Info.Props[xml.Name{Space: davxml.NSDav, Local: "displayname"}].(string)
+	return truncateRunes(oneLine(name), shareNameMax)
 }
 
 // requesterIsAdmin reports whether the request comes from one of the ACL
@@ -440,8 +597,9 @@ func TooManySharees() error {
 // first-seen order: the last entry for a sharee wins, so a remove (parsed
 // after every set) beats a set of the same sharee in the same POST. A
 // resolved sharee is identified by principal — so address spellings and
-// aliases collapse — and an unresolved one by its address. Entries for the
-// owner are dropped: sharing a calendar with its owner means nothing.
+// aliases collapse — and an unresolved one, or an invitation, by its
+// address. Entries for the owner are dropped: sharing a calendar with its
+// owner means nothing.
 func finalSharees(sharees []Sharee, owner string) []Sharee {
 	var order []string
 	last := map[string]Sharee{}
@@ -463,7 +621,7 @@ func finalSharees(sharees []Sharee, owner string) []Sharee {
 }
 
 func shareeKey(s Sharee) string {
-	if s.Principal != "" {
+	if s.Principal != "" && !s.Invitation {
 		return "p:" + s.Principal
 	}
 	return "h:" + strings.ToLower(s.Href)
@@ -474,6 +632,9 @@ func shareeKey(s Sharee) string {
 // principal — or for an s that doesn't resolve (its address still names the
 // entry it was shared under).
 func sameSharee(cur, s Sharee) bool {
+	if s.Invitation {
+		return strings.EqualFold(cur.Href, s.Href)
+	}
 	if s.Principal != "" && cur.Principal == s.Principal {
 		return true
 	}

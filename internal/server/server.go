@@ -589,7 +589,11 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 		// Server mail through the shared relay, never as the user.
 		shareMailer.Mailer = &caldav.SMTPMailer{Addr: cfg.IMipSMTP}
 	}
-	srv.AddPlugin(&caldav.SharingPlugin{Notifier: shareMailer})
+	srv.AddPlugin(&caldav.SharingPlugin{
+		Notifier: shareMailer,
+		// Which domains admit invitations from which (docs/cross-domain-sharing.md).
+		Invitations: &storage.CachedInvitationPolicy{Source: &storage.DomainPolicy{DB: db}, TTL: time.Minute},
+	})
 	srv.AddPlugin(&caldav.NotificationsPlugin{})
 	srv.AddPlugin(&carddav.Plugin{Quota: enforcer})
 	if cfg.IMipSMTP != "" || cfg.IMipSubmission != "" {

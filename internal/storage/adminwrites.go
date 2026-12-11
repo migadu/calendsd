@@ -219,6 +219,16 @@ func deleteUserCascadeRows(ctx context.Context, tx *sql.Tx, username string) err
 			return err
 		}
 	}
+	// A cross-domain invitation still awaiting their answer stays on its
+	// owner's roster, unbound: its row vanishing would tell the owner that
+	// the address was an account (docs/cross-domain-sharing.md, 3.4). It
+	// expires like any other.
+	if _, err := tx.ExecContext(ctx, `
+UPDATE calendarinstances SET principaluri = NULL
+ WHERE principaluri = $1 AND access IN (2, 3)
+   AND share_invited_at IS NOT NULL AND share_invitestatus = 1`, principal); err != nil {
+		return err
+	}
 	// Any remaining instance rows are shares into this principal; drop them.
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM calendarinstances WHERE principaluri = $1`, principal); err != nil {

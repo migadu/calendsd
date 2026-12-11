@@ -198,6 +198,16 @@ func main() {
 		}
 	}
 
+	// Expire cross-domain share invitations nobody answered
+	// (docs/cross-domain-sharing.md).
+	if db != nil {
+		background.Add(1)
+		go func() {
+			defer background.Done()
+			storage.RunShareInvitationExpiry(ctx, db, time.Hour)
+		}()
+	}
+
 	// Process durable scheduling sends (per-user retries + relay-native sends).
 	// Start spawns its own goroutines and returns; the shared ctx stops it on
 	// shutdown. Without this, enqueued sends would never run.

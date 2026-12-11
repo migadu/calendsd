@@ -1,5 +1,9 @@
 # Email a sharee when a calendar is shared with them
 
+A share across email domains is an invitation, not a share in effect, and
+gets a second, fixed framing (`ShareMailer.frameInvitation`) with a link to
+the invitations panel instead: see `docs/cross-domain-sharing.md`, 3.6.
+
 ## Problem
 
 Sharing a calendar (`POST {cs}share`, `shareRequest` in

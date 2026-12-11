@@ -39,7 +39,8 @@ var (
 // calendarinstances rows for the shared calendarid.
 func (b *CalDAV) Invites(ctx context.Context, id caldav.CalendarID) ([]caldav.Sharee, error) {
 	rows, err := b.DB.QueryContext(ctx, `
-SELECT principaluri, access, share_href, share_displayname, share_invitestatus
+SELECT principaluri, access, share_href, share_displayname, share_invitestatus,
+       share_invited_at IS NOT NULL
   FROM calendarinstances WHERE calendarid = $1 ORDER BY id`, id.Calendar)
 	if err != nil {
 		return nil, err
@@ -51,8 +52,9 @@ SELECT principaluri, access, share_href, share_displayname, share_invitestatus
 		var (
 			principal, shareHref, shareDisplayName sql.NullString
 			access, inviteStatus                   int
+			invitation                             bool
 		)
-		if err := rows.Scan(&principal, &access, &shareHref, &shareDisplayName, &inviteStatus); err != nil {
+		if err := rows.Scan(&principal, &access, &shareHref, &shareDisplayName, &inviteStatus, &invitation); err != nil {
 			return nil, err
 		}
 		// With no share_href stored (the owner's own row) the href falls back
@@ -67,6 +69,7 @@ SELECT principaluri, access, share_href, share_displayname, share_invitestatus
 			CommonName:   shareDisplayName.String,
 			Access:       access,
 			InviteStatus: inviteStatus,
+			Invitation:   invitation,
 		})
 	}
 	return out, rows.Err()
@@ -75,8 +78,9 @@ SELECT principaluri, access, share_href, share_displayname, share_invitestatus
 // UpdateInvites applies a set of sharee changes to a calendar: a NOACCESS
 // entry deletes the matching sharee instance; a known sharee's instance is
 // updated in place; a new one clones the owner's instance into a fresh
-// per-sharee row. Because there is no invitation UI, a resolved principal is
-// auto-accepted and an unresolved one is recorded as invalid.
+// per-sharee row. Inside a domain a resolved principal is auto-accepted;
+// across domains every entry is an invitation awaiting an answer
+// (docs/cross-domain-sharing.md).
 //
 // It is serialized per calendar and reports what it committed
 // (docs/share-invite-email.md): the owner's instance row is locked FOR UPDATE
@@ -89,6 +93,17 @@ SELECT principaluri, access, share_href, share_displayname, share_invitestatus
 func (b *CalDAV) UpdateInvites(ctx context.Context, id caldav.CalendarID, sharees []caldav.Sharee) ([]caldav.ShareChange, error) {
 	var changes []caldav.ShareChange
 	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		// A request that may add an invitation counts the owner's outstanding
+		// ones across all their calendars, which the calendar lock does not
+		// cover: it takes the owner's lock first. ShareReply and the expiry
+		// sweep take only calendar locks, so the order cannot deadlock.
+		if slices.ContainsFunc(sharees, func(s caldav.Sharee) bool {
+			return s.Invitation && s.Access != caldav.AccessNoAccess
+		}) {
+			if err := lockOwnerInvitations(ctx, tx, id.Calendar); err != nil {
+				return err
+			}
+		}
 		owner, err := lockOwnerInstance(ctx, tx, id.Calendar)
 		if err != nil {
 			return err
@@ -97,7 +112,7 @@ func (b *CalDAV) UpdateInvites(ctx context.Context, id caldav.CalendarID, sharee
 		if err != nil {
 			return err
 		}
-		changes, err = applyShareeChanges(ctx, tx, id, caldav.FinalSharees(sharees, owner), current)
+		changes, err = applyShareeChanges(ctx, tx, id, owner, caldav.FinalSharees(sharees, owner), current)
 		return err
 	})
 	if err != nil {
@@ -121,6 +136,25 @@ func lockOwnerInstance(ctx context.Context, tx *sql.Tx, calendarID string) (stri
 	return owner.String, err
 }
 
+// lockOwnerInvitations takes the per-owner invitation lock of the owner of
+// calendarID, a transaction-scoped advisory lock. The owner is read without a
+// lock: a calendar's owner never changes.
+func lockOwnerInvitations(ctx context.Context, tx *sql.Tx, calendarID string) error {
+	var owner sql.NullString
+	err := tx.QueryRowContext(ctx,
+		`SELECT principaluri FROM calendarinstances WHERE calendarid = $1 AND access = 1`,
+		calendarID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !owner.Valid) {
+		return nil // lockOwnerInstance reports it
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "share-invitations:"+owner.String)
+	return err
+}
+
 // shareeRow is one existing sharee instance (access 2/3) as the sharing
 // transaction sees it.
 type shareeRow struct {
@@ -129,12 +163,14 @@ type shareeRow struct {
 	principal   string // "" for an unresolved (invalid) invite
 	href        string
 	displayName string
-	status      int // share_invitestatus
+	status      int  // share_invitestatus
+	invited     bool // made as a cross-domain invitation (share_invited_at set)
 }
 
 func shareeRows(ctx context.Context, tx *sql.Tx, calendarID string) ([]shareeRow, error) {
 	rows, err := tx.QueryContext(ctx, `
-SELECT id, uri, principaluri, share_href, share_displayname, share_invitestatus
+SELECT id, uri, principaluri, share_href, share_displayname, share_invitestatus,
+       share_invited_at IS NOT NULL
   FROM calendarinstances WHERE calendarid = $1 AND access IN (2, 3) ORDER BY id`, calendarID)
 	if err != nil {
 		return nil, err
@@ -144,7 +180,7 @@ SELECT id, uri, principaluri, share_href, share_displayname, share_invitestatus
 	for rows.Next() {
 		var r shareeRow
 		var principal, href, name sql.NullString
-		if err := rows.Scan(&r.id, &r.uri, &principal, &href, &name, &r.status); err != nil {
+		if err := rows.Scan(&r.id, &r.uri, &principal, &href, &name, &r.status, &r.invited); err != nil {
 			return nil, err
 		}
 		r.principal, r.href, r.displayName = principal.String, href.String, name.String
@@ -158,8 +194,24 @@ SELECT id, uri, principaluri, share_href, share_displayname, share_invitestatus
 // same address (an invite that now resolves). An unresolved entry matches by
 // address — an unresolved row first, else any row stored under it (an address
 // that no longer resolves still names the row it was shared under, rather
-// than adding a second one).
+// than adding a second one). An invitation matches by address only,
+// preferring a row already bound to its principal.
 func matchSharee(current []shareeRow, s caldav.Sharee) *shareeRow {
+	if s.Invitation {
+		var first *shareeRow
+		for i := range current {
+			if !strings.EqualFold(current[i].href, s.Href) {
+				continue
+			}
+			if s.Principal != "" && current[i].principal == s.Principal {
+				return &current[i]
+			}
+			if first == nil {
+				first = &current[i]
+			}
+		}
+		return first
+	}
 	if s.Principal != "" {
 		for i := range current {
 			if current[i].principal == s.Principal {
@@ -185,7 +237,7 @@ func matchSharee(current []shareeRow, s caldav.Sharee) *shareeRow {
 // applyShareeChanges applies the already-normalized final entries inside the
 // sharing transaction and returns one ShareChange per sharee instance left in
 // place.
-func applyShareeChanges(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, final []caldav.Sharee, current []shareeRow) ([]caldav.ShareChange, error) {
+func applyShareeChanges(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, owner string, final []caldav.Sharee, current []shareeRow) ([]caldav.ShareChange, error) {
 	// The calendar's owner, looked up once, the first time a removal has a
 	// notification to clear.
 	var (
@@ -202,8 +254,22 @@ func applyShareeChanges(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, f
 	// caldav.MaxSharees once a row was added. It is counted here, under the
 	// calendar's sharing lock, so concurrent requests cannot each pass.
 	total, added := len(current), false
+	invited := false // a new invitation row was stored
 	for _, sharee := range final {
 		match := matchSharee(current, sharee)
+
+		if sharee.Invitation && sharee.Access != caldav.AccessNoAccess {
+			change, inserted, err := applyInvitation(ctx, tx, id, owner, sharee, match)
+			if err != nil {
+				return nil, err
+			}
+			if inserted {
+				total, added, invited = total+1, true, true
+			}
+			granted[change.InstanceID] = true
+			changes = append(changes, change)
+			continue
+		}
 
 		if sharee.Access == caldav.AccessNoAccess {
 			// Removal: only sharee rows (access 2/3) match, so the owner's
@@ -349,7 +415,147 @@ RETURNING id, uri`,
 	if added && total > caldav.MaxSharees {
 		return nil, caldav.TooManySharees()
 	}
+	if invited {
+		n, err := outstandingInvitations(ctx, tx, owner)
+		if err != nil {
+			return nil, err
+		}
+		if n > caldav.MaxOutstandingInvitations {
+			return nil, caldav.TooManyInvitations()
+		}
+	}
 	return changes, nil
+}
+
+// applyInvitation applies one cross-domain set entry
+// (docs/cross-domain-sharing.md, 3.1 to 3.5) and reports whether it stored a
+// new row.
+//
+// A row made as an invitation keeps its status: a set changes its access and
+// display name, and moves it from unbound to bound when the recipient may now
+// get it, but never accepts it and never unbinds it. Its status moves only
+// through ShareReply. A row from before (an admin's share, or one made before
+// the domain rule) is matched by address too, and only its access and display
+// name change.
+//
+// A new row is pending and marked with share_invited_at. It is bound to the
+// entry's principal only when mayBindInvitation allows; otherwise it is stored
+// with no principal, which the owner's roster cannot tell apart.
+func applyInvitation(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, owner string, sharee caldav.Sharee, match *shareeRow) (caldav.ShareChange, bool, error) {
+	if match != nil {
+		principal, bind := match.principal, false
+		if match.invited && principal == "" && sharee.Principal != "" {
+			ok, err := mayBindInvitation(ctx, tx, id.Calendar, owner, sharee.Principal)
+			if err != nil {
+				return caldav.ShareChange{}, false, err
+			}
+			if ok {
+				principal, bind = sharee.Principal, true
+			}
+		}
+		displayName := sharee.CommonName
+		if displayName == "" {
+			displayName = match.displayName
+		}
+		var newPrincipal any
+		if bind {
+			newPrincipal = principal
+		}
+		res, err := tx.ExecContext(ctx, `
+UPDATE calendarinstances
+   SET access = $1, share_displayname = $2, principaluri = COALESCE($3, principaluri)
+ WHERE id = $4 AND access IN (2, 3)`,
+			sharee.Access, nullIfEmpty(displayName), newPrincipal, match.id)
+		if err != nil {
+			return caldav.ShareChange{}, false, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return caldav.ShareChange{}, false, err
+		} else if n != 1 {
+			return caldav.ShareChange{}, false, fmt.Errorf("sharing: sharee instance %d vanished under the calendar lock", match.id)
+		}
+		return caldav.ShareChange{
+			Href: sharee.Href, Principal: principal,
+			InstanceID: match.id, InstanceURI: match.uri,
+			Access: sharee.Access, Comment: sharee.Comment,
+			Created:    bind,
+			Pending:    match.status == caldav.InviteNoResponse,
+			Invitation: match.invited,
+		}, false, nil
+	}
+
+	var principal any // NULL: an invitation that reaches nobody
+	bound := ""
+	if sharee.Principal != "" {
+		ok, err := mayBindInvitation(ctx, tx, id.Calendar, owner, sharee.Principal)
+		if err != nil {
+			return caldav.ShareChange{}, false, err
+		}
+		if ok {
+			principal, bound = sharee.Principal, sharee.Principal
+		}
+	}
+	uri, err := newUUID()
+	if err != nil {
+		return caldav.ShareChange{}, false, err
+	}
+	var instanceID int64
+	var instanceURI string
+	if err := tx.QueryRowContext(ctx, `
+INSERT INTO calendarinstances
+    (calendarid, principaluri, access, displayname, uri, description,
+     calendarorder, calendarcolor, timezone, transparent,
+     share_href, share_displayname, share_invitestatus, share_invited_at)
+SELECT $1, $2, $3, displayname, $4, description,
+       calendarorder, calendarcolor, timezone, 1,
+       $5, $6, $7, $8
+  FROM calendarinstances WHERE id = $9
+RETURNING id, uri`,
+		id.Calendar, principal, sharee.Access, uri, sharee.Href,
+		nullIfEmpty(sharee.CommonName), caldav.InviteNoResponse, time.Now().Unix(),
+		id.Instance).Scan(&instanceID, &instanceURI); err != nil {
+		return caldav.ShareChange{}, false, err
+	}
+	return caldav.ShareChange{
+		Href: sharee.Href, Principal: bound,
+		InstanceID: instanceID, InstanceURI: instanceURI,
+		Access: sharee.Access, Comment: sharee.Comment,
+		Created: true, Pending: true, Invitation: true,
+	}, true, nil
+}
+
+// mayBindInvitation reports whether an invitation to calendarID may reach
+// principal: they have not refused this calendar (3.2), hold no other row of
+// it (one bound row per principal and calendar; the unique index would refuse
+// a second), and have fewer than MaxInvitationsPerRecipient unanswered
+// invitations from owner (3.5). When it may not, the invitation is stored
+// unbound, so the sender cannot tell why.
+func mayBindInvitation(ctx context.Context, tx *sql.Tx, calendarID, owner, principal string) (bool, error) {
+	var blocked bool
+	err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM share_declines WHERE calendarid = $1 AND principaluri = $2)
+    OR EXISTS (SELECT 1 FROM calendarinstances WHERE calendarid = $1 AND principaluri = $2)
+    OR (SELECT count(*) FROM calendarinstances i
+         WHERE i.principaluri = $2 AND i.access IN (2, 3)
+           AND i.share_invited_at IS NOT NULL AND i.share_invitestatus = 1
+           AND EXISTS (SELECT 1 FROM calendarinstances o
+                        WHERE o.calendarid = i.calendarid AND o.access = 1 AND o.principaluri = $3)) >= $4`,
+		calendarID, principal, owner, caldav.MaxInvitationsPerRecipient).Scan(&blocked)
+	return !blocked, err
+}
+
+// outstandingInvitations counts owner's unanswered cross-domain invitations
+// across all their calendars, bound or not.
+func outstandingInvitations(ctx context.Context, tx *sql.Tx, owner string) (int, error) {
+	var n int
+	err := tx.QueryRowContext(ctx, `
+SELECT count(*)
+  FROM calendarinstances o
+  JOIN calendarinstances i ON i.calendarid = o.calendarid
+ WHERE o.principaluri = $1 AND o.access = 1
+   AND i.access IN (2, 3) AND i.share_invited_at IS NOT NULL AND i.share_invitestatus = 1`,
+		owner).Scan(&n)
+	return n, err
 }
 
 // recordShareDecline remembers that principal refused calendarID
@@ -476,12 +682,15 @@ func newUUID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
-// ShareReply records a sharee's accept/decline of a share invite. Because
-// UpdateInvites auto-accepts resolvable invites, the sharee's instance already
-// exists; a reply simply confirms it (marking share_invitestatus accepted and
-// returning the sharee's calendar path) or, on decline, drops the sharee's own
-// instance row — exactly what a sharee deleting their shared calendar does.
-// It touches only the sharee's own instance.
+// ShareReply records a sharee's accept/decline of a share invite. The
+// sharee's instance already exists, accepted or awaiting an answer; a reply
+// confirms it (marking share_invitestatus accepted and returning the sharee's
+// calendar path) or, on decline, drops the sharee's own instance row, exactly
+// what a sharee deleting their shared calendar does. A cross-domain
+// invitation that is declined while it awaits an answer is unbound instead
+// (docs/cross-domain-sharing.md, 3.2): the row stays on the owner's roster,
+// unchanged to them, until it expires. It touches only the sharee's own
+// instance.
 //
 // href is the invite's hosturl: the owner's calendar path (…/calendars/<owner>/<uri>).
 func (b *CalDAV) ShareReply(ctx context.Context, principalURI, href string, status int, calendarURI, inReplyTo, summary string) (string, error) {
@@ -513,9 +722,11 @@ func (b *CalDAV) ShareReply(ctx context.Context, principalURI, href string, stat
 
 		var instanceID int64
 		var shareeURI string
-		err = tx.QueryRowContext(ctx,
-			`SELECT id, uri FROM calendarinstances WHERE calendarid = $1 AND principaluri = $2 AND access IN (2, 3)`,
-			calendarID, principalURI).Scan(&instanceID, &shareeURI)
+		var pendingInvitation bool
+		err = tx.QueryRowContext(ctx, `
+SELECT id, uri, share_invited_at IS NOT NULL AND share_invitestatus = 1
+  FROM calendarinstances WHERE calendarid = $1 AND principaluri = $2 AND access IN (2, 3)`,
+			calendarID, principalURI).Scan(&instanceID, &shareeURI, &pendingInvitation)
 		if err == sql.ErrNoRows {
 			return nil
 		}
@@ -525,7 +736,11 @@ func (b *CalDAV) ShareReply(ctx context.Context, principalURI, href string, stat
 
 		calendar := strconv.FormatInt(calendarID, 10)
 		if status == caldav.InviteDeclined {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM calendarinstances WHERE id = $1`, instanceID); err != nil {
+			drop := `DELETE FROM calendarinstances WHERE id = $1`
+			if pendingInvitation {
+				drop = `UPDATE calendarinstances SET principaluri = NULL WHERE id = $1`
+			}
+			if _, err := tx.ExecContext(ctx, drop, instanceID); err != nil {
 				return err
 			}
 			// A declined invitation is answered: take it out of the inbox,
@@ -578,7 +793,8 @@ func ownerCalendarFromHref(href string) (principalURI, uri string, ok bool) {
 // last. Read from the calendsd notifications table.
 func (b *CalDAV) NotificationsForPrincipal(ctx context.Context, principalURI string) ([]caldav.InviteNotification, error) {
 	rows, err := b.DB.QueryContext(ctx, `
-SELECT entryid, dtstamp, hosturl, organizer, organizername, access, invitestatus, summary
+SELECT entryid, dtstamp, hosturl, organizer, organizername, access, invitestatus, summary,
+       calendarname
   FROM notifications WHERE principaluri = $1 ORDER BY id`, principalURI)
 	if err != nil {
 		return nil, err
@@ -591,14 +807,16 @@ SELECT entryid, dtstamp, hosturl, organizer, organizername, access, invitestatus
 			n                          caldav.InviteNotification
 			dtstamp                    int64
 			organizerName, summaryText sql.NullString
+			calendarName               sql.NullString
 		)
 		if err := rows.Scan(&n.ID, &dtstamp, &n.HostURL, &n.Organizer,
-			&organizerName, &n.Access, &n.InviteStatus, &summaryText); err != nil {
+			&organizerName, &n.Access, &n.InviteStatus, &summaryText, &calendarName); err != nil {
 			return nil, err
 		}
 		n.DTStamp = time.Unix(dtstamp, 0).UTC()
 		n.OrganizerName = organizerName.String
 		n.Summary = summaryText.String
+		n.CalendarName = calendarName.String
 		out = append(out, n)
 	}
 	return out, rows.Err()
@@ -609,15 +827,17 @@ SELECT entryid, dtstamp, hosturl, organizer, organizername, access, invitestatus
 func (b *CalDAV) AddNotification(ctx context.Context, principalURI string, n caldav.InviteNotification) error {
 	_, err := b.DB.ExecContext(ctx, `
 INSERT INTO notifications
-    (principaluri, entryid, dtstamp, hosturl, organizer, organizername, access, invitestatus, summary)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    (principaluri, entryid, dtstamp, hosturl, organizer, organizername, access, invitestatus, summary,
+     calendarname)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (principaluri, entryid) DO UPDATE SET
     dtstamp = EXCLUDED.dtstamp, hosturl = EXCLUDED.hosturl,
     organizer = EXCLUDED.organizer, organizername = EXCLUDED.organizername,
     access = EXCLUDED.access, invitestatus = EXCLUDED.invitestatus,
-    summary = EXCLUDED.summary`,
+    summary = EXCLUDED.summary, calendarname = EXCLUDED.calendarname`,
 		principalURI, n.ID, n.DTStamp.UTC().Unix(), n.HostURL, n.Organizer,
-		nullIfEmpty(n.OrganizerName), n.Access, n.InviteStatus, nullIfEmpty(n.Summary))
+		nullIfEmpty(n.OrganizerName), n.Access, n.InviteStatus, nullIfEmpty(n.Summary),
+		nullIfEmpty(n.CalendarName))
 	return err
 }
 

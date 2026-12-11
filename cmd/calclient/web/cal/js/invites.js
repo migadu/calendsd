@@ -128,7 +128,7 @@ async function fillConflicts(box, inv) {
 function renderShareInvites(list) {
   for (const n of store.state.shareNotifications) {
     const who = n.organizerName || principalName(n.organizer);
-    const calName = principalName(n.hostHref);
+    const calName = n.calendarName || principalName(n.hostHref);
     const pending = n.status === 'noresponse';
     const card = html`<div class="invite">
       <div class="title">${icon('calendar', 15)} ${calName}</div>

@@ -2,8 +2,10 @@ package caldav
 
 // Share-invite email (docs/share-invite-email.md): when a {cs}share request
 // newly grants a local principal a usable share, email them a plain-text
-// notice with a link that opens calclient on the calendar. The share itself
-// is already in effect (storage auto-accepts local sharees); the email is
+// notice with a link that opens calclient on the calendar. Inside a domain
+// the share itself is already in effect (storage auto-accepts local
+// sharees); across domains it is an invitation, and the notice is a fixed
+// pointer to the invitations panel (frameInvitation). The email is
 // informational and strictly best effort — it never fails the share request.
 //
 // The request path only screens and enqueues. The durable worker re-checks
@@ -49,6 +51,9 @@ type ShareNotice struct {
 	InstanceID     int64  // the sharee's calendarinstances.id (the generation)
 	InstanceURI    string // the sharee's calendar segment in their own home
 	Comment        string // the sharer's {cs}summary, uncapped
+	// Invitation marks a cross-domain invitation: the notice is the fixed
+	// pointer to the invitations panel (docs/cross-domain-sharing.md, 3.6).
+	Invitation bool
 }
 
 // SharePolicy reports a recipient domain's share_notify setting ("off" or
@@ -202,7 +207,8 @@ type ShareMailer struct {
 	Mailer      Mailer
 	SenderEmail string
 	// WebURL is calclient's origin (e.g. https://calendar.example.org); the
-	// link is WebURL + "/cal/calendar?cal=<uri>". Empty disables the feature.
+	// link is WebURL + "/cal/calendar?cal=<uri>", or "/cal/calendar?invites=1"
+	// for a cross-domain invitation. Empty disables the feature.
 	WebURL string
 
 	Policy     SharePolicy
@@ -235,6 +241,7 @@ type shareJob struct {
 	InstanceURI  string `json:"instance_uri"`
 	Mailbox      string `json:"mailbox"` // canonical recipient at enqueue time
 	Comment      string `json:"comment,omitempty"`
+	Invitation   bool   `json:"invitation,omitempty"`
 }
 
 // shareSkip marks a decision not to send (a terminal, non-error outcome).
@@ -272,7 +279,11 @@ func (m *ShareMailer) NotifyShare(r *http.Request, n ShareNotice) {
 	job := shareJob{
 		CalendarID: n.CalendarID, CalendarPath: n.CalendarPath, Owner: n.OwnerPrincipal,
 		Principal: n.Principal, InstanceID: n.InstanceID, InstanceURI: n.InstanceURI,
-		Comment: capComment(n.Comment),
+		Comment: capComment(n.Comment), Invitation: n.Invitation,
+	}
+	if job.Invitation {
+		// Never sent in a cross-domain notice, so never queued either.
+		job.Comment = ""
 	}
 	mailbox, err := m.screen(r.Context(), job.Principal, job.Owner)
 	if err != nil {
@@ -465,6 +476,9 @@ func (m *ShareMailer) attrs(job shareJob) []any {
 // mime encoding (RFC 2047), which also neutralizes CR/LF; the body is plain
 // text with no text/calendar part — there is no event to add.
 func (m *ShareMailer) frame(job shareJob, inst *SharedInstance, owner *acl.Principal, mailbox string) []byte {
+	if job.Invitation {
+		return m.frameInvitation(owner, mailbox)
+	}
 	// The sharer's display name and the calendar's name are free text the
 	// sharer controls, and both go into the From name, the subject and the
 	// first sentence of a mail sent from the server's own address. Capping
@@ -524,6 +538,43 @@ func (m *ShareMailer) frame(job shareJob, inst *SharedInstance, owner *acl.Princ
 		}
 	}
 	return []byte(joinHeaders(headers) + "\r\n\r\n" + strings.Join(body, "\r\n") + "\r\n")
+}
+
+// frameInvitation builds the notice of a cross-domain invitation. Its text is
+// fixed: no calendar name, no display name, no comment, since those are free
+// text the sender controls, and across domains they would let anyone send
+// mail with their own words from the server's address. The sender is named
+// only by their verified primary address. There is no Reply-To, so a reply
+// does not reach a sender the recipient may not know, and the link names no
+// calendar: it opens the invitations panel after sign-in, so a forwarded or
+// leaked mail cannot accept anything.
+func (m *ShareMailer) frameInvitation(owner *acl.Principal, mailbox string) []byte {
+	sender, ok := validMailbox(sharePrincipalEmail(owner))
+	if !ok {
+		sender = "Someone"
+	}
+	headers := []string{
+		"From: " + (&mail.Address{Name: "Calendar", Address: m.SenderEmail}).String(),
+		"To: " + (&mail.Address{Address: mailbox}).String(),
+		"Subject: You have a calendar invitation",
+		"Date: " + m.now().Format(time.RFC1123Z),
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=UTF-8",
+		"Content-Transfer-Encoding: 8bit",
+	}
+	body := []string{
+		sender + " invited you to a shared calendar.",
+		"Sign in to accept or decline it:",
+		invitationsLink(m.WebURL),
+		"",
+		"Nothing is added to your calendars unless you accept.",
+	}
+	return []byte(joinHeaders(headers) + "\r\n\r\n" + strings.Join(body, "\r\n") + "\r\n")
+}
+
+// invitationsLink opens calclient's invitations panel, naming no calendar.
+func invitationsLink(webURL string) string {
+	return strings.TrimRight(webURL, "/") + "/cal/calendar?invites=1"
 }
 
 // shareLink is calclient's deep link to the sharee's copy of the calendar.

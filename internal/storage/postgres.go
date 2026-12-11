@@ -117,9 +117,10 @@ SELECT calendarinstances.id as id, displayname, description, timezone,
   LEFT JOIN calendars ON calendarinstances.calendarid = calendars.id
  WHERE principaluri = $1
    AND NOT (access IN (2, 3) AND share_invitestatus = 1
-            AND EXISTS (SELECT 1 FROM share_declines d
-                         WHERE d.calendarid = calendarinstances.calendarid
-                           AND d.principaluri = calendarinstances.principaluri))
+            AND (share_invited_at IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM share_declines d
+                             WHERE d.calendarid = calendarinstances.calendarid
+                               AND d.principaluri = calendarinstances.principaluri)))
  ORDER BY calendarorder ASC`, principalURI)
 	if err != nil {
 		return nil, err
