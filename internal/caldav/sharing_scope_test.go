@@ -1,13 +1,15 @@
 package caldav_test
 
 // Sharing is scoped to the calendar owner's email domain, like listings, the
-// directory search, free-busy and delegation; the {cs}invite roster is the
+// directory search, free-busy and delegation, and reaches another domain only
+// as an invitation (docs/cross-domain-sharing.md); the {cs}invite roster is the
 // owner's to read; a calendar and a request have a sharee cap; and a share's
 // invite notification has one identity and goes when the share does. On the
 // sharedSharing fixture: user1 (the owner), user2 and user3 at example.org,
 // outsider at elsewhere.example.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -53,58 +55,106 @@ func inviteProp(t *testing.T, srv *dav.Server, path string) string {
 	return w.Body.String()
 }
 
-// TestShareIsScopedToOwnerDomain: a calendar cannot be shared to an account
-// of another domain. That address is handled exactly as one that belongs to
-// nobody: the same response, nothing stored, no notification, no email, and
-// the same roster afterwards.
-func TestShareIsScopedToOwnerDomain(t *testing.T) {
+// invitationPolicy is a fixed caldav.InvitationPolicy: the recipient domain
+// admits the sender domain when the pair is listed.
+type invitationPolicy map[[2]string]bool
+
+func (p invitationPolicy) AdmitsInvitation(_ context.Context, recipient, sender string) (bool, error) {
+	return p[[2]string{recipient, sender}], nil
+}
+
+// TestCrossDomainShareIsAnInvitation: an address of another domain is stored
+// as a pending invitation whether or not it is an account, whether or not
+// its domain admits the owner's, and whether or not the domain is hosted
+// here; the response and the owner's roster are the same for all of them
+// (docs/cross-domain-sharing.md, 3.4). Only an account whose domain admits
+// the owner's is bound, gets the notification, and gets the fixed
+// invitation notice.
+func TestCrossDomainShareIsAnInvitation(t *testing.T) {
 	type outcome struct {
 		code         int
 		body, roster string
 	}
-	try := func(href string) outcome {
+	try := func(href string, policy caldav.InvitationPolicy) (outcome, *caldav.MockSharingBackend, *captureNotifier) {
 		backend, servers := sharedSharing()
 		notifier := &captureNotifier{}
 		user1 := servers["principals/user1"]
 		for plugin := range dav.Hooks[*caldav.SharingPlugin](user1) {
 			plugin.Notifier = notifier
+			plugin.Invitations = policy
 		}
 		code, body := postShare(t, user1, setHref(href, `<cs:read-write/><cs:summary>look</cs:summary>`))
-		if got := backend.Shares[cal1]; len(got) != 0 {
-			t.Errorf("%s: stored %+v, want nothing", href, got)
+		got := backend.Shares[cal1]
+		if len(got) != 1 || !got[0].Invitation || got[0].InviteStatus != caldav.InviteNoResponse ||
+			!strings.EqualFold(got[0].Href, href) {
+			t.Errorf("%s: stored %+v, want one pending invitation", href, got)
 		}
-		if len(backend.Notifications) != 0 {
-			t.Errorf("%s: notifications = %+v, want none", href, backend.Notifications)
-		}
-		if len(notifier.notices) != 0 {
-			t.Errorf("%s: %d share notice(s), want none", href, len(notifier.notices))
-		}
-		return outcome{code, body, inviteProp(t, user1, "/calendars/user1/cal1")}
+		roster := strings.ReplaceAll(inviteProp(t, user1, "/calendars/user1/cal1"), href, "ADDRESS")
+		return outcome{code, body, roster}, backend, notifier
+	}
+	admits := invitationPolicy{{"elsewhere.example", "example.org"}: true}
+
+	admitted, backend, notifier := try("mailto:outsider@elsewhere.example", admits)
+	if got := backend.Shares[cal1][0].Principal; got != "principals/outsider" {
+		t.Errorf("admitted account bound to %q, want principals/outsider", got)
+	}
+	if n := backend.Notifications["principals/outsider"]; len(n) != 1 || n[0].OrganizerName != "user1@example.org" {
+		t.Errorf("admitted account notifications = %+v, want one naming user1@example.org", n)
+	}
+	if len(notifier.notices) != 1 || !notifier.notices[0].Invitation || notifier.notices[0].Principal != "principals/outsider" {
+		t.Errorf("admitted account notices = %+v, want one invitation notice", notifier.notices)
+	}
+	if admitted.code != 200 {
+		t.Errorf("share POST = %d, want 200", admitted.code)
 	}
 
-	otherDomain := try("mailto:outsider@elsewhere.example")
-	nobody := try("mailto:nobody@elsewhere.example")
-	if otherDomain != nobody {
-		t.Errorf("another domain's account and no account are told apart:\n%+v\n%+v", otherDomain, nobody)
-	}
-	if otherDomain.code != 200 {
-		t.Errorf("share POST = %d, want 200", otherDomain.code)
+	for _, c := range []struct {
+		name, href string
+		policy     caldav.InvitationPolicy
+	}{
+		{"account in a domain that does not admit the owner's", "mailto:outsider@elsewhere.example", invitationPolicy{}},
+		{"no policy at all", "mailto:outsider@elsewhere.example", nil},
+		{"no account in a hosted domain", "mailto:nobody@elsewhere.example", admits},
+		{"a domain not hosted here", "mailto:someone@not-hosted.example", admits},
+	} {
+		got, backend, notifier := try(c.href, c.policy)
+		if got != admitted {
+			t.Errorf("%s is told apart from an admitted account:\n%+v\n%+v", c.name, got, admitted)
+		}
+		if p := backend.Shares[cal1][0].Principal; p != "" {
+			t.Errorf("%s: bound to %q, want unbound", c.name, p)
+		}
+		if len(backend.Notifications) != 0 || len(notifier.notices) != 0 {
+			t.Errorf("%s: notifications %+v, notices %+v; want none", c.name, backend.Notifications, notifier.notices)
+		}
 	}
 
-	// The owner's own domain still works.
+	// Inside the owner's domain nothing changed: an account is shared with
+	// at once, and an address that names nobody is not stored.
 	backend, servers := sharedSharing()
-	if code, body := postShare(t, servers["principals/user1"], setHref("mailto:user2@example.org", "")); code != 200 {
+	if code, body := postShare(t, servers["principals/user1"],
+		setHref("mailto:user2@example.org", "")+setHref("mailto:ghost@example.org", "")); code != 200 {
 		t.Fatalf("share POST = %d: %s", code, body)
 	}
-	if got := backend.Shares[cal1]; len(got) != 1 || got[0].Principal != "principals/user2" {
-		t.Fatalf("shares = %+v, want user2", got)
+	if got := backend.Shares[cal1]; len(got) != 1 || got[0].Principal != "principals/user2" || got[0].Invitation {
+		t.Fatalf("shares = %+v, want user2, not as an invitation", got)
+	}
+
+	// The owner removes an invitation by its address.
+	_, servers = sharedSharing()
+	user1 := servers["principals/user1"]
+	postShare(t, user1, setHref("mailto:nobody@elsewhere.example", ""))
+	postShare(t, user1, removeHref("mailto:NOBODY@elsewhere.example"))
+	if got := inviteProp(t, user1, "/calendars/user1/cal1"); strings.Contains(got, "nobody@") {
+		t.Fatalf("roster after removal still lists the invitation:\n%s", got)
 	}
 }
 
 // TestShareKeepsExistingSharees: a sharee the calendar already has, from
 // before the domain rule, can have its access changed and can be removed. So
-// can a stored entry for an address that never resolved. Neither can be made
-// anew once removed.
+// can a stored entry for an address that never resolved. Once removed, the
+// unresolved one cannot be made anew, and the one of another domain comes
+// back only as an invitation.
 func TestShareKeepsExistingSharees(t *testing.T) {
 	const outsider, ghost = "mailto:outsider@elsewhere.example", "mailto:ghost@example.org"
 	backend, servers := sharedSharing()
@@ -129,11 +179,14 @@ func TestShareKeepsExistingSharees(t *testing.T) {
 	if got := backend.Shares[cal1]; len(got) != 0 {
 		t.Fatalf("after removal: %+v, want none", got)
 	}
+	// Made anew, the outsider is an invitation like any other address of
+	// another domain, reaching nobody here (no policy admits it); the
+	// same-domain address that names nobody is not stored.
 	if code, body := postShare(t, user1, setHref(outsider, "")+setHref(ghost, "")); code != 200 {
 		t.Fatalf("share POST = %d: %s", code, body)
 	}
-	if got := backend.Shares[cal1]; len(got) != 0 {
-		t.Fatalf("re-share after removal stored %+v, want nothing", got)
+	if got := backend.Shares[cal1]; len(got) != 1 || got[0].Href != outsider || !got[0].Invitation || got[0].Principal != "" {
+		t.Fatalf("re-share after removal stored %+v, want only an unbound invitation to the outsider", got)
 	}
 }
 

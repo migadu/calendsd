@@ -217,6 +217,14 @@ func (p *Plugin) emailDomainOf(ctx context.Context, principalPath string) (strin
 // scopes by domain (listings, search, delegation, sharing, scheduling,
 // concealment), so they cannot come to disagree about whose domain is what.
 func PrincipalEmailDomain(ctx context.Context, s *dav.Server, principalPath string) (string, error) {
+	email, err := PrincipalEmail(ctx, s, principalPath)
+	return EmailDomain(email), err
+}
+
+// PrincipalEmail is the {sabredav}email-address of a principal path: its
+// primary address. "" (and no error) when the principal does not exist or
+// has none.
+func PrincipalEmail(ctx context.Context, s *dav.Server, principalPath string) (string, error) {
 	node, err := s.Tree.NodeForPath(ctx, principalPath)
 	if err != nil {
 		if dav.IsNotFound(err) {
@@ -234,5 +242,5 @@ func PrincipalEmailDomain(ctx context.Context, s *dav.Server, principalPath stri
 		return "", err
 	}
 	email, _ := props[emailName].(string)
-	return EmailDomain(email), nil
+	return email, nil
 }

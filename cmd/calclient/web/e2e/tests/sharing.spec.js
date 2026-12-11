@@ -1,9 +1,10 @@
 // End-to-end tests for calendar sharing, owner side: the manage dialog's
 // invite form and live roster (store.shareCalendar / loadSharees /
 // unshareCalendar against the real server), plus a request-level check that
-// the share really lands in (and leaves) the sharee's own calendar home. The
-// sharee's notification/accept UI isn't covered — this server auto-accepts
-// shares and has no pending invitation inbox — so the invite-reply path is
+// the share really lands in (and leaves) the sharee's own calendar home.
+// Shares inside a domain are auto-accepted; the invitation side (accept and
+// decline in the invitations panel) is covered for shares across domains by
+// cross-domain-sharing.spec.js, and the invite-reply requests are
 // unit-tested in tests/sharing.test.js.
 //
 // The calendar is created and torn down per test; its slug carries the TAG so

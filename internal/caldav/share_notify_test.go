@@ -437,6 +437,47 @@ func TestShareWorkerFramesAndSends(t *testing.T) {
 	}
 }
 
+// TestShareWorkerFramesInvitation pins the notice of a cross-domain
+// invitation (docs/cross-domain-sharing.md, 3.6): fixed text naming the
+// sender only by their primary address, no calendar name, no display name,
+// no comment, no Reply-To, and a link that names no calendar.
+func TestShareWorkerFramesInvitation(t *testing.T) {
+	f := newShareFixture()
+	f.notice.Invitation = true
+	f.shares.inst.CalendarName = "Click http://evil.example now"
+	f.notice.Comment = "Visit http://evil.example"
+	if err := runJob(t, f, 1); err != nil {
+		t.Fatalf("handler = %v", err)
+	}
+	if strings.Contains(string(f.queue.calls[0].args), "evil") {
+		t.Errorf("the comment of an invitation was queued: %s", f.queue.calls[0].args)
+	}
+	msg := string(f.spy.msg)
+	head, body, _ := strings.Cut(msg, "\r\n\r\n")
+	for _, want := range []string{
+		`From: "Calendar" <calendar@server.example>`,
+		"To: <Bob@Example.org>",
+		"Subject: You have a calendar invitation",
+	} {
+		if !strings.Contains(head, want) {
+			t.Errorf("headers missing %q:\n%s", want, head)
+		}
+	}
+	want := "alice@example.org invited you to a shared calendar.\r\n" +
+		"Sign in to accept or decline it:\r\n" +
+		"https://calendar.example.org/cal/calendar?invites=1\r\n" +
+		"\r\n" +
+		"Nothing is added to your calendars unless you accept.\r\n"
+	if body != want {
+		t.Errorf("body = %q, want %q", body, want)
+	}
+	for _, banned := range []string{"Reply-To", "Alice Example", "evil", "Work", "abc-123"} {
+		if strings.Contains(msg, banned) {
+			t.Errorf("an invitation notice carries %q:\n%s", banned, msg)
+		}
+	}
+}
+
 // TestShareWorkerUsesCurrentAccess: a notice queued for a read-write share
 // that was downgraded before sending must not promise edit rights (and the
 // converse).

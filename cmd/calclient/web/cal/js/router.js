@@ -6,6 +6,9 @@
 //   /cal/calendar/agenda?q=term   the agenda's whole-calendar search filter
 //   /cal/calendar?cal=<uri>       focus one of my calendars (share-invite emails
 //                                 link here; see main.js applyCalTarget)
+//   /cal/calendar?invites=1       open the invitations panel (cross-domain
+//                                 invitation emails link here; they name no
+//                                 calendar)
 //   /cal/tasks | /cal/contacts | /cal/settings
 //   /cal/event/<uid>[?occ=…]      read-only detail overlay over the calendar
 //   /cal/event/<uid>/edit[?occ=…] the editor overlay
@@ -37,11 +40,13 @@ export function parseRoute() {
   if (SECTIONS.includes(segs[0]) && segs[0] !== 'calendar') {
     return { name: segs[0] };
   }
-  // calendar (the default): optional /<view>/<date>, ?q= filter, ?cal= target.
+  // calendar (the default): optional /<view>/<date>, ?q= filter, ?cal= target,
+  // ?invites=1 panel.
   const view = VIEWS.includes(segs[1]) ? segs[1] : '';
   return {
     name: 'calendar', view, date: view ? (segs[2] || '') : '',
     q: query.get('q') || '', cal: query.get('cal') || '',
+    invites: query.get('invites') === '1',
   };
 }
 
@@ -60,7 +65,7 @@ export function occValue(date) {
   return `${localDate(date)}T${p2(date.getHours())}:${p2(date.getMinutes())}:${p2(date.getSeconds())}`;
 }
 
-export function calendarPath({ view, date, q, cal } = {}) {
+export function calendarPath({ view, date, q, cal, invites } = {}) {
   let path = BASE + 'calendar';
   if (view) {
     path += '/' + view;
@@ -70,6 +75,7 @@ export function calendarPath({ view, date, q, cal } = {}) {
   const params = [];
   if (q) params.push('q=' + encodeURIComponent(q));
   if (cal) params.push('cal=' + encodeURIComponent(cal));
+  if (invites) params.push('invites=1');
   if (params.length) path += '?' + params.join('&');
   return path;
 }

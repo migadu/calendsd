@@ -3,7 +3,9 @@
 -- sabre columns it widens, and the columns of the tables it owns; plus the
 -- data invariant 0004_object_etags.sql establishes (no object without an
 -- etag), and the tables and indexes of the later migrations (share_declines,
--- quota_overrides and the two indexes of 0008_quota.sql).
+-- quota_overrides and the two indexes of 0008_quota.sql, and the
+-- invitation columns, index and partner table of
+-- 0010_cross_domain_invitations.sql).
 --
 -- Nothing here writes or locks, so it is safe against a live database. Run it
 -- to answer "has this file been applied, and is what is there still what the
@@ -39,7 +41,8 @@ WITH checks AS (
         ('principals_lower_email'), ('calendarobjects_calendarid_uid'),
         ('principals_email_domain'),
         ('quota_overrides'), ('calendarinstances_calendarid'),
-        ('schedulingobjects_principaluri')
+        ('schedulingobjects_principaluri'),
+        ('domain_share_partners'), ('calendarinstances_pending_invitations')
       ) AS v(name)
 
     UNION ALL
@@ -120,7 +123,12 @@ WITH checks AS (
         ('quota_overrides', 'scope'),
         ('quota_overrides', 'name'),
         ('quota_overrides', 'max_bytes'),
-        ('quota_overrides', 'updated_at')
+        ('quota_overrides', 'updated_at'),
+        ('calendarinstances', 'share_invited_at'),
+        ('domain_scheduling_policy', 'share_from'),
+        ('domain_share_partners', 'domain'),
+        ('domain_share_partners', 'partner_domain'),
+        ('notifications', 'calendarname')
       ) AS v(tbl, col)
       LEFT JOIN pg_attribute a
              ON a.attrelid = to_regclass(v.tbl) AND a.attname = v.col
@@ -158,7 +166,8 @@ SELECT count(*) FILTER (WHERE NOT ok) AS problems,
       ('principals_lower_email'), ('calendarobjects_calendarid_uid'),
       ('principals_email_domain'),
       ('quota_overrides'), ('calendarinstances_calendarid'),
-      ('schedulingobjects_principaluri')) AS v(name)
+      ('schedulingobjects_principaluri'),
+      ('domain_share_partners'), ('calendarinstances_pending_invitations')) AS v(name)
     UNION ALL
     SELECT to_regclass('calendarinstances_principaluri_share_href') IS NULL
     UNION ALL
@@ -200,6 +209,9 @@ SELECT count(*) FILTER (WHERE NOT ok) AS problems,
         ('share_declines','calendarid'), ('share_declines','principaluri'),
         ('share_declines','declined_at'),
         ('quota_overrides','scope'), ('quota_overrides','name'),
-        ('quota_overrides','max_bytes'), ('quota_overrides','updated_at')
+        ('quota_overrides','max_bytes'), ('quota_overrides','updated_at'),
+        ('calendarinstances','share_invited_at'), ('domain_scheduling_policy','share_from'),
+        ('domain_share_partners','domain'), ('domain_share_partners','partner_domain'),
+        ('notifications','calendarname')
       ) AS v(tbl, col)
   ) AS all_checks(ok);

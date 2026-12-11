@@ -26,8 +26,14 @@ type InviteNotification struct {
 	// HostURL is the shared calendar's path (relative to base).
 	HostURL string
 	// Organizer is the sharer's principal path.
-	Organizer     string
+	Organizer string
+	// OrganizerName is how the card names the sharer: their primary address.
 	OrganizerName string
+	// CalendarName is the owner's name for the shared calendar when the
+	// invitation was made, capped; "" when it has none. Served as
+	// {urn:x-calserver}calendar-name, since a sharee in another domain cannot
+	// read the calendar before accepting.
+	CalendarName string
 	// Access is AccessRead or AccessReadWrite.
 	Access int
 	// InviteStatus is one of the Invite* constants.
@@ -139,12 +145,13 @@ func (nn *NotificationNode) ContentType() string     { return "application/xml" 
 func (nn *NotificationNode) body(baseURI string) []byte {
 	doc := notificationXML{DTStamp: nn.invite.DTStamp.UTC().Format("20060102T150405Z")}
 	doc.Invite = inviteNotificationXML{
-		UID:     nn.invite.ID,
-		Href:    baseURI + nn.principalURI + "/",
-		Status:  statusXML(nn.invite.InviteStatus),
-		HostURL: hrefXML{Href: baseURI + nn.invite.HostURL},
-		Summary: nn.invite.Summary,
-		Access:  accessXML(nn.invite.Access),
+		UID:          nn.invite.ID,
+		Href:         baseURI + nn.principalURI + "/",
+		Status:       statusXML(nn.invite.InviteStatus),
+		HostURL:      hrefXML{Href: baseURI + nn.invite.HostURL},
+		Summary:      nn.invite.Summary,
+		Access:       accessXML(nn.invite.Access),
+		CalendarName: nn.invite.CalendarName,
 	}
 	if doc.Invite.Status.Invalid != nil { // a notification is never "invalid"
 		doc.Invite.Status = statusXML(InviteNoResponse)
@@ -163,13 +170,15 @@ type notificationXML struct {
 }
 
 type inviteNotificationXML struct {
-	UID       string `xml:"http://calendarserver.org/ns/ uid"`
-	Href      string `xml:"DAV: href"`
-	Status    inviteStatusXML
-	HostURL   hrefXML        `xml:"http://calendarserver.org/ns/ hosturl"`
-	Summary   string         `xml:"http://calendarserver.org/ns/ summary,omitempty"`
-	Access    shareAccessXML `xml:"http://calendarserver.org/ns/ access"`
-	Organizer struct {
+	UID     string `xml:"http://calendarserver.org/ns/ uid"`
+	Href    string `xml:"DAV: href"`
+	Status  inviteStatusXML
+	HostURL hrefXML        `xml:"http://calendarserver.org/ns/ hosturl"`
+	Summary string         `xml:"http://calendarserver.org/ns/ summary,omitempty"`
+	Access  shareAccessXML `xml:"http://calendarserver.org/ns/ access"`
+	// CalendarName is an extension element, in the server's own namespace.
+	CalendarName string `xml:"urn:x-calserver calendar-name,omitempty"`
+	Organizer    struct {
 		Href       string `xml:"DAV: href"`
 		CommonName string `xml:"http://calendarserver.org/ns/ common-name,omitempty"`
 	} `xml:"http://calendarserver.org/ns/ organizer"`
