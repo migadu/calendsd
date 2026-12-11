@@ -1,0 +1,61 @@
+{{define "calendar-sharing"}}{{template "head"}}
+{{with .Domain}}
+<h1>Calendar sharing: {{.Domain}}</h1>
+<p><a href="/calendar-sharing">all domains</a></p>
+<p class="muted">Who may invite the users of {{.Domain}} to a shared calendar. Only the recipient's side decides. Running servers apply a change within a minute.</p>
+<table>
+<tr><th>share_from</th><td><code>{{.ShareFrom}}</code>{{if eq .ShareFrom "same_domain"}} <span class="muted">(people in {{.Domain}} only{{if .Partners}}; the partners below admit nobody in this mode{{end}})</span>{{end}}</td></tr>
+<tr><th>share_notify</th><td><code>{{.ShareNotify}}</code></td></tr>
+<tr><th>partners</th><td>{{range .Partners}}<a href="/calendar-sharing?domain={{.}}">{{.}}</a> {{else}}<span class="muted">none</span>{{end}}</td></tr>
+<tr><th>admitted by</th><td>{{range .AdmittedBy}}<a href="/calendar-sharing?domain={{.}}">{{.}}</a> {{else}}<span class="muted">none</span>{{end}}
+<div class="muted">domains whose users people in {{.Domain}} may invite, when those domains are on <code>partners</code></div></td></tr>
+</table>
+
+<h2>Set <span class="muted">(need -readonly=false)</span></h2>
+<p class="muted">Replaces the whole policy, as the web apps do through the admin API. They also check that each partner is a domain they host; this form does not.</p>
+<form onsubmit="event.preventDefault(); adminPost('/api/set-calendar-sharing', this, 'setresult')">
+<input type="hidden" name="domain" value="{{.Domain}}">
+<p><label>share_from
+<select name="share_from">
+<option value="same_domain"{{if eq .ShareFrom "same_domain"}} selected{{end}}>same_domain: people in {{.Domain}} only</option>
+<option value="partners"{{if eq .ShareFrom "partners"}} selected{{end}}>partners: also people in the partner domains</option>
+</select></label></p>
+<p><label>share_notify
+<select name="share_notify">
+<option value="off"{{if eq .ShareNotify "off"}} selected{{end}}>off</option>
+<option value="email"{{if eq .ShareNotify "email"}} selected{{end}}>email: tell users when a calendar is shared with them</option>
+</select></label></p>
+<p><label>partners, one per line<br>
+<textarea name="partners" rows="5" cols="50" placeholder="partner.example">{{.PartnersText}}</textarea></label></p>
+<button>set</button> <span id="setresult"></span>
+</form>
+
+<h2 class="warn">Forget</h2>
+<p class="muted">Removes the policy of {{.Domain}} and every partner entry naming it in other domains, as the web apps do when a domain is deleted, moved or created. Invitations it already sent stay until they are answered or expire.</p>
+<form class="inline" onsubmit="event.preventDefault(); if (confirm('Forget {{.Domain}}? Its policy and every partner entry naming it go.')) adminPost('/api/forget-calendar-sharing', this, 'forgetresult')">
+<input type="hidden" name="domain" value="{{.Domain}}">
+<button>forget {{.Domain}}</button>
+<span id="forgetresult"></span>
+</form>
+{{else}}
+<h1>Calendar sharing policies</h1>
+<p class="muted">Every domain with a policy, or named as someone's partner ({{.Total}}{{if .After}} after {{.After}}{{end}}{{if .Next}}, {{len .Domains}} shown{{end}}). A domain with no policy has the defaults: <code>same_domain</code>, email <code>off</code>.</p>
+<form class="inline" method="get" action="/calendar-sharing">
+<input name="domain" size="30" placeholder="domain.example">
+<button>open</button>
+</form>
+{{if .Domains}}
+<table>
+<tr><th>domain</th><th>share_from</th><th>share_notify</th><th>partners</th></tr>
+{{range .Domains}}
+<tr><td><a href="/calendar-sharing?domain={{.Domain}}">{{.Domain}}</a></td>
+{{if .Stored}}<td><code>{{.ShareFrom}}</code></td><td><code>{{.ShareNotify}}</code></td><td>{{range .Partners}}{{.}} {{end}}</td>
+{{else}}<td colspan="3" class="muted">only named as a partner</td>{{end}}</tr>
+{{end}}
+</table>
+{{if .Next}}<p><a href="/calendar-sharing?after={{.Next}}">next page</a></p>{{end}}
+{{else}}
+<p class="muted">No domain has a policy.</p>
+{{end}}
+{{end}}
+{{template "foot"}}{{end}}

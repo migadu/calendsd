@@ -194,4 +194,12 @@ func TestListSharingPolicies(t *testing.T) {
 	if err != nil || total != 2 || len(page) != 2 || page[0].Domain != "d.example" || page[1].Domain != "e.example" {
 		t.Fatalf("after c.example = %d %+v, %v", total, page, err)
 	}
+
+	// The other side: who lists a domain as a partner.
+	for d, want := range map[string][]string{"B.example": {"e.example"}, "a.example": {"b.example"}, "c.example": {}} {
+		got, err := p.AdmittedBy(ctx, d)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("AdmittedBy(%s) = %v, %v; want %v", d, got, err, want)
+		}
+	}
 }

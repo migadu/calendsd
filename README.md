@@ -129,8 +129,11 @@ exits 1 on any finding, so both slot straight into monitoring.
 `calctl panel` serves a debugging UI over the same database: inspectors for
 principals, calendars and objects; a privilege simulator that answers "what
 can user X do on path Y" through the production plugin chain; a scheduling
-and sync debugger; the consistency doctor; and, behind `-readonly=false`,
-gated write actions. Every page doubles as a JSON endpoint under `/api/`.
+and sync debugger; the consistency doctor; the cross-domain calendar
+sharing policies (`/calendar-sharing`), both sides of a domain; and, behind
+`-readonly=false`, gated write actions, among them setting and forgetting a
+calendar sharing policy. Every page doubles as a JSON endpoint under
+`/api/`.
 
 ```sh
 htpasswd -cB admin-auth.htpasswd root   # bcrypt admin credentials

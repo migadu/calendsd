@@ -108,6 +108,7 @@ func handlePanel(args []string, configPath string) {
 		Scheduling:   calendars,
 		Writes:       &storage.AdminWrites{DB: db},
 		Quota:        &storage.Quota{DB: db},
+		Sharing:      &storage.DomainPolicy{DB: db},
 		NewSimulator: func(principal string) *dav.Server {
 			return server.NewLoggedIn(db, simCfg, principal)
 		},
