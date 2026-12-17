@@ -122,6 +122,14 @@ func TestSharingNotificationRoundTrip(t *testing.T) {
 			t.Errorf("notification body missing %q:\n%s", want, item)
 		}
 	}
+	// The status is a child of the invite-notification itself, where a client
+	// looks for it, and not inside an element of the server's own.
+	var notice struct {
+		NoResponse *struct{} `xml:"http://calendarserver.org/ns/ invite-notification>invite-noresponse"`
+	}
+	if err := xml.Unmarshal([]byte(item), &notice); err != nil || notice.NoResponse == nil || strings.Contains(item, "<Status>") {
+		t.Errorf("the invite status is not a child of invite-notification (%v):\n%s", err, item)
+	}
 }
 
 // TestShareNotificationsFollowCommittedResult: a set overridden by a remove
@@ -284,6 +292,9 @@ func TestInvitePropertyListsSharees(t *testing.T) {
 	}
 	if strings.Contains(body, "guest@example.org") || strings.Contains(body, "invite-invalid") {
 		t.Errorf("an address that is no account must not be listed:\n%s", body)
+	}
+	if strings.Contains(body, "<Status>") {
+		t.Errorf("the invite status must be a child of {cs}user itself:\n%s", body)
 	}
 	if strings.Count(body, `<user xmlns="http://calendarserver.org/ns/">`) != 2 {
 		t.Errorf("want 2 {cs}user entries, got:\n%s", body)

@@ -145,16 +145,16 @@ func (nn *NotificationNode) ContentType() string     { return "application/xml" 
 func (nn *NotificationNode) body(baseURI string) []byte {
 	doc := notificationXML{DTStamp: nn.invite.DTStamp.UTC().Format("20060102T150405Z")}
 	doc.Invite = inviteNotificationXML{
-		UID:          nn.invite.ID,
-		Href:         baseURI + nn.principalURI + "/",
-		Status:       statusXML(nn.invite.InviteStatus),
-		HostURL:      hrefXML{Href: baseURI + nn.invite.HostURL},
-		Summary:      nn.invite.Summary,
-		Access:       accessXML(nn.invite.Access),
-		CalendarName: nn.invite.CalendarName,
+		UID:             nn.invite.ID,
+		Href:            baseURI + nn.principalURI + "/",
+		inviteStatusXML: statusXML(nn.invite.InviteStatus),
+		HostURL:         hrefXML{Href: baseURI + nn.invite.HostURL},
+		Summary:         nn.invite.Summary,
+		Access:          accessXML(nn.invite.Access),
+		CalendarName:    nn.invite.CalendarName,
 	}
-	if doc.Invite.Status.Invalid != nil { // a notification is never "invalid"
-		doc.Invite.Status = statusXML(InviteNoResponse)
+	if doc.Invite.Invalid != nil { // a notification is never "invalid"
+		doc.Invite.inviteStatusXML = statusXML(InviteNoResponse)
 	}
 	doc.Invite.Organizer.Href = baseURI + nn.invite.Organizer + "/"
 	doc.Invite.Organizer.CommonName = nn.invite.OrganizerName
@@ -170,9 +170,10 @@ type notificationXML struct {
 }
 
 type inviteNotificationXML struct {
-	UID     string `xml:"http://calendarserver.org/ns/ uid"`
-	Href    string `xml:"DAV: href"`
-	Status  inviteStatusXML
+	UID  string `xml:"http://calendarserver.org/ns/ uid"`
+	Href string `xml:"DAV: href"`
+	// Embedded: the one status element is a child of invite-notification.
+	inviteStatusXML
 	HostURL hrefXML        `xml:"http://calendarserver.org/ns/ hosturl"`
 	Summary string         `xml:"http://calendarserver.org/ns/ summary,omitempty"`
 	Access  shareAccessXML `xml:"http://calendarserver.org/ns/ access"`

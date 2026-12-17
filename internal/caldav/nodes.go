@@ -501,7 +501,7 @@ func (c *Calendar) inviteProperty(ctx context.Context) (davxml.Raw, bool) {
 		}
 		users = append(users, inviteUserXML{
 			Href: s.Href, CommonName: s.CommonName,
-			Status: statusXML(s.InviteStatus), Access: accessXML(s.Access),
+			inviteStatusXML: statusXML(s.InviteStatus), Access: accessXML(s.Access),
 		})
 	}
 	// Slices marshal as their elements in a row, with no wrapper: the
@@ -530,8 +530,9 @@ type inviteUserXML struct {
 	XMLName    xml.Name `xml:"http://calendarserver.org/ns/ user"`
 	Href       string   `xml:"DAV: href"`
 	CommonName string   `xml:"http://calendarserver.org/ns/ common-name,omitempty"`
-	Status     inviteStatusXML
-	Access     shareAccessXML `xml:"http://calendarserver.org/ns/ access"`
+	// Embedded: the one status element is a child of user.
+	inviteStatusXML
+	Access shareAccessXML `xml:"http://calendarserver.org/ns/ access"`
 }
 
 func (c *Calendar) PropPatch(ctx context.Context, pp *dav.PropPatch) {
