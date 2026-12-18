@@ -255,6 +255,13 @@ function parseContact(card, href, book, etag) {
   };
 }
 
+// contactFromCard is the editor model of a card that is not stored yet (one
+// read from an imported file), so putContact writes every property the card
+// has: the modeled ones (name, birthday, address, …) and the preserved rest.
+export function contactFromCard(card) {
+  return parseContact(card);
+}
+
 async function ensureBook() {
   if (state.books.length) return state.books[0].href;
   const href = state.abHome + 'contacts/';

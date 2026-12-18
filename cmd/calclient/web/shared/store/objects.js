@@ -9,6 +9,16 @@ export async function getObject(href) {
   return { text: r.text, etag: r.headers.get('ETag') ?? '' };
 }
 
+// exportCollection fetches a whole calendar or address book as one file (GET
+// ?export). It goes through dav.req so the request carries the session's
+// credentials: a plain link to the URL sends none, and calclient strips the
+// Basic challenge from the 401, so the browser showed the server's XML error.
+// A large collection takes longer than an object GET, hence the longer timeout.
+export async function exportCollection(href) {
+  const r = check(await dav.req('GET', href + '?export', { timeout: 120000 }), [200]);
+  return { text: r.text, type: (r.headers.get('Content-Type') || 'text/plain').split(';')[0] };
+}
+
 export async function putObject(href, text, etag, contentType = 'text/calendar; charset=utf-8') {
   const headers = { 'Content-Type': contentType };
   if (etag) headers['If-Match'] = etag;
