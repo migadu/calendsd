@@ -280,13 +280,8 @@ func (a *AddressBook) ACL() []acl.ACE {
 	}
 }
 
-// SyncToken implements dav.SyncCollection from the sabredav sync-token prop.
-func (a *AddressBook) SyncToken() string {
-	if v, ok := a.Info.Props[xml.Name{Space: "http://sabredav.org/ns", Local: "sync-token"}].(string); ok {
-		return v
-	}
-	return ""
-}
+// SyncToken implements dav.SyncCollection.
+func (a *AddressBook) SyncToken() string { return a.Info.SyncToken }
 
 func (a *AddressBook) Changes(ctx context.Context, syncToken string, syncLevel, limit int) (*dav.ChangeSet, error) {
 	return a.backend.ChangesForAddressBook(ctx, a.Info.ID, syncToken, syncLevel, limit)

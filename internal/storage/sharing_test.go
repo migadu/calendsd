@@ -167,7 +167,7 @@ func TestCalendarSharing(t *testing.T) {
 	if dn := bobCals[0].Props[xml.Name{Space: davxml.NSDav, Local: "displayname"}]; dn != "Alice cal" {
 		t.Errorf("bob calendar displayname = %v, want cloned %q", dn, "Alice cal")
 	}
-	if _, readOnly := bobCals[0].Props[xml.Name{Space: davxml.NSSabreDAV, Local: "read-only"}]; readOnly {
+	if _, readOnly := bobCals[0].Props[xml.Name{Space: davxml.NSCalendsd, Local: "read-only"}]; readOnly {
 		t.Error("bob has read-write access but calendar is marked read-only")
 	}
 	if bobCals[0].ID.Calendar != calID.Calendar {
@@ -182,7 +182,7 @@ func TestCalendarSharing(t *testing.T) {
 	if len(carolCals) != 1 {
 		t.Fatalf("carol calendars = %d, want 1", len(carolCals))
 	}
-	if _, readOnly := carolCals[0].Props[xml.Name{Space: davxml.NSSabreDAV, Local: "read-only"}]; !readOnly {
+	if _, readOnly := carolCals[0].Props[xml.Name{Space: davxml.NSCalendsd, Local: "read-only"}]; !readOnly {
 		t.Error("carol has read-only access but calendar is not marked read-only")
 	}
 
@@ -202,7 +202,7 @@ func TestCalendarSharing(t *testing.T) {
 	}
 	if bobCals, _ := backend.CalendarsForUser(t.Context(), "principals/bob"); len(bobCals) != 1 {
 		t.Fatalf("bob still has %d calendars after downgrade, want 1", len(bobCals))
-	} else if _, readOnly := bobCals[0].Props[xml.Name{Space: davxml.NSSabreDAV, Local: "read-only"}]; !readOnly {
+	} else if _, readOnly := bobCals[0].Props[xml.Name{Space: davxml.NSCalendsd, Local: "read-only"}]; !readOnly {
 		t.Error("bob downgraded to read but calendar is not marked read-only")
 	}
 

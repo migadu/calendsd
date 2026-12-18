@@ -42,7 +42,7 @@ func TestPrincipalsByPrefixInDomainMatchesGoRule(t *testing.T) {
 	for _, domain := range []string{"a.example", "b.example", "example.org", "A.EXAMPLE"} {
 		var want []string
 		for _, p := range all {
-			email, _ := p.Props[xml.Name{Space: "http://sabredav.org/ns", Local: "email-address"}].(string)
+			email, _ := p.Props[xml.Name{Space: "urn:calendsd", Local: "email-address"}].(string)
 			if acl.EmailDomain(email) == strings.ToLower(domain) {
 				want = append(want, p.URI)
 			}

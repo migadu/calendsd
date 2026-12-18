@@ -16,7 +16,7 @@ import (
 // group rewritten to a display-only X-SERVER-GROUP placeholder and one real
 // ATTENDEE per member, and each member receives an inbox REQUEST.
 func TestExpandGroupAttendees(t *testing.T) {
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	principals := &acl.MemoryBackend{
 		Principals: []acl.Principal{
 			{URI: "principals/user1", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user1@example.org"}},

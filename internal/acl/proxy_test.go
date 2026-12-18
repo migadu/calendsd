@@ -27,7 +27,7 @@ func proxyServer(t *testing.T, backend *acl.MemoryBackend, loginAs string) *dav.
 // the owner's email domain, so a delegate needs one.
 func withEmail(uri, email string) acl.Principal {
 	return acl.Principal{URI: uri, Props: map[xmlName]any{
-		{Space: "http://sabredav.org/ns", Local: "email-address"}: email,
+		{Space: "urn:calendsd", Local: "email-address"}: email,
 	}}
 }
 

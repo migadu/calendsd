@@ -208,7 +208,7 @@ func (p *TempFileFilterPlugin) get(w http.ResponseWriter, loc string) (bool, err
 	h := w.Header()
 	h.Set("Content-Type", "application/octet-stream")
 	h.Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-	h.Set("X-Sabre-Temp", "true")
+	h.Set("X-Calendsd-Temp", "true")
 	w.WriteHeader(http.StatusOK)
 	_, err = io.Copy(w, f)
 	return false, err
@@ -256,7 +256,7 @@ func (p *TempFileFilterPlugin) put(w http.ResponseWriter, r *http.Request, loc, 
 		p.release(owner, int64(len(body))-oldSize, boolToInt(newFile))
 		return false, err
 	}
-	w.Header().Set("X-Sabre-Temp", "true")
+	w.Header().Set("X-Calendsd-Temp", "true")
 	if newFile {
 		w.WriteHeader(http.StatusCreated)
 	} else {
@@ -277,7 +277,7 @@ func (p *TempFileFilterPlugin) delete(w http.ResponseWriter, loc, owner string) 
 		return false, err
 	}
 	p.release(owner, info.Size(), 1)
-	w.Header().Set("X-Sabre-Temp", "true")
+	w.Header().Set("X-Calendsd-Temp", "true")
 	w.WriteHeader(http.StatusNoContent)
 	return false, nil
 }
@@ -302,11 +302,11 @@ func (p *TempFileFilterPlugin) propfind(w http.ResponseWriter, reqPath, loc stri
 				{Name: dav("getlastmodified"), Value: toXMLValue(info.ModTime())},
 				{Name: dav("getcontentlength"), Value: toXMLValue(info.Size())},
 				{Name: dav("resourcetype"), Value: davxml.NameSet(nil)},
-				{Name: xml.Name{Space: davxml.NSSabreDAV, Local: "tempFile"}, Value: davxml.Text("true")},
+				{Name: xml.Name{Space: davxml.NSCalendsd, Local: "tempFile"}, Value: davxml.Text("true")},
 			},
 		}},
 	}
-	w.Header().Set("X-Sabre-Temp", "true")
+	w.Header().Set("X-Calendsd-Temp", "true")
 	return false, p.server.WriteMultiStatus(w, &davxml.MultiStatus{Responses: []davxml.Response{resp}})
 }
 

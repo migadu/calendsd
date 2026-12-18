@@ -221,7 +221,7 @@ func PrincipalEmailDomain(ctx context.Context, s *dav.Server, principalPath stri
 	return EmailDomain(email), err
 }
 
-// PrincipalEmail is the {sabredav}email-address of a principal path: its
+// PrincipalEmail is the {urn:calendsd}email-address of a principal path: its
 // primary address. "" (and no error) when the principal does not exist or
 // has none.
 func PrincipalEmail(ctx context.Context, s *dav.Server, principalPath string) (string, error) {
@@ -236,7 +236,7 @@ func PrincipalEmail(ctx context.Context, s *dav.Server, principalPath string) (s
 	if !ok {
 		return "", nil
 	}
-	emailName := xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}
+	emailName := davxml.PropEmailAddress
 	props, err := pn.Props(ctx, []xml.Name{emailName})
 	if err != nil {
 		return "", err

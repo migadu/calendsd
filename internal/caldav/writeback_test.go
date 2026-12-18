@@ -48,7 +48,7 @@ func (b *racingBackend) UpdateCalendarObjectIfMatch(ctx context.Context, id Cale
 
 func writeBackServer(t *testing.T, data string, alwaysRace bool) (*SchedulePlugin, *racingBackend) {
 	t.Helper()
-	email := xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}
+	email := xml.Name{Space: davxml.NSCalendsd, Local: "email-address"}
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/alice", Props: map[xml.Name]any{email: "alice@example.org"}},
 		{URI: "principals/bob", Props: map[xml.Name]any{email: "bob@example.org"}},

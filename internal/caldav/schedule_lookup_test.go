@@ -55,10 +55,10 @@ func (b *indexedBackend) CalendarObjectByUID(ctx context.Context, id caldav.Cale
 func TestSchedulingUsesIndexedLookups(t *testing.T) {
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{
-			{Space: "http://sabredav.org/ns", Local: "email-address"}: "user1@example.org",
+			{Space: "urn:calendsd", Local: "email-address"}: "user1@example.org",
 		}},
 		{URI: "principals/resource1", Props: map[xmlNM]any{
-			{Space: "http://sabredav.org/ns", Local: "email-address"}: "resource1@example.org",
+			{Space: "urn:calendsd", Local: "email-address"}: "resource1@example.org",
 		}},
 	}}
 	backend := &indexedBackend{MockSchedulingBackend: &caldav.MockSchedulingBackend{}}

@@ -31,9 +31,9 @@ func testHandler() *dav.Server {
 			ID: caldav.CalendarID{Calendar: "1"}, URI: "default", PrincipalURI: "principals/admin",
 			Props: map[xmlName]any{
 				{Space: "DAV:", Local: "displayname"}:                      "default calendar",
-				{Space: "http://sabredav.org/ns", Local: "sync-token"}:     "5",
 				{Space: "http://calendarserver.org/ns/", Local: "getctag"}: "http://sabre.io/ns/sync/5",
 			},
+			SyncToken: "5",
 		}},
 	}
 	root := mock.NewCollection("root")

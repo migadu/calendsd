@@ -542,14 +542,8 @@ func (c *Calendar) PropPatch(ctx context.Context, pp *dav.PropPatch) {
 // Owner returns the owning principal.
 func (c *Calendar) Owner() string { return c.Info.PrincipalURI }
 
-// SyncToken implements dav.SyncCollection from the backend-provided
-// {http://sabredav.org/ns}sync-token property.
-func (c *Calendar) SyncToken() string {
-	if v, ok := c.Info.Props[xml.Name{Space: "http://sabredav.org/ns", Local: "sync-token"}].(string); ok {
-		return v
-	}
-	return ""
-}
+// SyncToken implements dav.SyncCollection.
+func (c *Calendar) SyncToken() string { return c.Info.SyncToken }
 
 // Changes implements dav.SyncCollection.
 func (c *Calendar) Changes(ctx context.Context, syncToken string, syncLevel, limit int) (*dav.ChangeSet, error) {
@@ -578,10 +572,10 @@ func (c *Calendar) SupportedPrivileges() *acl.Privilege {
 	}}
 }
 
-// readOnly reports the {http://sabredav.org/ns}read-only marker, set on
+// readOnly reports the {urn:calendsd}read-only marker, set on
 // calendars shared with ACCESS_READ.
 func (c *Calendar) readOnly() bool {
-	v, ok := c.Info.Props[xml.Name{Space: "http://sabredav.org/ns", Local: "read-only"}]
+	v, ok := c.Info.Props[davxml.PropReadOnly]
 	if !ok {
 		return false
 	}

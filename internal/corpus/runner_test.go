@@ -422,17 +422,24 @@ func sortByJSON(items []any) {
 	})
 }
 
-// errorException extracts the sabre exception class from a {DAV:}error body.
+// errorException extracts the exception name from a {DAV:}error body: ours
+// ({urn:calendsd}exception, e.g. "NotFound") or sabre's
+// ({http://sabredav.org/ns}exception, e.g. "Sabre\DAV\Exception\NotFound",
+// compared without its PHP namespace).
 func errorException(body string) (string, bool) {
 	type davError struct {
 		XMLName   xml.Name `xml:"DAV: error"`
-		Exception string   `xml:"http://sabredav.org/ns exception"`
+		Exception string   `xml:"urn:calendsd exception"`
+		Sabre     string   `xml:"http://sabredav.org/ns exception"`
 	}
 	var e davError
 	if err := xml.Unmarshal([]byte(body), &e); err != nil {
 		return "", false
 	}
-	return e.Exception, true
+	if e.Exception != "" {
+		return e.Exception, true
+	}
+	return e.Sabre[strings.LastIndex(e.Sabre, `\`)+1:], true
 }
 
 func looksLikeXML(s string) bool {

@@ -137,7 +137,7 @@ test('loadQuota PROPFINDs the calendar home at Depth 0 for the two quota props',
     assert.equal(calls[0].method, 'PROPFIND');
     assert.equal(calls[0].url, '/calendars/bob/');
     assert.equal(calls[0].headers.Depth, '0');
-    assert.match(calls[0].body, /<d:prop><d:quota-used-bytes\/><d:quota-available-bytes\/><srv:quota-limit-bytes\/><\/d:prop>/);
+    assert.match(calls[0].body, /<d:prop><d:quota-used-bytes\/><d:quota-available-bytes\/><cd:quota-limit-bytes\/><srv:quota-limit-bytes\/><\/d:prop>/);
     assert.deepEqual(q, { used: MB, available: 49 * MB, limit: 50 * MB });
     assert.deepEqual(state.quota, q);
     assert.equal(events, 1);
@@ -179,7 +179,7 @@ test('loadQuota falls back to the address-book home when there is no calendar ho
 
 const errorBody = precondition => `<?xml version="1.0" encoding="UTF-8"?>
 <error xmlns="DAV:">${precondition}
-  <exception xmlns="http://sabredav.org/ns">InsufficientStorage</exception>
+  <exception xmlns="urn:calendsd">InsufficientStorage</exception>
 </error>`;
 
 test('quotaProblem recognises a 507 carrying quota-not-exceeded', () => {
@@ -230,7 +230,7 @@ test('DavError keeps the generic messages for everything else', () => {
 test('parseQuota: the server-stated limit is used, also when nothing is available', () => {
   const stated = (used, available) => {
     const m = props({ 'quota-used-bytes': String(used), 'quota-available-bytes': String(available) });
-    m.set('{urn:x-calserver}quota-limit-bytes', { textContent: String(50 * MB) });
+    m.set('{urn:calendsd}quota-limit-bytes', { textContent: String(50 * MB) });
     return quota.parseQuota(m);
   };
   // Over the limit: used + available would be the usage, not the limit.
@@ -241,4 +241,16 @@ test('parseQuota: the server-stated limit is used, also when nothing is availabl
   assert.equal(quota.quotaFraction(over), 1);
   // Below it the stated figure and the sum agree.
   assert.equal(stated(10 * MB, 40 * MB).limit, 50 * MB);
+});
+
+test('parseQuota reads the limit under its old name from an older server, and prefers the new one', () => {
+  const withLimits = limits => {
+    const m = props({ 'quota-used-bytes': String(10 * MB), 'quota-available-bytes': String(0) });
+    for (const [ns, bytes] of Object.entries(limits)) m.set(`{${ns}}quota-limit-bytes`, { textContent: String(bytes) });
+    return quota.parseQuota(m).limit;
+  };
+  assert.equal(withLimits({ 'urn:x-calserver': 20 * MB }), 20 * MB);
+  assert.equal(withLimits({ 'urn:calendsd': 30 * MB, 'urn:x-calserver': 20 * MB }), 30 * MB);
+  // Either one missing (an empty 404 element) is skipped, not read as 0.
+  assert.equal(withLimits({ 'urn:calendsd': '', 'urn:x-calserver': 20 * MB }), 20 * MB);
 });

@@ -169,8 +169,8 @@ func testApp() *App {
 	principals := &acl.MemoryBackend{
 		Principals: []acl.Principal{
 			{URI: "principals/alice", Props: map[xmlName]any{
-				{Space: "DAV:", Local: "displayname"}:                     "Alice",
-				{Space: "http://sabredav.org/ns", Local: "email-address"}: "alice@example.org",
+				{Space: "DAV:", Local: "displayname"}:           "Alice",
+				{Space: "urn:calendsd", Local: "email-address"}: "alice@example.org",
 			}},
 			{URI: "principals/bob"},
 			{URI: "principals/ghost"},

@@ -139,7 +139,7 @@ func scanPrincipal(row rowScanner) (*acl.Principal, error) {
 		principal.Props[xml.Name{Space: davxml.NSDav, Local: "displayname"}] = displayname.String
 	}
 	if email.Valid && email.String != "" {
-		principal.Props[xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}] = email.String
+		principal.Props[davxml.PropEmailAddress] = email.String
 	}
 	return &principal, nil
 }
@@ -191,8 +191,8 @@ func (p *Principals) SetGroupMemberSet(ctx context.Context, principal string, me
 
 // searchColumns maps searchable principal properties to columns.
 var searchColumns = map[xml.Name]string{
-	{Space: davxml.NSDav, Local: "displayname"}:        "displayname",
-	{Space: davxml.NSSabreDAV, Local: "email-address"}: "email",
+	{Space: davxml.NSDav, Local: "displayname"}: "displayname",
+	davxml.PropEmailAddress:                     "email",
 }
 
 // SearchPrincipals implements a substring search over the searchable

@@ -105,7 +105,7 @@ var wellKnownPrefixes = map[string]string{
 	NSCalDAV:         "cal",
 	NSCardDAV:        "card",
 	NSCalendarServer: "cs",
-	NSSabreDAV:       "s",
+	NSCalendsd:       "cd",
 }
 
 // Marshal serializes the multistatus document with an XML declaration,

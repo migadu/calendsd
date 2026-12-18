@@ -105,7 +105,6 @@ func defaultProtectedProperties() []xml.Name {
 		// RFC 6578
 		dav("sync-token"),
 		{Space: davxml.NSCalendarServer, Local: "ctag"},
-		{Space: davxml.NSSabreDAV, Local: "sync-token"},
 	}
 }
 
@@ -324,8 +323,8 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 type errorBody struct {
 	XMLName      xml.Name `xml:"DAV: error"`
 	Precondition []emptyElement
-	Exception    string `xml:"http://sabredav.org/ns exception"`
-	Message      string `xml:"http://sabredav.org/ns message"`
+	Exception    string `xml:"urn:calendsd exception"`
+	Message      string `xml:"urn:calendsd message"`
 }
 
 // emptyElement marshals as an empty element named by its XMLName.

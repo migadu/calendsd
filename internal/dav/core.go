@@ -265,7 +265,7 @@ func (c *CorePlugin) head(w http.ResponseWriter, r *http.Request) error {
 	if !handled {
 		h := w.Header()
 		h.Set("Content-Type", "text/plain")
-		h.Set("X-Sabre-Real-Status", "501")
+		h.Set("X-Calendsd-Real-Status", "501")
 		w.WriteHeader(http.StatusOK)
 	}
 	return nil

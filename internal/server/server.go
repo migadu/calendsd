@@ -30,15 +30,21 @@ import (
 	"github.com/migadu/calendsd/internal/storage"
 )
 
-// DefaultRealm is the auth realm when none is configured. It must never
-// change: users.digesta1 bakes the realm into every stored hash, and Basic
-// verifies against that same hash, so a different realm breaks every login.
+// DefaultRealm is the auth realm when none is configured. It is the realm
+// sabre/dav's databases hash their passwords under, not a protocol name, and
+// it must not change: without rcptd or a passwd_file, Digest and Basic both
+// verify against users.digesta1, which bakes the realm into every stored
+// hash, so a different realm breaks every login. With rcptd or a
+// passwd_file the realm is only the label in WWW-Authenticate
+// (docs/design/CALENDSD-NAMES-PLAN.md §2).
 const DefaultRealm = "SabreDAV"
 
 // Config carries server composition options.
 type Config struct {
 	BaseURI string
-	// Realm must match the realm baked into users.digesta1 (docs/design/PLAN.md §5).
+	// Realm is the auth realm. Without RcptdURL or PasswdFile it must match
+	// the realm baked into users.digesta1 (docs/design/PLAN.md §5); with
+	// either it is only a label (see DefaultRealm).
 	Realm string
 	// IMipSender and IMipSMTP enable emailing invites to external attendees.
 	// iMip is enabled when either IMipSMTP (the shared relay) or IMipSubmission

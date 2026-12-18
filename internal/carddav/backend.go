@@ -19,8 +19,11 @@ type AddressBookInfo struct {
 	URI          string
 	PrincipalURI string
 	// Props holds clark-named address book properties (displayname,
-	// addressbook-description, sync-token, ...).
+	// addressbook-description, ...). Every entry is served as a property.
 	Props map[xml.Name]any
+	// SyncToken is the current sync token (RFC 6578), served as
+	// {DAV:}sync-token; "" when the address book has none.
+	SyncToken string
 }
 
 // CardInfo is one vCard object.

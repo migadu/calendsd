@@ -44,8 +44,8 @@ func TestTempFileFilterRoundTrip(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("PUT (new) status = %d, want 201", rec.Code)
 	}
-	if rec.Header().Get("X-Sabre-Temp") != "true" {
-		t.Errorf("PUT missing X-Sabre-Temp: true header")
+	if rec.Header().Get("X-Calendsd-Temp") != "true" {
+		t.Errorf("PUT missing X-Calendsd-Temp: true header")
 	}
 
 	// GET reads it straight back.
@@ -56,8 +56,8 @@ func TestTempFileFilterRoundTrip(t *testing.T) {
 	if got := rec.Body.String(); got != "junk" {
 		t.Errorf("GET body = %q, want %q", got, "junk")
 	}
-	if rec.Header().Get("X-Sabre-Temp") != "true" {
-		t.Errorf("GET missing X-Sabre-Temp header")
+	if rec.Header().Get("X-Calendsd-Temp") != "true" {
+		t.Errorf("GET missing X-Calendsd-Temp header")
 	}
 
 	// PROPFIND reports the lazy fixed property set as a 207.
@@ -89,8 +89,8 @@ func TestTempFileFilterRoundTrip(t *testing.T) {
 	if rec.Code == http.StatusOK {
 		t.Errorf("GET after DELETE served a temp file; want fall-through 404, got 200")
 	}
-	if rec.Header().Get("X-Sabre-Temp") == "true" {
-		t.Errorf("GET after DELETE still marked X-Sabre-Temp")
+	if rec.Header().Get("X-Calendsd-Temp") == "true" {
+		t.Errorf("GET after DELETE still marked X-Calendsd-Temp")
 	}
 }
 
@@ -114,7 +114,7 @@ func TestTempFileFilterIgnoresNormalNames(t *testing.T) {
 	// A regular calendar-object name is not a temp file, so the filter leaves
 	// it entirely alone (no marker header, handled by the core/backend path).
 	rec := do(t, s, "PUT", "/calendars/admin/event.ics", "BEGIN:VCALENDAR", nil)
-	if rec.Header().Get("X-Sabre-Temp") == "true" {
+	if rec.Header().Get("X-Calendsd-Temp") == "true" {
 		t.Errorf("normal filename was intercepted by the temp filter")
 	}
 }
@@ -154,8 +154,8 @@ func TestTempFileFilterRequiresBind(t *testing.T) {
 	s := newTempFilterServer(t)
 	s.AddPlugin(denyBind{})
 	rec := do(t, s, "PUT", "/calendars/admin/._fork", "junk", nil)
-	if rec.Header().Get("X-Sabre-Temp") == "true" || rec.Code < 400 {
-		t.Errorf("PUT without bind = %d (temp=%q), want the tree's error", rec.Code, rec.Header().Get("X-Sabre-Temp"))
+	if rec.Header().Get("X-Calendsd-Temp") == "true" || rec.Code < 400 {
+		t.Errorf("PUT without bind = %d (temp=%q), want the tree's error", rec.Code, rec.Header().Get("X-Calendsd-Temp"))
 	}
 }
 

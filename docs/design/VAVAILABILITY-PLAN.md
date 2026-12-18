@@ -539,12 +539,12 @@ setting can't be used to find out who exists (§5).
   ('domain','nobody'), allowed TEXT[] of principal URIs, updated_at)` in
   `pgsql.calserver.sql`. Deleting a user deletes their row and removes them
   from everyone's Allowed list. The doctor flags a row whose principal is gone.
-- **Property** `{urn:x-calserver}free-busy-visibility`, a live property on the
+- **Property** `{urn:calendsd}free-busy-visibility`, a live property on the
   inbox and owner-only like `calendar-availability`. It's always present; an
   unset setting reads as the default:
 
   ```xml
-  <x:free-busy-visibility xmlns:x="urn:x-calserver" xmlns:d="DAV:">
+  <x:free-busy-visibility xmlns:x="urn:calendsd" xmlns:d="DAV:">
     <x:audience>nobody</x:audience>
     <x:allow>
       <d:href>/principals/bob/</d:href>
@@ -552,6 +552,10 @@ setting can't be used to find out who exists (§5).
     </x:allow>
   </x:free-busy-visibility>
   ```
+
+  It was `{urn:x-calserver}free-busy-visibility` before; for one release
+  that name is still read and set, with the children in its namespace
+  (docs/design/CALENDSD-NAMES-PLAN.md §4.3).
 
   The allowed list must not reveal which accounts exist outside the owner's
   domain, which the server hides everywhere else (listings, the `3.7`

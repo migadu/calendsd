@@ -92,7 +92,7 @@ var (
 )
 
 var (
-	propReadOnly     = xmlNM{Space: "http://sabredav.org/ns", Local: "read-only"}
+	propReadOnly     = xmlNM{Space: "urn:calendsd", Local: "read-only"}
 	propComponentSet = xmlNM{Space: davxml.NSCalDAV, Local: "supported-calendar-component-set"}
 )
 
@@ -130,7 +130,7 @@ func (b *meteredBackend) share(t testing.TB, name, data string) {
 }
 
 func hardeningServer(backend caldav.Backend, loggedIn string) *dav.Server {
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user2@example.org"}},

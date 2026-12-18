@@ -24,7 +24,7 @@ import (
 
 func emailPrincipal(name, email string) acl.Principal {
 	return acl.Principal{URI: "principals/" + name, Props: map[xmlNM]any{
-		{Space: davxml.NSSabreDAV, Local: "email-address"}: email,
+		{Space: davxml.NSCalendsd, Local: "email-address"}: email,
 	}}
 }
 

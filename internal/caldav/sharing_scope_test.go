@@ -242,7 +242,7 @@ func TestInvitePropertyOnShareeView(t *testing.T) {
 // manyPrincipals is a sharing server for user1 with n more accounts
 // (m0..m<n-1>) in user1's domain.
 func manyPrincipals(n int) (*caldav.MockSharingBackend, *dav.Server) {
-	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xmlNM{Space: "urn:calendsd", Local: "email-address"}
 	list := []acl.Principal{{URI: "principals/user1", Props: map[xmlNM]any{email: "user1@example.org"}}}
 	for i := 0; i < n; i++ {
 		list = append(list, acl.Principal{

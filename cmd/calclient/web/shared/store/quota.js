@@ -47,7 +47,9 @@ export function parseQuota(props) {
   const available = byteCount(props?.get(key(NS.d, 'quota-available-bytes')));
   // The server states the limit outright; used + available stands in for it
   // on one that does not, and is only right while something is available.
-  const stated = byteCount(props?.get(key(NS.srv, 'quota-limit-bytes')));
+  // {cd}quota-limit-bytes, or {srv} on an older server.
+  const stated = byteCount(props?.get(key(NS.cd, 'quota-limit-bytes')))
+    ?? byteCount(props?.get(key(NS.srv, 'quota-limit-bytes')));
   return { used, available, limit: stated || (available ? used + available : null) };
 }
 
@@ -88,7 +90,7 @@ export async function loadQuota() {
   let quota = null;
   if (home) {
     try {
-      const r = await dav.propfind(home, ['d:quota-used-bytes', 'd:quota-available-bytes', 'srv:quota-limit-bytes']);
+      const r = await dav.propfind(home, ['d:quota-used-bytes', 'd:quota-available-bytes', 'cd:quota-limit-bytes', 'srv:quota-limit-bytes']);
       if (r.status === 207) quota = parseQuota(dav.msResponses(r.xml)[0]?.props);
     } catch { /* offline: treat as unknown */ }
   }

@@ -90,7 +90,8 @@ export async function loadShareNotifications() {
         organizerName: (org && dav.child(org, NS.cs, 'common-name')?.textContent) || '',
         // The server's extension: the owner's name for the calendar, since an
         // invitation from another domain cannot be opened before it is accepted.
-        calendarName: dav.child(inv, NS.srv, 'calendar-name')?.textContent ?? '',
+        // {cd}calendar-name, or {srv} from an older server.
+        calendarName: (dav.child(inv, NS.cd, 'calendar-name') ?? dav.child(inv, NS.srv, 'calendar-name'))?.textContent ?? '',
         status: dav.child(inv, NS.cs, 'invite-accepted') ? 'accepted'
           : dav.child(inv, NS.cs, 'invite-declined') ? 'declined' : 'noresponse',
       });

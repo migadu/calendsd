@@ -79,7 +79,7 @@ type ShareLookup interface {
 }
 
 // PrincipalLookup resolves a principal's properties (displayname, the
-// canonical {http://sabredav.org/ns}email-address). A nil principal with no
+// canonical {urn:calendsd}email-address). A nil principal with no
 // error means it does not exist.
 type PrincipalLookup interface {
 	PrincipalByPath(ctx context.Context, path string) (*acl.Principal, error)
@@ -604,7 +604,7 @@ func sharePrincipalEmail(p *acl.Principal) string {
 	if p == nil {
 		return ""
 	}
-	s, _ := p.Props[xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}].(string)
+	s, _ := p.Props[davxml.PropEmailAddress].(string)
 	return s
 }
 

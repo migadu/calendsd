@@ -18,9 +18,17 @@ import (
 // Free-busy visibility (docs/design/VAVAILABILITY-PLAN.md §10): who may see the owner's
 // busy time and working hours, as a live, owner-only property of the
 // schedule inbox. The ACL plugin enforces it through acl.FreeBusyAudience.
-const nsCalendsd = "urn:x-calserver"
+var freeBusyVisibilityName = xml.Name{Space: davxml.NSCalendsd, Local: "free-busy-visibility"}
 
-var freeBusyVisibilityName = xml.Name{Space: nsCalendsd, Local: "free-busy-visibility"}
+// legacyFreeBusyVisibilityName is the property's name before urn:calendsd.
+// For one release it is still served and accepted, with its audience and
+// allow children in the old namespace too, so a client that knows only the
+// old name reads and writes what it did (docs/design/CALENDSD-NAMES-PLAN.md
+// §4.3).
+var legacyFreeBusyVisibilityName = xml.Name{Space: "urn:x-calserver", Local: "free-busy-visibility"}
+
+// freeBusyVisibilityNames are the names the property is served and set by.
+var freeBusyVisibilityNames = []xml.Name{freeBusyVisibilityName, legacyFreeBusyVisibilityName}
 
 // maxFreeBusyAllowed bounds the allowed list (every non-owner read-free-busy
 // check scans it).
@@ -34,24 +42,28 @@ func (p *SchedulePlugin) inboxVisibilityPropFind(ctx context.Context, pf *dav.Pr
 	if vb == nil {
 		return
 	}
-	pf.Handle(freeBusyVisibilityName, func() any {
-		v, err := vb.FreeBusyVisibility(ctx, inbox.principalURI)
-		if err != nil {
-			slog.Warn("reading free-busy visibility", "principal", inbox.principalURI, "err", err)
-			return nil
-		}
-		return p.renderVisibility(v)
-	})
+	for _, name := range freeBusyVisibilityNames {
+		pf.Handle(name, func() any {
+			v, err := vb.FreeBusyVisibility(ctx, inbox.principalURI)
+			if err != nil {
+				slog.Warn("reading free-busy visibility", "principal", inbox.principalURI, "err", err)
+				return nil
+			}
+			return p.renderVisibility(v, name.Space)
+		})
+	}
 }
 
-func (p *SchedulePlugin) renderVisibility(v acl.FreeBusyVisibility) davxml.Raw {
+// renderVisibility renders the property's content, with the audience and
+// allow elements in ns, the namespace of the name it was asked for by.
+func (p *SchedulePlugin) renderVisibility(v acl.FreeBusyVisibility, ns string) davxml.Raw {
 	var b strings.Builder
 	audience := "domain"
 	if v.Hidden {
 		audience = "nobody"
 	}
-	b.WriteString(`<audience xmlns="` + nsCalendsd + `">` + audience + `</audience>`)
-	b.WriteString(`<allow xmlns="` + nsCalendsd + `">`)
+	b.WriteString(`<audience xmlns="` + ns + `">` + audience + `</audience>`)
+	b.WriteString(`<allow xmlns="` + ns + `">`)
 	for _, entry := range v.Allowed {
 		href := entry
 		if !strings.HasPrefix(entry, "mailto:") {
@@ -69,11 +81,19 @@ func (p *SchedulePlugin) renderVisibility(v acl.FreeBusyVisibility) davxml.Raw {
 // calendar-availability, the value is validated before any PROPPATCH
 // callback runs, so a rejected value stores nothing.
 func (p *SchedulePlugin) prePropPatchVisibility(ctx context.Context, inbox *Inbox, pp *dav.PropPatch) {
-	value, ok := pp.Mutation(freeBusyVisibilityName)
+	for _, name := range freeBusyVisibilityNames {
+		p.prePropPatchVisibilityAs(ctx, inbox, pp, name)
+	}
+}
+
+// prePropPatchVisibilityAs claims a change of the property under one of its
+// names.
+func (p *SchedulePlugin) prePropPatchVisibilityAs(ctx context.Context, inbox *Inbox, pp *dav.PropPatch, name xml.Name) {
+	value, ok := pp.Mutation(name)
 	if !ok {
 		return
 	}
-	names := []xml.Name{freeBusyVisibilityName}
+	names := []xml.Name{name}
 	reject := func(reason string, err error) {
 		slog.Debug("free-busy-visibility PROPPATCH rejected", "principal", inbox.principalURI, "reason", reason, "err", err)
 		pp.SetResultCode(names, http.StatusForbidden)
@@ -98,7 +118,7 @@ func (p *SchedulePlugin) prePropPatchVisibility(ctx context.Context, inbox *Inbo
 			}
 			// An empty element: the default setting.
 		}
-		parsed, err := p.parseVisibility(ctx, fragment, p.principalDomain(ctx, inbox.principalURI))
+		parsed, err := p.parseVisibility(ctx, fragment, name.Space, p.principalDomain(ctx, inbox.principalURI))
 		if err != nil {
 			reject("invalid value", err)
 			return
@@ -123,8 +143,9 @@ func (p *SchedulePlugin) prePropPatchVisibility(ctx context.Context, inbox *Inbo
 
 // parseVisibility reads the property's element content: an optional
 // <audience> (domain | nobody) and an optional <allow> of DAV:href entries
-// (see allowedEntry). ownerDomain is the inbox owner's mail domain.
-func (p *SchedulePlugin) parseVisibility(ctx context.Context, fragment []byte, ownerDomain string) (acl.FreeBusyVisibility, error) {
+// (see allowedEntry), both in ns, the namespace of the property's name.
+// ownerDomain is the inbox owner's mail domain.
+func (p *SchedulePlugin) parseVisibility(ctx context.Context, fragment []byte, ns, ownerDomain string) (acl.FreeBusyVisibility, error) {
 	var v acl.FreeBusyVisibility
 	dec := xml.NewDecoder(io.MultiReader(
 		strings.NewReader("<v>"), bytes.NewReader(fragment), strings.NewReader("</v>")))
@@ -144,7 +165,7 @@ func (p *SchedulePlugin) parseVisibility(ctx context.Context, fragment []byte, o
 			path = append(path, t.Name)
 			text.Reset()
 			switch {
-			case len(path) == 2 && t.Name.Space == nsCalendsd && (t.Name.Local == "audience" || t.Name.Local == "allow"):
+			case len(path) == 2 && t.Name.Space == ns && (t.Name.Local == "audience" || t.Name.Local == "allow"):
 			case len(path) == 3 && path[1].Local == "allow" && t.Name == xml.Name{Space: davxml.NSDav, Local: "href"}:
 			case len(path) == 1:
 			default:

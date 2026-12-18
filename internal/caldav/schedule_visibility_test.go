@@ -14,7 +14,7 @@ import (
 	"github.com/migadu/calendsd/internal/dav/mock"
 )
 
-const nsX = "urn:x-calserver"
+const nsX = "urn:calendsd"
 
 func setVisibility(t *testing.T, srv *dav.Server, user, inner string) string {
 	t.Helper()
@@ -129,6 +129,40 @@ func TestFreeBusyVisibilityDomainPlusAllowed(t *testing.T) {
 	}
 }
 
+// For one release the property is still read and set under its old name,
+// urn:x-calserver, with the children in that namespace too, and either name
+// reads what the other set (CALENDSD-NAMES-PLAN §4.3).
+func TestFreeBusyVisibilityLegacyName(t *testing.T) {
+	const old = "urn:x-calserver"
+	owner, backend, _ := availabilityServer("principals/user1")
+	body := davRequest(t, owner, "PROPPATCH", "/calendars/user1/inbox/",
+		`<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:o="`+old+`">`+
+			`<d:set><d:prop><o:free-busy-visibility><o:audience>nobody</o:audience></o:free-busy-visibility></d:prop></d:set></d:propertyupdate>`).Body.String()
+	if strings.Contains(body, "403") {
+		t.Fatalf("PROPPATCH under the old name rejected:\n%s", body)
+	}
+	if !backend.Visibilities["principals/user1"].Hidden {
+		t.Fatalf("PROPPATCH under the old name stored %+v", backend.Visibilities["principals/user1"])
+	}
+	if body := propfindVisibility(t, owner, "user1"); !strings.Contains(body, `<audience xmlns="urn:calendsd">nobody</audience>`) {
+		t.Errorf("the new name does not read the setting in its own namespace:\n%s", body)
+	}
+	body = davRequest(t, owner, "PROPFIND", "/calendars/user1/inbox/",
+		`<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:o="`+old+`"><d:prop><o:free-busy-visibility/></d:prop></d:propfind>`,
+		"Depth", "0").Body.String()
+	if !strings.Contains(body, `<audience xmlns="`+old+`">nobody</audience>`) || strings.Contains(body, "urn:calendsd") {
+		t.Errorf("the old name does not read the setting in the old namespace:\n%s", body)
+	}
+
+	// Children in the other namespace are refused, as any unknown element.
+	body = davRequest(t, owner, "PROPPATCH", "/calendars/user1/inbox/",
+		`<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:o="`+old+`" xmlns:x="`+nsX+`">`+
+			`<d:set><d:prop><o:free-busy-visibility><x:audience>domain</x:audience></o:free-busy-visibility></d:prop></d:set></d:propertyupdate>`).Body.String()
+	if !strings.Contains(body, "403") || !backend.Visibilities["principals/user1"].Hidden {
+		t.Errorf("mixed namespaces accepted:\n%s", body)
+	}
+}
+
 func TestFreeBusyVisibilityRejects(t *testing.T) {
 	for name, inner := range map[string]string{
 		"unknown audience": `<x:audience>everyone</x:audience>`,
@@ -185,7 +219,7 @@ func (failingPolicy) FreeBusyVisibility(context.Context, string) (acl.FreeBusyVi
 
 // A setting that cannot be read hides free-busy rather than widening it.
 func TestFreeBusyVisibilityFailsClosed(t *testing.T) {
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user2@example.org"}},
@@ -212,7 +246,7 @@ func TestFreeBusyVisibilityFailsClosed(t *testing.T) {
 // principals/p0..pN-1 for the allowed-list limit.
 func groupServer(t *testing.T, loggedIn string, fillers int, visibility map[string]acl.FreeBusyVisibility) *dav.Server {
 	t.Helper()
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	list := []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user2@example.org"}},

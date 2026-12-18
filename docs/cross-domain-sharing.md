@@ -524,7 +524,8 @@ Where the code is:
   `cmd/calendsd/main.go` whenever there is a database.
 - Notification: every invite notification now carries the owner's primary
   address as the organizer's common name and the calendar's name as
-  `{urn:x-calserver}calendar-name`, also for shares inside a domain.
+  `{urn:calendsd}calendar-name` (`urn:x-calserver` before
+  docs/design/CALENDSD-NAMES-PLAN.md §4), also for shares inside a domain.
 - Email: `ShareMailer.frameInvitation` (`internal/caldav/share_notify.go`).
 - calclient: `?invites=1` (`router.js`, `main.js`), the dialog wording, the
   "invited" roster label and the calendar name on the invitation card.
