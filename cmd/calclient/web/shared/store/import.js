@@ -8,7 +8,7 @@ import * as ical from '../ical.js';
 import { state, emit } from './core.js';
 import { putObject } from './objects.js';
 import { eventHref, refreshEvents } from './events.js';
-import { loadContacts, putContact, normalizeUID } from './contacts.js';
+import { loadContacts, putContact, normalizeUID, contactFromCard } from './contacts.js';
 import { loadQuota } from './quota.js';
 
 // The AbortController for the running job, so cancelImport can stop the loop
@@ -86,14 +86,12 @@ export async function startImport(file) {
       const uid = ical.propValue(card, 'UID') || crypto.randomUUID();
       if (existing.has(normalizeUID(uid))) { job.skipped++; tick(); continue; }
       try {
-        const fn = ical.icalUnescape(ical.propValue(card, 'FN')) || 'Imported contact';
-        await putContact({
-          uid, fn,
-          emails: card.props.filter(x => x.name === 'EMAIL').map(p => ({ value: p.value, type: '' })),
-          tels: card.props.filter(x => x.name === 'TEL').map(p => ({ value: p.value, type: '' })),
-          org: ical.icalUnescape(ical.propValue(card, 'ORG')),
-          preserve: card.props.filter(p => !ical.MANAGED_VCARD.has(p.name)).map(ical.vcardLine),
-        });
+        // The card read the way a stored one is, so every modeled property
+        // (N, TITLE, ADR, URL, BDAY, NOTE, the email and phone types) is
+        // written too, not only the few the import used to pick out.
+        const model = contactFromCard(card);
+        const fn = model.fn || (model.first || model.last ? '' : 'Imported contact');
+        await putContact({ ...model, uid, fn });
         existing.add(normalizeUID(uid));
         job.added++;
       } catch (e) { job.failed++; if (e.quota === 'full') full = e; }
