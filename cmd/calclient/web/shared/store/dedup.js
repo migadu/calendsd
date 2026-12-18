@@ -224,6 +224,44 @@ export function mergePreview(cluster, survivorHref) {
   };
 }
 
+// ---- re-import ------------------------------------------------------------
+
+// importFill is what importing a card adds to the stored contact with the same
+// UID: the fields the stored card leaves empty, filled from the imported one,
+// and the emails, phones and pass-through properties it does not have yet. A
+// value the two disagree on keeps the stored one: the contact may have been
+// edited since the file was made, here or on another device, and the file is
+// the older copy. A second postal address is not added: the editor models one,
+// so it would be dropped again on the next save and re-added by every import.
+// Returns the contact to write, or null when the file adds nothing.
+export function importFill(stored, imported) {
+  const s = field => (stored[field] || '').trim();
+  const out = { ...stored };
+  let adds = false;
+  for (const field of ['org', 'title', 'url', 'bday', 'note']) {
+    const value = (imported[field] || '').trim();
+    if (!s(field) && value) { out[field] = value; adds = true; }
+  }
+  if (!s('first') && !s('last') && ((imported.first || '').trim() || (imported.last || '').trim())) {
+    out.first = imported.first || '';
+    out.last = imported.last || '';
+    adds = true;
+  }
+  if (!s('fn') && (imported.fn || '').trim()) { out.fn = imported.fn; adds = true; }
+  if (!adrFilled(stored.adr) && adrFilled(imported.adr)) { out.adr = imported.adr; adds = true; }
+  // Each list grows only by values the stored card lacks; the stored card's
+  // own entries are counted the same way, so a duplicate it already holds is
+  // not mistaken for an addition.
+  const grows = (merged, own) => merged.length > own.length;
+  const emails = unionMulti([stored, imported], 'emails', normEmail);
+  if (grows(emails, unionMulti([stored], 'emails', normEmail))) { out.emails = emails; adds = true; }
+  const tels = unionMulti([stored, imported], 'tels', telKey);
+  if (grows(tels, unionMulti([stored], 'tels', telKey))) { out.tels = tels; adds = true; }
+  const preserve = mergePreserve(stored, [imported], []);
+  if (grows(preserve, mergePreserve(stored, [], []))) { out.preserve = preserve; adds = true; }
+  return adds ? out : null;
+}
+
 // ---- group membership -----------------------------------------------------
 
 // normalizeMemberUid strips the urn:uuid: prefix Apple puts on group member
