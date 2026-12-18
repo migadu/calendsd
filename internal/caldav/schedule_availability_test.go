@@ -26,7 +26,7 @@ const workingHours = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" 
 // properties go to an in-memory store, so all-or-nothing PROPPATCH can be
 // observed.
 func availabilityServer(loggedIn string) (*dav.Server, *caldav.MockSchedulingBackend, *mock.MemoryPropStorage) {
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user2@example.org"}},

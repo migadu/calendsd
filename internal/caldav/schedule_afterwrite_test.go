@@ -48,7 +48,7 @@ func (m *recordingUserMailer) SendAs(_, _, _ string, _ []string, _ []byte) error
 // not_authorized_sender refusal — even though the request principal is the
 // human whose PUT triggered it.
 func TestAfterWriteFlushesResourceReplyViaRelay(t *testing.T) {
-	email := xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}
+	email := xml.Name{Space: davxml.NSCalendsd, Local: "email-address"}
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/alice", Props: map[xml.Name]any{email: "alice@example.org"}},
 		{URI: "principals/room1", Props: map[xml.Name]any{email: "room1@example.org"}},

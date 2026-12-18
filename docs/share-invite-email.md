@@ -91,7 +91,7 @@ recipient's domain operator chooses the policy), cached with the same TTL
 wrapper. On DB errors, skip email and record `policy_error`; the share still
 succeeds. With no DB (in-memory server) the feature is off.
 
-Resolve the mailbox from the principal's `{http://sabredav.org/ns}email-address`
+Resolve the mailbox from the principal's `{urn:calendsd}email-address`
 property (`principals.email` in Postgres), validate it as a single mailbox,
 and lowercase its domain for policy lookup. Use that same mailbox for the SMTP
 recipient and `To` header. Do not send to the submitted href or infer an

@@ -18,20 +18,20 @@ func TestWriteErrorBody(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.WriteError(rec, &Error{
 		Status:       http.StatusForbidden,
-		Exception:    `Sabre\DAV\Exception\Forbidden`,
+		Exception:    "Forbidden",
 		Message:      `a <b> & "c" ]]>`,
 		Precondition: []xml.Name{{Space: "urn:ietf:params:xml:ns:caldav", Local: "valid-calendar-data"}},
 	})
 	var doc struct {
 		XMLName      xml.Name  `xml:"DAV: error"`
 		Precondition *struct{} `xml:"urn:ietf:params:xml:ns:caldav valid-calendar-data"`
-		Exception    string    `xml:"http://sabredav.org/ns exception"`
-		Message      string    `xml:"http://sabredav.org/ns message"`
+		Exception    string    `xml:"urn:calendsd exception"`
+		Message      string    `xml:"urn:calendsd message"`
 	}
 	if err := xml.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
 		t.Fatalf("error body is not XML: %v\n%s", err, rec.Body.String())
 	}
-	if doc.Precondition == nil || doc.Exception != `Sabre\DAV\Exception\Forbidden` || doc.Message != `a <b> & "c" ]]>` {
+	if doc.Precondition == nil || doc.Exception != "Forbidden" || doc.Message != `a <b> & "c" ]]>` {
 		t.Errorf("error body = %+v:\n%s", doc, rec.Body.String())
 	}
 }

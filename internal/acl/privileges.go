@@ -295,7 +295,7 @@ func (p *Plugin) sameDomainPrincipals(ctx context.Context, principals []string) 
 }
 
 // principalEmailDomain returns the lowercased domain of a principal's
-// {sabredav}email-address property, or "" when there is none or it could
+// {urn:calendsd}email-address property, or "" when there is none or it could
 // not be read (see PrincipalEmailDomain for the lookup that tells the two
 // apart).
 func (p *Plugin) principalEmailDomain(ctx context.Context, principalPath string) string {
@@ -338,7 +338,7 @@ func (p *Plugin) CheckPrivileges(ctx context.Context, path string, privileges ..
 	}
 	return &dav.Error{
 		Status:    http.StatusForbidden,
-		Exception: `Sabre\DAVACL\Exception\NeedPrivileges`,
+		Exception: "NeedPrivileges",
 		Message:   "User did not have the required privileges (" + strings.Join(failed, ", ") + ") for path \"" + path + "\"",
 	}
 }

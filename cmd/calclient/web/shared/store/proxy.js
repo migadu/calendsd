@@ -74,12 +74,15 @@ export async function revokeDelegate(access, principalHref) {
 // email} or null.
 export async function resolvePrincipal(email) {
   const needle = email.trim().toLowerCase();
-  // Match on {s}email-address — the searchable index the server exposes
+  // Match on {cd}email-address — the searchable index the server exposes
   // (calendar-user-address-set is not searchable). The search returns the
   // principal href even when reading its props is forbidden; the server scopes
-  // results to our own email domain.
-  const body = dav.xmlDoc('d:principal-property-search', '', dav.xml`
-    <d:property-search><d:prop><s:email-address/></d:prop><d:match>${needle}</d:match></d:property-search>
+  // results to our own email domain. An older server knows the property as
+  // {s}email-address, so name both under anyof: a property the server does not
+  // know adds nothing there, while under the default allof it would match
+  // nobody.
+  const body = dav.xmlDoc('d:principal-property-search', 'test="anyof"', dav.xml`
+    <d:property-search><d:prop><cd:email-address/><s:email-address/></d:prop><d:match>${needle}</d:match></d:property-search>
     <d:prop><d:displayname/></d:prop>`);
   const r = await dav.report('/principals/', body, '0');
   if (r.status !== 207) return null;

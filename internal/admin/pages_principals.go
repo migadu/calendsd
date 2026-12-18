@@ -10,6 +10,7 @@ import (
 
 	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/auth"
+	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/quota"
 	"github.com/migadu/calendsd/internal/storage"
 )
@@ -73,7 +74,7 @@ func PrincipalRows(principals []acl.Principal, diags *storage.AdminAuthDiagnosti
 		rows = append(rows, PrincipalRow{
 			URI:         p.URI,
 			DisplayName: propString(p.Props, "DAV:", "displayname"),
-			Email:       propString(p.Props, "http://sabredav.org/ns", "email-address"),
+			Email:       propString(p.Props, davxml.NSCalendsd, "email-address"),
 			HasUser:     !noUser[p.URI],
 		})
 	}
@@ -207,7 +208,7 @@ func (a *App) principalData(r *http.Request) (any, error) {
 	d := &PrincipalDetail{
 		URI:         p.URI,
 		DisplayName: propString(p.Props, "DAV:", "displayname"),
-		Email:       propString(p.Props, "http://sabredav.org/ns", "email-address"),
+		Email:       propString(p.Props, davxml.NSCalendsd, "email-address"),
 	}
 	if d.User, err = a.Store.UserForPrincipal(r.Context(), path); err != nil {
 		return nil, err

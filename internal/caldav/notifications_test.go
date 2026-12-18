@@ -28,7 +28,7 @@ func sharedSharing() (backend *caldav.MockSharingBackend, servers map[string]*da
 // prefix).
 func sharedSharingBase(base string) (backend *caldav.MockSharingBackend, servers map[string]*dav.Server) {
 	dn := xmlNM{Space: "DAV:", Local: "displayname"}
-	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xmlNM{Space: "urn:calendsd", Local: "email-address"}
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{dn: "User One", email: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{dn: "User Two", email: "user2@example.org"}},
@@ -166,7 +166,7 @@ func TestShareNotificationsFollowCommittedResult(t *testing.T) {
 // TestShareNotificationClock: the invite's DTSTAMP comes from the plugin's
 // clock; a client cannot choose it with a request header.
 func TestShareNotificationClock(t *testing.T) {
-	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xmlNM{Space: "urn:calendsd", Local: "email-address"}
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{email: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{email: "user2@example.org"}},
@@ -222,7 +222,7 @@ func (b *resolvingPrincipals) PrincipalByAddress(ctx context.Context, prefix, ad
 // TestShareResolvesThroughAddressResolver: a principal backend with an
 // address lookup resolves sharees without listing every principal.
 func TestShareResolvesThroughAddressResolver(t *testing.T) {
-	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xmlNM{Space: "urn:calendsd", Local: "email-address"}
 	principals := &resolvingPrincipals{MemoryBackend: &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{email: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{email: "user2@example.org"}},

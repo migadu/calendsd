@@ -338,6 +338,27 @@ func TestGetHeadSetNoCacheOnObjects(t *testing.T) {
 	}
 }
 
+// HEAD on a node GET cannot serve (here a collection, without the browser
+// plugin) answers an empty 200 rather than GET's 501, for clients that probe
+// with HEAD, and names the real status in X-Calendsd-Real-Status.
+func TestHeadWithoutGetHandler(t *testing.T) {
+	s := NewServer("/", newMemColl("root", newMemColl("cal")))
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("HEAD", "/cal/", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Calendsd-Real-Status") != "501" {
+		t.Errorf("HEAD = %d, X-Calendsd-Real-Status %q; want 200 and 501", rec.Code, rec.Header().Get("X-Calendsd-Real-Status"))
+	}
+	if rec.Header().Get("X-Sabre-Real-Status") != "" {
+		t.Error("HEAD still sends X-Sabre-Real-Status")
+	}
+
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/cal/", nil))
+	if rec.Code != http.StatusNotImplemented {
+		t.Errorf("GET = %d, want 501", rec.Code)
+	}
+}
+
 // Bug: core.go's getcontentlength handler serializes file.Size() verbatim, so
 // unknown-size files (-1, treated as unknown by GET) report "-1"; sabre reports
 // the property as 404 instead.

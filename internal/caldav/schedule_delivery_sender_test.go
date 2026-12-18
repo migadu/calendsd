@@ -19,7 +19,7 @@ import (
 )
 
 func TestDeliveryHoldsPayloadToItsSender(t *testing.T) {
-	email := xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}
+	email := xml.Name{Space: davxml.NSCalendsd, Local: "email-address"}
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xml.Name]any{email: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xml.Name]any{email: "user2@example.org"}},

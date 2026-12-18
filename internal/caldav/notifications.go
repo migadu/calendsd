@@ -31,7 +31,7 @@ type InviteNotification struct {
 	OrganizerName string
 	// CalendarName is the owner's name for the shared calendar when the
 	// invitation was made, capped; "" when it has none. Served as
-	// {urn:x-calserver}calendar-name, since a sharee in another domain cannot
+	// {urn:calendsd}calendar-name, since a sharee in another domain cannot
 	// read the calendar before accepting.
 	CalendarName string
 	// Access is AccessRead or AccessReadWrite.
@@ -178,7 +178,7 @@ type inviteNotificationXML struct {
 	Summary string         `xml:"http://calendarserver.org/ns/ summary,omitempty"`
 	Access  shareAccessXML `xml:"http://calendarserver.org/ns/ access"`
 	// CalendarName is an extension element, in the server's own namespace.
-	CalendarName string `xml:"urn:x-calserver calendar-name,omitempty"`
+	CalendarName string `xml:"urn:calendsd calendar-name,omitempty"`
 	Organizer    struct {
 		Href       string `xml:"DAV: href"`
 		CommonName string `xml:"http://calendarserver.org/ns/ common-name,omitempty"`

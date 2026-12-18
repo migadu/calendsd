@@ -11,13 +11,14 @@ import (
 )
 
 // Error is a protocol error carrying the HTTP status and an exception
-// identity. Error bodies are {DAV:}error documents with a
-// {http://sabredav.org/ns}exception class name, as sabre/dav sent them;
-// clients (and the corpus) can observe those names, so they are kept.
+// identity. Error bodies are {DAV:}error documents with an
+// {urn:calendsd}exception name. The names are those of sabre/dav's
+// exception classes without the PHP namespace (NotFound, NeedPrivileges),
+// so the corpus can still compare them with sabre's; clients go by the
+// status and the precondition elements, not the name.
 type Error struct {
 	Status int
-	// Exception is the class name sent as {http://sabredav.org/ns}exception,
-	// e.g. "Sabre\DAV\Exception\NotFound".
+	// Exception is the name sent as {urn:calendsd}exception, e.g. "NotFound".
 	Exception string
 	Message   string
 	// Precondition names protocol precondition/postcondition elements
@@ -51,7 +52,7 @@ func (e *Error) Error() string {
 func davError(status int, exception, format string, args ...any) *Error {
 	return &Error{
 		Status:    status,
-		Exception: `Sabre\DAV\Exception\` + exception,
+		Exception: exception,
 		Message:   fmt.Sprintf(format, args...),
 	}
 }
@@ -74,7 +75,7 @@ func Found(err error) (bool, error) {
 	return false, err
 }
 
-// The constructors below pair each status with its sabre/dav exception name.
+// The constructors below pair each status with its exception name.
 
 func ErrNotFound(format string, args ...any) *Error {
 	return davError(http.StatusNotFound, "NotFound", format, args...)

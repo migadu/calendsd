@@ -17,7 +17,7 @@ func TestSearchPrincipalsScoped(t *testing.T) {
 	db := storagetest.NewDB(t, "calserver_b_principals_search")
 	mustExec(t, db, domainCorpus)
 	principals := &storage.Principals{DB: db}
-	email := xml.Name{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xml.Name{Space: "urn:calendsd", Local: "email-address"}
 	name := xml.Name{Space: "DAV:", Local: "displayname"}
 	search := func(scope dav.ChildScope, match map[xml.Name]string, test string, limit int) []string {
 		t.Helper()

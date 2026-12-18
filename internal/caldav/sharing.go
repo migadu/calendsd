@@ -449,7 +449,6 @@ func (p *SharingPlugin) shareRequest(w http.ResponseWriter, r *http.Request, cal
 			})
 		}
 	}
-	w.Header().Set("X-Sabre-Status", "everything-went-well")
 	w.WriteHeader(http.StatusOK)
 	return nil
 }
@@ -686,7 +685,6 @@ func (p *SharingPlugin) inviteReply(w http.ResponseWriter, r *http.Request, path
 	if err != nil {
 		return err
 	}
-	w.Header().Set("X-Sabre-Status", "everything-went-well")
 	if url != "" {
 		// The returned href resolves relative to the request URL, so a home
 		// at /calendars/user1 yields /calendars/<returned-path>. The request path
@@ -722,7 +720,6 @@ func (p *SharingPlugin) publish(w http.ResponseWriter, r *http.Request, path str
 	if err := publisher.SetPublishStatus(r.Context(), calNode.Info.ID, value); err != nil {
 		return true, err
 	}
-	w.Header().Set("X-Sabre-Status", "everything-went-well")
 	if value {
 		// iCloud sends back the 202, so we do too.
 		w.WriteHeader(http.StatusAccepted)

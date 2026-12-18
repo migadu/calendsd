@@ -11,12 +11,12 @@ const { NS, key } = dav;
 // The property set every calendar listing (mine or a delegated home) asks for.
 const CAL_PROPS = [
   'd:resourcetype', 'd:displayname', 'a:calendar-color', 'a:calendar-order', 'c:calendar-description',
-  'cs:getctag', 's:read-only', 'c:supported-calendar-component-set', 'c:schedule-calendar-transp',
+  'cs:getctag', 'cd:read-only', 's:read-only', 'c:supported-calendar-component-set', 'c:schedule-calendar-transp',
 ];
 
 // mapCalendar turns one PROPFIND response into a calendar model; `extra` layers
 // on delegation fields (delegatedFrom, a forced readOnly).
-function mapCalendar(x, extra = {}) {
+export function mapCalendar(x, extra = {}) {
   const comps = compNames(x.props.get(key(NS.c, 'supported-calendar-component-set')));
   return {
     href: x.href,
@@ -27,9 +27,10 @@ function mapCalendar(x, extra = {}) {
     order: parseInt(x.props.get(key(NS.a, 'calendar-order'))?.textContent ?? '', 10),
     description: x.props.get(key(NS.c, 'calendar-description'))?.textContent ?? '',
     ctag: x.props.get(key(NS.cs, 'getctag'))?.textContent ?? '',
-    // The server marks a calendar shared to us read-only ({s}read-only = "1"); the
-    // server sends no such property on our own calendars, so absent = writable.
-    readOnly: truthyProp(x.props.get(key(NS.s, 'read-only'))),
+    // The server marks a calendar shared to us read-only ({cd}read-only = "1",
+    // {s}read-only on an older server); it sends no such property on our own
+    // calendars, so absent = writable.
+    readOnly: truthyProp(x.props.get(key(NS.cd, 'read-only'))) || truthyProp(x.props.get(key(NS.s, 'read-only'))),
     // A task/journal-only collection can't hold VEVENTs; an absent set means
     // "all component types" per RFC 4791, so treat empty as event-capable
     // (and likewise task-capable).
@@ -130,8 +131,7 @@ function compNames(el) {
     .map(c => c.getAttribute('name')).filter(Boolean);
 }
 
-// truthyProp reads the "1"/"0" boolean-ish marker properties in the {s}
-// namespace.
+// truthyProp reads a "1"/"0" boolean-ish marker property.
 function truthyProp(el) {
   if (!el) return false;
   const v = el.textContent.trim();

@@ -34,7 +34,7 @@ var scopeCorpus = []acl.Principal{
 }
 
 func emailProps(address string) map[xml.Name]any {
-	return map[xml.Name]any{{Space: davxml.NSSabreDAV, Local: "email-address"}: address}
+	return map[xml.Name]any{{Space: davxml.NSCalendsd, Local: "email-address"}: address}
 }
 
 // unscoped hides a root's ChildrenScoped, so the server lists everything and

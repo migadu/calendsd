@@ -131,7 +131,7 @@ func TestReadOnlyShareeExportIsRedacted(t *testing.T) {
 	id := caldav.CalendarID{Calendar: "1", Instance: "2"}
 	backend.Calendars = []caldav.CalendarInfo{{
 		ID: id, URI: "shared", PrincipalURI: "principals/user2", ShareAccess: caldav.AccessRead,
-		Props: map[xml.Name]any{{Space: "http://sabredav.org/ns", Local: "read-only"}: "1"},
+		Props: map[xml.Name]any{{Space: "urn:calendsd", Local: "read-only"}: "1"},
 	}}
 	backend.Objects = map[caldav.CalendarID]map[string]*caldav.ObjectInfo{
 		id: {"therapy.ics": &caldav.ObjectInfo{URI: "therapy.ics", CalendarData: []byte(

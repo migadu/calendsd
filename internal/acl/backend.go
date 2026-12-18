@@ -16,7 +16,7 @@ import (
 type Principal struct {
 	// URI is the principal path, e.g. "principals/admin".
 	URI string
-	// Props carries principal properties ({DAV:}displayname, the sabredav
+	// Props carries principal properties ({DAV:}displayname, the calendsd
 	// email-address extension, ...).
 	Props map[xml.Name]any
 }
@@ -91,9 +91,9 @@ func EmailDomain(email string) string {
 	return ""
 }
 
-// principalEmail returns a principal's {sabredav}email-address, or "".
+// principalEmail returns a principal's {urn:calendsd}email-address, or "".
 func principalEmail(p Principal) string {
-	email, _ := p.Props[xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}].(string)
+	email, _ := p.Props[davxml.PropEmailAddress].(string)
 	return email
 }
 

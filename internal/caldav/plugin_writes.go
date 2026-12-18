@@ -349,12 +349,12 @@ func invalidCalendarData(format string, args ...any) error {
 	return e
 }
 
-// invalidComponentType is a 403 carrying sabre/dav's InvalidComponentType
-// exception name, which clients see in the error body.
+// invalidComponentType is a 403 carrying the InvalidComponentType exception
+// name, which clients see in the error body.
 func invalidComponentType(msg string) error {
 	return &dav.Error{
 		Status:    http.StatusForbidden,
-		Exception: `Sabre\CalDAV\Exception\InvalidComponentType`,
+		Exception: "InvalidComponentType",
 		Message:   msg,
 	}
 }

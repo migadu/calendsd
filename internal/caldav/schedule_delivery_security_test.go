@@ -33,7 +33,7 @@ const sharerEvent = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" +
 // deliveryServer: user1 (attacker/organizer), user2 (victim) with an own
 // event, user3 whose calendar user2 can read through a shared instance.
 func deliveryServer(loggedIn string) (*dav.Server, *caldav.MockSchedulingBackend) {
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user2@example.org"}},

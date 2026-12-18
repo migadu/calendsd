@@ -35,7 +35,7 @@ func TestQuotaErrorIs507WithPrecondition(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<quota-not-exceeded xmlns="DAV:">`,
-		`Sabre\DAV\Exception\InsufficientStorage`,
+		`<exception xmlns="urn:calendsd">InsufficientStorage</exception>`,
 		"Delete events or contacts to free space.",
 	} {
 		if !strings.Contains(body, want) {

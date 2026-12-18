@@ -323,10 +323,17 @@ func TestQuotaProperties(t *testing.T) {
 	// The limit is served next to them when asked for, so a client can
 	// still show it once nothing is available.
 	stated := davAs(t, f.db, limits, qAlice, "PROPFIND", "/calendars/alice/",
-		`<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:q="urn:x-calserver"><d:prop><q:quota-limit-bytes/></d:prop></d:propfind>`,
+		`<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:q="urn:calendsd"><d:prop><q:quota-limit-bytes/></d:prop></d:propfind>`,
 		"Depth", "0", "Content-Type", "application/xml")
 	if !regexp.MustCompile(`quota-limit-bytes[^>]*>5000<`).MatchString(stated.Body.String()) {
 		t.Errorf("alice's limit was not served as 5000:\n%s", stated.Body.String())
+	}
+	// Not under the name it had before urn:calendsd.
+	old := davAs(t, f.db, limits, qAlice, "PROPFIND", "/calendars/alice/",
+		`<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:q="urn:x-calserver"><d:prop><q:quota-limit-bytes/></d:prop></d:propfind>`,
+		"Depth", "0", "Content-Type", "application/xml")
+	if strings.Contains(old.Body.String(), ">5000<") || !strings.Contains(old.Body.String(), "404") {
+		t.Errorf("the limit is still served under urn:x-calserver:\n%s", old.Body.String())
 	}
 	// Bob: his own 300 on his home and his calendar; nothing on the
 	// calendar alice shares with him, which counts for her.

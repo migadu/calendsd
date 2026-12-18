@@ -20,7 +20,7 @@ import (
 //	user3@b.example                    — foreign domain
 //	admin (no email)                   — bypasses domain scoping
 func enumServer(authAs string) *dav.Server {
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	email := func(a string) map[xml.Name]any {
 		return map[xml.Name]any{
 			{Space: sd, Local: "email-address"}:         a,

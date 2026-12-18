@@ -56,7 +56,7 @@ func TestExpandPropertyTotalLimit(t *testing.T) {
 // A directory search returns at most a page of the requester's own domain,
 // however broad the search string.
 func TestPrincipalSearchIsBounded(t *testing.T) {
-	email := xmlName{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xmlName{Space: "urn:calendsd", Local: "email-address"}
 	backend := &acl.MemoryBackend{}
 	for i := 0; i < 300; i++ {
 		backend.Principals = append(backend.Principals, acl.Principal{
@@ -74,7 +74,7 @@ func TestPrincipalSearchIsBounded(t *testing.T) {
 	srv.AddPlugin(&acl.Plugin{AdminPrincipals: []string{"principals/admin"}})
 
 	w := report(t, srv, "/principals/", `<?xml version="1.0"?>
-<d:principal-property-search xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns">
+<d:principal-property-search xmlns:d="DAV:" xmlns:s="urn:calendsd">
   <d:property-search><d:prop><s:email-address/></d:prop><d:match></d:match></d:property-search>
   <d:prop><d:displayname/></d:prop>
 </d:principal-property-search>`)

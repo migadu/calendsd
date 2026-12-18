@@ -143,11 +143,11 @@ func principalEmail(ctx context.Context, node dav.Node) string {
 	if !ok {
 		return ""
 	}
-	props, err := pn.Props(ctx, []xml.Name{{Space: davxml.NSSabreDAV, Local: "email-address"}})
+	props, err := pn.Props(ctx, []xml.Name{davxml.PropEmailAddress})
 	if err != nil {
 		return ""
 	}
-	if v, ok := props[xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}].(string); ok {
+	if v, ok := props[davxml.PropEmailAddress].(string); ok {
 		return v
 	}
 	return ""

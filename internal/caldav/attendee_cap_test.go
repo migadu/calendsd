@@ -67,7 +67,7 @@ func manyAttendeesICS(uid string, n int) string {
 const testAttendeeCap = 5
 
 func attendeeCapServer(seed map[string]string) (*dav.Server, *caldav.MockSchedulingBackend, *recordingDeliverer) {
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user1@example.org"}},
 	}}

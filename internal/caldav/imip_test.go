@@ -32,7 +32,7 @@ func (m *spyMailer) Send(from string, to []string, msg []byte) error {
 func TestIMipDeliversToExternalAttendee(t *testing.T) {
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{
-			{Space: "http://sabredav.org/ns", Local: "email-address"}: "user1@example.org",
+			{Space: "urn:calendsd", Local: "email-address"}: "user1@example.org",
 		}},
 	}}
 	backend := &caldav.MockSchedulingBackend{}
@@ -92,7 +92,7 @@ func TestIMipDeliversToExternalAttendee(t *testing.T) {
 func TestIMipSendAsOrganizer(t *testing.T) {
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{
-			{Space: "http://sabredav.org/ns", Local: "email-address"}: "user1@example.org",
+			{Space: "urn:calendsd", Local: "email-address"}: "user1@example.org",
 		}},
 	}}
 	backend := &caldav.MockSchedulingBackend{}

@@ -238,7 +238,7 @@ func TestDeliverAsUserNoCredential(t *testing.T) {
 func submissionServer(sub caldav.UserMailer, relay caldav.Mailer) *dav.Server {
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{
-			{Space: "http://sabredav.org/ns", Local: "email-address"}: "user1@example.org",
+			{Space: "urn:calendsd", Local: "email-address"}: "user1@example.org",
 		}},
 	}}
 	backend := &caldav.MockSchedulingBackend{}
@@ -272,7 +272,7 @@ func submissionServer(sub caldav.UserMailer, relay caldav.Mailer) *dav.Server {
 func queuedSubmissionServer(sub caldav.UserMailer, dq caldav.DurableQueue) (*dav.Server, *caldav.MockSchedulingBackend, *caldav.IMipPlugin) {
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{
-			{Space: "http://sabredav.org/ns", Local: "email-address"}: "user1@example.org",
+			{Space: "urn:calendsd", Local: "email-address"}: "user1@example.org",
 		}},
 	}}
 	backend := &caldav.MockSchedulingBackend{}

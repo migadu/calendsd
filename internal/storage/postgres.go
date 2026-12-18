@@ -156,11 +156,11 @@ SELECT calendarinstances.id as id, displayname, description, timezone,
 			token = strconv.FormatInt(synctoken.Int64, 10)
 		}
 		info.Props[xml.Name{Space: davxml.NSCalendarServer, Local: "getctag"}] = syncTokenPrefix + token
-		info.Props[xml.Name{Space: davxml.NSSabreDAV, Local: "sync-token"}] = token
-		// Sharee views carry the {sabredav}read-only marker; the calendar ACLs
+		info.SyncToken = token
+		// Sharee views carry the {urn:calendsd}read-only marker; the calendar ACLs
 		// drop write privileges from it.
 		if access == caldav.AccessRead {
-			info.Props[xml.Name{Space: davxml.NSSabreDAV, Local: "read-only"}] = "1"
+			info.Props[davxml.PropReadOnly] = "1"
 		}
 		info.Props[xml.Name{Space: davxml.NSCalDAV, Local: "supported-calendar-component-set"}] = componentSetValue(components.String)
 		transp := "opaque"

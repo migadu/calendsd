@@ -34,7 +34,7 @@ type ACE struct {
 // node owner's email-address domain. A principal without an email address
 // never matches (and never grants), so the ACE fails closed on principals
 // like proxy sub-principals that carry no address.
-const SameDomain = "{urn:x-calserver}same-domain"
+const SameDomain = "{" + davxml.NSCalendsd + "}same-domain"
 
 // FreeBusyAudience is a calendsd extension pseudo-principal for
 // read-free-busy: it matches whoever the node owner's free-busy visibility
@@ -42,7 +42,7 @@ const SameDomain = "{urn:x-calserver}same-domain"
 // Allowed list (directly or through a group), and, unless the owner chose
 // "nobody", the SameDomain audience. Without a FreeBusyPolicy it is exactly
 // SameDomain.
-const FreeBusyAudience = "{urn:x-calserver}free-busy-audience"
+const FreeBusyAudience = "{" + davxml.NSCalendsd + "}free-busy-audience"
 
 // FreeBusyVisibility is one owner's free-busy setting. The zero value is the
 // default: the owner's mail domain, nobody extra.
@@ -99,7 +99,7 @@ func (p *PrincipalNode) AlternateURISet() []string {
 	if v, ok := p.principal.Props[xml.Name{Space: davxml.NSDav, Local: "alternate-URI-set"}].([]string); ok {
 		out = append(out, v...)
 	}
-	if email, ok := p.principal.Props[xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}].(string); ok {
+	if email, ok := p.principal.Props[davxml.PropEmailAddress].(string); ok {
 		out = append(out, "mailto:"+email)
 	}
 	return out

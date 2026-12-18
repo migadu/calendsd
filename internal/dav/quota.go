@@ -83,4 +83,4 @@ func HandleQuotaProps(pf *PropFind, q *quota.Enforcer, owner string) {
 
 // QuotaLimitName is the calendsd extension property carrying a user's
 // storage limit in bytes, next to the RFC 4331 pair.
-var QuotaLimitName = xml.Name{Space: "urn:x-calserver", Local: "quota-limit-bytes"}
+var QuotaLimitName = xml.Name{Space: davxml.NSCalendsd, Local: "quota-limit-bytes"}

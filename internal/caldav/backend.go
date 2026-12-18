@@ -33,8 +33,12 @@ type CalendarInfo struct {
 	URI string
 	// PrincipalURI owns the calendar.
 	PrincipalURI string
-	// Props holds calendar properties in clark-name keys.
+	// Props holds calendar properties in clark-name keys. Every entry is
+	// served as a property.
 	Props map[xml.Name]any
+	// SyncToken is the current sync token (RFC 6578), served as
+	// {DAV:}sync-token; "" when the calendar has none.
+	SyncToken string
 	// ShareAccess is the sharing access level of this calendar view
 	// (AccessNotShared/AccessSharedOwner for the owner's own view).
 	ShareAccess int

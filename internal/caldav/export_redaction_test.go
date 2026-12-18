@@ -30,7 +30,7 @@ func sharedExportServer(loggedIn string) *dav.Server {
 	backend.Calendars = []caldav.CalendarInfo{
 		{ID: caldav.CalendarID{Calendar: "1"}, URI: "default", PrincipalURI: "principals/user1"},
 		{ID: caldav.CalendarID{Calendar: "2"}, URI: "shared", PrincipalURI: "principals/user2",
-			Props: map[xmlNM]any{{Space: "http://sabredav.org/ns", Local: "read-only"}: "1"}},
+			Props: map[xmlNM]any{{Space: "urn:calendsd", Local: "read-only"}: "1"}},
 	}
 	obj := &caldav.ObjectInfo{URI: "dentist.ics", CalendarData: []byte(privateEvent)}
 	backend.Objects = map[caldav.CalendarID]map[string]*caldav.ObjectInfo{

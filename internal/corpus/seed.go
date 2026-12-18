@@ -280,6 +280,11 @@ func seedPrincipals(raw json.RawMessage) ([]acl.Principal, error) {
 			if err != nil {
 				name = xmlName{Local: k}
 			}
+			// sabre's fixtures carry the address under sabre's name;
+			// calendsd reads it under its own.
+			if name == (xmlName{Space: "http://sabredav.org/ns", Local: "email-address"}) {
+				name = davxml.PropEmailAddress
+			}
 			p.Props[name] = v
 		}
 		out = append(out, p)

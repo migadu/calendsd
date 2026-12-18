@@ -78,7 +78,7 @@ func (p *SchedulePlugin) HandleMethod(w http.ResponseWriter, r *http.Request) (b
 	if componentType == "VFREEBUSY" && methodProp.Value == "REQUEST" {
 		return true, p.freeBusyOutboxRequest(w, r, vcal)
 	}
-	return true, dav.ErrNotImplemented("SabreDAV supports only VFREEBUSY (REQUEST) on this endpoint")
+	return true, dav.ErrNotImplemented("Only VFREEBUSY (REQUEST) is supported on this endpoint")
 }
 
 // freeBusyOutboxRequest answers a free-busy request for each attendee with

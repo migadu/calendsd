@@ -245,8 +245,15 @@ var principalSearchProps = []struct {
 	description string
 }{
 	{xml.Name{Space: davxml.NSDav, Local: "displayname"}, "Display name"},
-	{xml.Name{Space: davxml.NSSabreDAV, Local: "email-address"}, "Email address"},
+	{davxml.PropEmailAddress, "Email address"},
 }
+
+// sabreEmailAddress is the name email-address had before
+// {urn:calendsd}email-address. A principal-property-search still accepts it
+// for one release, for calweb tabs loaded before the rename and clients that
+// copied sabre/dav (docs/design/CALENDSD-NAMES-PLAN.md §3.3). It is not
+// served and not listed in principal-search-property-set.
+var sabreEmailAddress = xml.Name{Space: "http://sabredav.org/ns", Local: "email-address"}
 
 type principalPropertySearchXML struct {
 	XMLName                       xml.Name  `xml:"DAV: principal-property-search"`
@@ -280,7 +287,11 @@ func (p *Plugin) principalPropertySearchReport(body []byte, path string, w http.
 	search := map[xml.Name]string{}
 	for _, ps := range req.PropertySearch {
 		for _, n := range ps.Prop.Names {
-			search[n.XMLName] = ps.Match
+			name := n.XMLName
+			if name == sabreEmailAddress {
+				name = davxml.PropEmailAddress
+			}
+			search[name] = ps.Match
 		}
 	}
 	var props []xml.Name

@@ -18,7 +18,7 @@ import (
 // calendar is marked schedule-calendar-transp:transparent (the "private"
 // toggle), which must exclude it from all free-busy reporting.
 func privateCalServer(loggedIn string, private bool) *dav.Server {
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	props := map[xmlNM]any{}
 	if private {
 		props[xmlNM{Space: davxml.NSCalDAV, Local: "schedule-calendar-transp"}] =

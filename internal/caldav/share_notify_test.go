@@ -39,7 +39,7 @@ func (c *captureNotifier) NotifyShare(_ *http.Request, n caldav.ShareNotice) {
 func shareServer(t *testing.T, notifier caldav.ShareNotifier) *dav.Server {
 	t.Helper()
 	dn := xmlNM{Space: "DAV:", Local: "displayname"}
-	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xmlNM{Space: "urn:calendsd", Local: "email-address"}
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{dn: "User One", email: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{dn: "User Two", email: "user2@example.org"}},
@@ -123,7 +123,7 @@ func TestShareNoticeOnlyForNewLocalShares(t *testing.T) {
 func TestReShareIsNotMailedAgain(t *testing.T) {
 	f := newShareFixture()
 	principals := f.mailer.Principals.(*acl.MemoryBackend)
-	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xmlNM{Space: "urn:calendsd", Local: "email-address"}
 	principals.Principals = append(principals.Principals,
 		acl.Principal{URI: "principals/user1", Props: map[xmlNM]any{email: "user1@example.org"}},
 		acl.Principal{URI: "principals/user2", Props: map[xmlNM]any{email: "user2@example.org"}})
@@ -155,7 +155,7 @@ func TestReShareIsNotMailedAgain(t *testing.T) {
 func TestShareNoticeDailyTotal(t *testing.T) {
 	f := newShareFixture()
 	principals := f.mailer.Principals.(*acl.MemoryBackend)
-	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xmlNM{Space: "urn:calendsd", Local: "email-address"}
 	const n = caldav.MaxSharees + 5
 	for i := 0; i < n; i++ {
 		principals.Principals = append(principals.Principals, acl.Principal{
@@ -248,7 +248,7 @@ type shareFixture struct {
 
 func newShareFixture() *shareFixture {
 	dn := xmlNM{Space: "DAV:", Local: "displayname"}
-	email := xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}
+	email := xmlNM{Space: "urn:calendsd", Local: "email-address"}
 	f := &shareFixture{
 		policy: &fakePolicy{byDomain: map[string]string{"example.org": "email"}},
 		shares: &fakeShares{inst: &caldav.SharedInstance{
@@ -507,7 +507,7 @@ func TestShareWorkerRevalidates(t *testing.T) {
 		{"mailbox changed", func(f *shareFixture) {
 			// PrincipalByPath copies the struct but shares its Props map.
 			p, _ := f.mailer.Principals.PrincipalByPath(t.Context(), "principals/bob")
-			p.Props[xmlNM{Space: "http://sabredav.org/ns", Local: "email-address"}] = "robert@example.org"
+			p.Props[xmlNM{Space: "urn:calendsd", Local: "email-address"}] = "robert@example.org"
 		}, false, "skipped_obsolete"},
 		{"policy turned off", func(f *shareFixture) { f.policy.byDomain = nil }, false, "skipped_policy"},
 		{"share lookup fails", func(f *shareFixture) { f.shares.err = errors.New("db down") }, true, ""},

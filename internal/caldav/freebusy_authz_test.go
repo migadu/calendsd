@@ -16,7 +16,7 @@ import (
 // user3 lives on a foreign domain, and user4 has no email address at all.
 // user1 owns one calendar with one busy slot.
 func freeBusyServer(loggedIn string) *dav.Server {
-	sd := "http://sabredav.org/ns"
+	sd := "urn:calendsd"
 	principals := &acl.MemoryBackend{Principals: []acl.Principal{
 		{URI: "principals/user1", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user1@example.org"}},
 		{URI: "principals/user2", Props: map[xmlNM]any{{Space: sd, Local: "email-address"}: "user2@example.org"}},

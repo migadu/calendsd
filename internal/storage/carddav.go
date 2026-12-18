@@ -60,7 +60,7 @@ func (b *CardDAV) AddressBooksForUser(ctx context.Context, principalURI string) 
 		// An address book's getctag is the bare synctoken, as sabre/dav
 		// served it, unlike CalDAV which prefixes it with the sync-URL.
 		info.Props[xml.Name{Space: davxml.NSCalendarServer, Local: "getctag"}] = token
-		info.Props[xml.Name{Space: davxml.NSSabreDAV, Local: "sync-token"}] = token
+		info.SyncToken = token
 		if displayname.Valid && displayname.String != "" {
 			info.Props[xml.Name{Space: davxml.NSDav, Local: "displayname"}] = displayname.String
 		}
