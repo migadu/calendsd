@@ -166,6 +166,72 @@ test.describe('contacts management', () => {
     await expect(page.locator('#st-import-note')).toContainText('skipped 2 already present');
   });
 
+  test('importing a .vcf keeps the birthday and the other modeled properties', async ({ page, request }) => {
+    await login(page);
+    await page.evaluate(() => { history.pushState({}, '', '/cal/settings'); dispatchEvent(new PopStateEvent('popstate')); });
+    await page.locator('#st-import').waitFor();
+
+    // A vCard 4.0 card as Nextcloud/DAVx5 export it: BDAY in the basic date
+    // form with VALUE=DATE. The import used to write only FN, EMAIL, TEL and
+    // ORG, so BDAY, N, TITLE, ADR, URL and NOTE were dropped.
+    const uid = `${TAG}-bday`;
+    const vcf = [
+      'BEGIN:VCARD', 'VERSION:4.0', 'PRODID:+//IDN bitfire.at//DAVx5/3.4.0.1-ose ez-vcard/0.11.2',
+      `UID:${uid}`, `FN:${TAG} Birthday`, `N:Birthday;${TAG};;;`,
+      'TEL;TYPE=cell:+41 79 000 00 00', 'REV;VALUE=DATE-AND-OR-TIME:20240101T120000Z',
+      'BDAY;VALUE=DATE:20200130', 'TITLE:Tester', 'NOTE:imported note', 'END:VCARD',
+    ].join('\r\n') + '\r\n';
+    await page.setInputFiles('#st-import', { name: 'nextcloud.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) });
+    await expect(page.locator('#st-import-note')).toContainText('Imported 1');
+
+    // Find the stored card in whichever book the import wrote to.
+    const home = '/addressbooks/bob/';
+    let stored = '';
+    for (const book of (await propfind(request, home)).hrefs.filter(h => h.endsWith('/') && h !== home)) {
+      const r = await request.fetch(`${book}${encodeURIComponent(uid)}.vcf`, { headers: auth });
+      if (r.ok()) { stored = await r.text(); break; }
+    }
+    expect(stored).toMatch(/^BDAY:20200130\r?$/m);
+    expect(stored).toMatch(new RegExp(`^N:Birthday;${TAG};;;\\r?$`, 'm'));
+    expect(stored).toMatch(/^TITLE:Tester\r?$/m);
+    expect(stored).toMatch(/^NOTE:imported note\r?$/m);
+    expect(stored).toMatch(/^TEL;TYPE=CELL:\+41 79 000 00 00\r?$/im);
+    expect(stored).toMatch(/^REV/m);   // unmodeled properties are still kept
+  });
+
+  test('exporting an address book or calendar downloads the file', async ({ page, request }) => {
+    // A tagged card to find in the export.
+    const home = '/addressbooks/bob/';
+    const book = (await propfind(request, home)).hrefs.find(h => h.endsWith('/') && h !== home);
+    const uid = `${TAG}-export`;
+    const put = await request.fetch(`${book}${uid}.vcf`, {
+      method: 'PUT', headers: { ...auth, 'Content-Type': 'text/vcard; charset=utf-8' },
+      data: ['BEGIN:VCARD', 'VERSION:3.0', `UID:${uid}`, `FN:${TAG} Export`, 'END:VCARD'].join('\r\n') + '\r\n',
+    });
+    expect(put.status()).toBe(201);
+
+    await login(page);
+    await page.evaluate(() => { history.pushState({}, '', '/cal/settings'); dispatchEvent(new PopStateEvent('popstate')); });
+
+    // The download must carry the session's credentials: a plain link to
+    // ?export got the server's 401 XML page instead of the file.
+    const download = async button => {
+      const [dl] = await Promise.all([page.waitForEvent('download'), button.click()]);
+      return require('fs').readFileSync(await dl.path(), 'utf8');
+    };
+    // The card is in one of bob's books; the buttons' order need not match the
+    // PROPFIND's, so every book is downloaded.
+    const books = page.locator('#st-export button', { hasText: '.vcf' });
+    await expect(books.first()).toBeVisible();
+    let vcards = '';
+    for (let i = 0; i < await books.count(); i++) vcards += await download(books.nth(i));
+    expect(vcards).toContain(`FN:${TAG} Export`);
+    expect(vcards).not.toContain('NotAuthenticated');
+
+    const ics = await download(page.locator('#st-export button', { hasText: '.ics' }).first());
+    expect(ics).toContain('BEGIN:VCALENDAR');
+  });
+
   test('Apple item-grouped emails/phones become editable fields and normalize on save', async ({ page, request }) => {
     // Isolate this in a dedicated tagged book so cleanup only ever removes THIS
     // book — never one of bob's real address books. (removeTagged deletes any

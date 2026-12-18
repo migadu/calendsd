@@ -223,13 +223,7 @@ export function renderSettings(main) {
     } catch (e) { showError(e); }
   }));
 
-  const exp = $('#st-export', el);
-  for (const c of store.state.calendars) {
-    exp.append(html`<label><a href="${c.href}?export" download="${c.name}.ics">Download “${c.displayName || c.name}” as .ics</a></label>`);
-  }
-  for (const b of store.state.books) {
-    exp.append(html`<label><a href="${b.href}?export" download="contacts.vcf">Download “${b.displayName}” as .vcf</a></label>`);
-  }
+  updateExports(el);
 
   // Reflect any import that's already running/finished (e.g. started before we
   // navigated away and back), then wire the file picker and Cancel button.
@@ -369,6 +363,36 @@ function importStatusText(job) {
   return parts.join(', ') + '.';
 }
 
+// updateExports lists a download for every calendar and address book. It runs
+// again in place when either list changes: the address books load in the
+// background after sign-in, so Settings opened right away had none to offer.
+//
+// Buttons, not links to ?export: a link is followed without the session's
+// credentials, so the server refused it and the browser showed its XML error.
+export function updateExports(root = document) {
+  const exp = $('#st-export', root);
+  if (!exp) return; // Settings not currently mounted
+  const items = [
+    ...store.state.calendars.map(c => [c.href, `Download “${c.displayName || c.name}” as .ics`, `${c.name}.ics`]),
+    ...store.state.books.map(b => [b.href, `Download “${b.displayName}” as .vcf`, 'contacts.vcf']),
+  ];
+  // The calendars are reloaded every 30 s poll: rebuilt each time, the list
+  // would drop the keyboard focus and a running download's busy state.
+  const key = JSON.stringify(items);
+  if (exp.dataset.key === key) return;
+  exp.dataset.key = key;
+  exp.replaceChildren();
+  for (const [href, label, filename] of items) {
+    const row = html`<label><button type="button" class="link-btn">${label}</button></label>`;
+    const btn = $('button', row);
+    btn.addEventListener('click', busyWhile(btn, async () => {
+      try { saveFile(await store.exportCollection(href), filename); }
+      catch (e) { showError(e); }
+    }));
+    exp.append(row);
+  }
+}
+
 // updateImportProgress paints the import section from store.state.importJob. It
 // queries the live DOM (root defaults to the document) so it always targets the
 // currently-mounted Settings panel — the store-held job is the source of truth,
@@ -388,4 +412,17 @@ export function updateImportProgress(root = document) {
   if (running && job.total) { bar.max = job.total; bar.value = job.done; bar.hidden = false; }
   else if (running) { bar.removeAttribute('value'); bar.hidden = false; } // indeterminate while reading
   else bar.hidden = true;
+}
+
+// saveFile hands the browser an export's text as a file download.
+function saveFile({ text, type }, filename) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  // Revoked a little later: some browsers start the download asynchronously.
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }

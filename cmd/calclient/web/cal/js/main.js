@@ -14,7 +14,7 @@ import * as router from './router.js';
 import { renderInvites, toggleInvites } from './invites.js';
 import { renderTasks } from './tasks.js';
 import { renderContacts, updateContactsBanner } from './contacts.js';
-import { renderSettings, updateImportProgress, updateStorage } from './settings.js';
+import { renderSettings, updateImportProgress, updateStorage, updateExports } from './settings.js';
 import * as pushSync from './push-sync.js';
 import { createMiniMonth, wireTitlePopover } from './mini-month.js';
 import { newCollectionDialog } from './new-collection.js';
@@ -457,7 +457,12 @@ store.bus.addEventListener('tasks', () => { if (currentView === 'tasks') render(
 // The tasks view re-renders on calendar refreshes too: renderTasks calls the
 // ctag-guarded loadTasks, so the 30 s poll picks up remote task changes.
 store.bus.addEventListener('calendars', () => { if (currentView === 'tasks') render(); });
-store.bus.addEventListener('contacts', () => { if (currentView === 'contacts') render(); });
+store.bus.addEventListener('contacts', () => {
+  if (currentView === 'contacts') render();
+  else if (currentView === 'settings') updateExports();
+});
+// The export list updates in place, like the import progress below.
+store.bus.addEventListener('calendars', () => { if (currentView === 'settings') updateExports(); });
 // Import runs in the store, so its progress bar survives view switches: update
 // the Settings panel in place (a no-op when it isn't mounted) rather than
 // re-rendering, so the file input and focus are left alone.
