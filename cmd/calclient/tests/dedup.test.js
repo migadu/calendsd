@@ -202,3 +202,53 @@ test('rewriteMemberLines handles a plain UID member without adding a prefix', ()
   const out = dedup.rewriteMemberLines(['MEMBER:loser1'], ['loser1'], 'survivor');
   assert.deepEqual(out, ['MEMBER:survivor']);
 });
+
+// ---- importFill -------------------------------------------------------------
+
+test('importFill fills the fields the stored contact leaves empty', () => {
+  const stored = mk({ fn: 'Ann', first: 'Ann', tels: [tel('+41 79 000 00 00')] });
+  const out = dedup.importFill(stored, mk({ fn: 'Ann', bday: '20200130', title: 'Tester',
+    adr: { type: 'HOME', street: 'Main 1', city: 'Bern', region: '', postal: '', country: '' } }));
+  assert.equal(out.bday, '20200130');
+  assert.equal(out.title, 'Tester');
+  assert.equal(out.adr.city, 'Bern');
+  // The stored card's identity, for the ETag-guarded overwrite.
+  assert.equal(out.href, stored.href);
+  assert.equal(out.etag, stored.etag);
+  assert.equal(out.uid, stored.uid);
+});
+
+test('importFill keeps a stored value the file disagrees with', () => {
+  const stored = mk({ fn: 'Ann Edited', first: 'Ann', last: 'Edited', bday: '1990-01-01', org: 'New Co' });
+  const out = dedup.importFill(stored, mk({ fn: 'Ann Old', first: 'Ann', last: 'Old',
+    bday: '19800101', org: 'Old Co', note: 'from the file' }));
+  assert.equal(out.fn, 'Ann Edited');
+  assert.equal(out.last, 'Edited');
+  assert.equal(out.bday, '1990-01-01');
+  assert.equal(out.org, 'New Co');
+  assert.equal(out.note, 'from the file');
+});
+
+test('importFill adds only the emails, phones and properties the stored card lacks', () => {
+  const stored = mk({ emails: [email('a@x.org')], tels: [tel('+41 79 000 00 00')], preserve: ['CATEGORIES:Friends'] });
+  const out = dedup.importFill(stored, mk({
+    emails: [email('A@x.org'), email('b@x.org')], tels: [tel('079 000 00 00')],
+    preserve: ['CATEGORIES:Friends', 'NICKNAME:Annie'],
+  }));
+  assert.deepEqual(out.emails.map(e => e.value), ['a@x.org', 'b@x.org']);
+  assert.deepEqual(out.tels.map(t => t.value), ['+41 79 000 00 00']);
+  assert.deepEqual(out.preserve, ['CATEGORIES:Friends', 'NICKNAME:Annie']);
+});
+
+test('importFill returns null when the file adds nothing', () => {
+  const stored = mk({ fn: 'Ann', bday: '20200130', emails: [email('a@x.org')], preserve: ['REV:20240101T000000Z'] });
+  // A different REV, a second address and a second photo are not additions.
+  assert.equal(dedup.importFill(stored, mk({ fn: 'Ann', bday: '20200130', emails: [email('a@x.org')],
+    preserve: ['REV:20250101T000000Z'] })), null);
+  const withAdr = mk({ adr: { type: 'HOME', street: 'Main 1', city: '', region: '', postal: '', country: '' },
+    preserve: ['PHOTO;VALUE=uri:https://x.org/a.jpg'] });
+  assert.equal(dedup.importFill(withAdr, mk({
+    adr: { type: 'WORK', street: 'Other 2', city: '', region: '', postal: '', country: '' },
+    preserve: ['PHOTO;VALUE=uri:https://x.org/b.jpg'],
+  })), null);
+});

@@ -10,6 +10,7 @@ import { putObject } from './objects.js';
 import { eventHref, refreshEvents } from './events.js';
 import { loadContacts, putContact, normalizeUID, contactFromCard } from './contacts.js';
 import { loadQuota } from './quota.js';
+import { importFill } from './dedup.js';
 
 // The AbortController for the running job, so cancelImport can stop the loop
 // between items. Module-level (not in state) since it isn't serializable.
@@ -35,7 +36,7 @@ export async function startImport(file) {
   const { signal } = controller;
   const job = state.importJob = {
     status: 'running', name: file.name,
-    done: 0, total: 0, added: 0, skipped: 0, failed: 0, error: '',
+    done: 0, total: 0, added: 0, updated: 0, skipped: 0, failed: 0, error: '',
   };
   const tick = () => { job.done++; emit('import'); };
   emit('import');
@@ -56,10 +57,18 @@ export async function startImport(file) {
     if (!job.total) { job.status = 'empty'; emit('import'); return job; }
     emit('import');
 
-    // Know what's already here so re-importing the same file skips existing
-    // contacts (matched by UID) instead of failing on the create-only PUT.
+    // Know what's already here, by UID, so a card already stored is filled in
+    // from the file (importFill) instead of failing on the create-only PUT.
+    // loadContacts reads whole cards, which importFill needs. A contact stored
+    // in several books is filled in the first; a group card and a UID this
+    // run has already written map to null and are skipped.
     await loadContacts();
-    const existing = new Set(state.contacts.map(c => normalizeUID(c.uid)));
+    const existing = new Map();
+    for (const c of state.contacts) {
+      const k = normalizeUID(c.uid);
+      if (!existing.has(k)) existing.set(k, c);
+    }
+    for (const g of state.groups) existing.set(normalizeUID(g.uid), null);
     let full = null;   // the quota refusal that ended the run early, if any
 
     for (const [uid, group] of byUid) {
@@ -84,16 +93,27 @@ export async function startImport(file) {
     for (const card of cards) {
       if (signal.aborted || full) break;
       const uid = ical.propValue(card, 'UID') || crypto.randomUUID();
-      if (existing.has(normalizeUID(uid))) { job.skipped++; tick(); continue; }
+      const key = normalizeUID(uid);
       try {
         // The card read the way a stored one is, so every modeled property
         // (N, TITLE, ADR, URL, BDAY, NOTE, the email and phone types) is
         // written too, not only the few the import used to pick out.
         const model = contactFromCard(card);
-        const fn = model.fn || (model.first || model.last ? '' : 'Imported contact');
-        await putContact({ ...model, uid, fn });
-        existing.add(normalizeUID(uid));
-        job.added++;
+        if (existing.has(key)) {
+          const stored = existing.get(key);
+          const filled = stored && model.kind !== 'group' ? importFill(stored, model) : null;
+          if (!filled) { job.skipped++; tick(); continue; }
+          // Written over the stored card with its ETag: one changed elsewhere
+          // since loadContacts read it fails rather than being overwritten.
+          await putContact(filled);
+          existing.set(key, null);
+          job.updated++;
+        } else {
+          const fn = model.fn || (model.first || model.last ? '' : 'Imported contact');
+          await putContact({ ...model, uid, fn });
+          existing.set(key, null);
+          job.added++;
+        }
       } catch (e) { job.failed++; if (e.quota === 'full') full = e; }
       tick();
       if (full) break;

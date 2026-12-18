@@ -161,9 +161,9 @@ test.describe('contacts management', () => {
     await page.setInputFiles('#st-import', file);
     await expect(page.locator('#st-import-note')).toContainText('Imported 2');
 
-    // Second import of the same file skips both as already present.
+    // Second import of the same file adds nothing, so it skips both.
     await page.setInputFiles('#st-import', file);
-    await expect(page.locator('#st-import-note')).toContainText('skipped 2 already present');
+    await expect(page.locator('#st-import-note')).toContainText('skipped 2 already up to date');
   });
 
   test('importing a .vcf keeps the birthday and the other modeled properties', async ({ page, request }) => {
@@ -197,6 +197,48 @@ test.describe('contacts management', () => {
     expect(stored).toMatch(/^NOTE:imported note\r?$/m);
     expect(stored).toMatch(/^TEL;TYPE=CELL:\+41 79 000 00 00\r?$/im);
     expect(stored).toMatch(/^REV/m);   // unmodeled properties are still kept
+  });
+
+  test('re-importing fills in what a stored contact lacks and keeps its edits', async ({ page, request }) => {
+    // The contact as an earlier import stored it: no birthday, no title, and
+    // a name the user has since edited.
+    const home = '/addressbooks/bob/';
+    const book = (await propfind(request, home)).hrefs.find(h => h.endsWith('/') && h !== home);
+    const uid = `${TAG}-refill`;
+    const href = `${book}${uid}.vcf`;
+    const put = await request.fetch(href, {
+      method: 'PUT', headers: { ...auth, 'Content-Type': 'text/vcard; charset=utf-8' },
+      data: ['BEGIN:VCARD', 'VERSION:3.0', `UID:${uid}`, `FN:${TAG} Edited`, `N:Edited;${TAG};;;`,
+        'TEL;TYPE=CELL:+41 79 111 11 11', 'END:VCARD'].join('\r\n') + '\r\n',
+    });
+    expect(put.status()).toBe(201);
+
+    await login(page);
+    await page.evaluate(() => { history.pushState({}, '', '/cal/settings'); dispatchEvent(new PopStateEvent('popstate')); });
+    await page.locator('#st-import').waitFor();
+
+    // The file still has the old name, and the birthday, title and an email
+    // the stored card lacks.
+    const vcf = [
+      'BEGIN:VCARD', 'VERSION:4.0', `UID:${uid}`, `FN:${TAG} Original`, `N:Original;${TAG};;;`,
+      'TEL;TYPE=cell:+41 79 111 11 11', 'EMAIL:refill@example.org',
+      'BDAY;VALUE=DATE:20200130', 'TITLE:Tester', 'END:VCARD',
+    ].join('\r\n') + '\r\n';
+    const file = { name: 'nextcloud.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) };
+    await page.setInputFiles('#st-import', file);
+    await expect(page.locator('#st-import-note')).toContainText('filled in 1 already present');
+
+    const stored = await (await request.fetch(href, { headers: auth })).text();
+    expect(stored).toMatch(/^BDAY:20200130\r?$/m);
+    expect(stored).toMatch(/^TITLE:Tester\r?$/m);
+    expect(stored).toMatch(/^EMAIL.*:refill@example\.org\r?$/m);
+    expect(stored).toMatch(new RegExp(`^FN:${TAG} Edited\\r?$`, 'm'));       // the edit is kept
+    expect(stored).not.toContain('Original');
+    expect(stored.match(/^TEL/gm)).toHaveLength(1);                           // no doubled phone
+
+    // The same file again has nothing left to add.
+    await page.setInputFiles('#st-import', file);
+    await expect(page.locator('#st-import-note')).toContainText('skipped 1 already up to date');
   });
 
   test('exporting an address book or calendar downloads the file', async ({ page, request }) => {

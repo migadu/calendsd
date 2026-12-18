@@ -358,7 +358,8 @@ function importStatusText(job) {
   if (job.status === 'error') return job.error || 'Import failed.';
   const verb = job.status === 'cancelled' ? 'Cancelled — imported' : 'Imported';
   const parts = [`${verb} ${job.added}`];
-  if (job.skipped) parts.push(`skipped ${job.skipped} already present`);
+  if (job.updated) parts.push(`filled in ${job.updated} already present`);
+  if (job.skipped) parts.push(`skipped ${job.skipped} already up to date`);
   if (job.failed) parts.push(`${job.failed} failed`);
   return parts.join(', ') + '.';
 }
