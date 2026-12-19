@@ -276,7 +276,7 @@ var validateHorizon = time.Date(2099, 12, 31, 0, 0, 0, 0, time.UTC)
 // validateVTimezone checks a generated definition against the Location at the
 // start of the coverage and on both sides of every transition in it.
 func validateVTimezone(comp *goical.Component, loc *time.Location, cov Coverage) error {
-	z := parseVTimezone(comp)
+	z := parseVTimezone(comp, newTZBudget())
 	if z == nil {
 		return errors.New("generated definition has no observances")
 	}
