@@ -3,6 +3,8 @@ package dav
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -168,5 +170,64 @@ func TestPreconditionIfMatchOverridesIfUnmodifiedSince(t *testing.T) {
 
 	if rec.Code == http.StatusPreconditionFailed || string(file.contents) != "new" {
 		t.Errorf("status = %d, contents = %q; want the PUT applied", rec.Code, file.contents)
+	}
+}
+
+// sabreIfHeaderRe is sabre/dav's If-header pattern, which ifHeaderRe
+// replaced: the reference for what a valid header parses to.
+var sabreIfHeaderRe = regexp.MustCompile(`(?i)(?:<(?P<uri>.*?)>\s)?\((?P<not>Not\s)?(?:<(?P<token>[^>]*)>)?(?:\s?)(?:\[(?P<etag>[^\]]*)\])?\)`)
+
+// The If header parses as sabre/dav parsed it, in time linear in its
+// length. sabre's pattern took O(n²): 20 KB of "<()" cost 2 s, and a 1 MiB
+// header (the server's header limit) over an hour (review-2026-12 D1).
+func TestIfHeaderRegexIsLinearAndMatchesSabre(t *testing.T) {
+	for _, h := range []string{
+		`(<urn:uuid:181d4fae-7d8c-11d0-a765-00a0c91e6bf2> ["I am an ETag"])`,
+		`</resource1> (<urn:uuid:a> [W/"A weak ETag"]) (["strong ETag"])`,
+		`<http://www.example.com/specs/> (<urn:uuid:181d4fae>) </x> (Not <DAV:no-lock> ["e"])`,
+		`(<opaquelocktoken:a>) (NOT <DAV:no-lock>)`,
+		`(["http://sabre.io/ns/sync/5"])`,
+		`<a>b> (x)`,
+		`junk (<t>) <u> ([e]) trailing`,
+	} {
+		if got, want := ifHeaderRe.FindAllStringSubmatch(h, -1), sabreIfHeaderRe.FindAllStringSubmatch(h, -1); !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("If: %s\n got %q\nwant %q", h, got, want)
+		}
+	}
+
+	for _, unit := range []string{"<()", "(<", "<", "</calendars/u/c/e.ics>(<x>)", "<a> ("} {
+		h := strings.Repeat(unit, (1<<20)/len(unit))
+		start := time.Now()
+		ifHeaderRe.FindAllStringSubmatch(h, -1)
+		// Linear: about 0.25 s for 1 MiB. Quadratic would be over an hour.
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("1 MiB of %q took %v", unit, d)
+		}
+	}
+}
+
+// An If header over the size or list limit is a 400, before any list is
+// evaluated.
+func TestIfHeaderLimits(t *testing.T) {
+	file := &memFile{name: "file.txt", contents: []byte("old"), etag: `"tag1"`}
+	s := NewServer("/", newMemColl("root", file))
+	put := func(ifHeader string) int {
+		req := httptest.NewRequest("PUT", "/file.txt", strings.NewReader("new"))
+		req.Header.Set("If", ifHeader)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := put(strings.Repeat(`(["tag1"]) `, maxIfLists)); code >= 400 {
+		t.Errorf("%d lists = %d, want success", maxIfLists, code)
+	}
+	if code := put(strings.Repeat(`(["tag1"]) `, maxIfLists+1)); code != http.StatusBadRequest {
+		t.Errorf("%d lists = %d, want 400", maxIfLists+1, code)
+	}
+	if code := put(`(["tag1"]) ` + strings.Repeat(" ", maxIfHeaderBytes)); code != http.StatusBadRequest {
+		t.Errorf("header over %d bytes = %d, want 400", maxIfHeaderBytes, code)
+	}
+	if string(file.contents) != "new" {
+		t.Errorf("contents = %q; the in-limit PUT should have written", file.contents)
 	}
 }

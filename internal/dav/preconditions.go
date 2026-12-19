@@ -212,17 +212,19 @@ type TokenValidator interface {
 // checkIfConditions evaluates the If header: for each condition, at least
 // one clause must hold.
 func (s *Server) checkIfConditions(r *http.Request, path string) error {
-	conditions := s.parseIfConditions(r, path)
-	if len(conditions) == 0 {
-		return nil
+	conditions, err := s.parseIfConditions(r, path)
+	if err != nil || len(conditions) == 0 {
+		return err
 	}
 	// A tagged URI the principal may not read fails the whole header before
 	// any token or ETag is looked at, so the response reveals nothing about
-	// that resource (audit 6.4).
+	// that resource (audit 6.4). Each URI is checked once.
+	gated := map[string]bool{path: true}
 	for _, cond := range conditions {
-		if cond.URI == path {
+		if gated[cond.URI] {
 			continue
 		}
+		gated[cond.URI] = true
 		for gate := range Hooks[TaggedURIGate](s) {
 			if !gate.MayReadTaggedURI(r.Context(), cond.URI) {
 				return ErrPreconditionFailed("Failed to find a valid token/etag combination for %s", cond.URI)
@@ -255,16 +257,36 @@ nextCondition:
 }
 
 // ifHeaderRe matches the lists of an If header. It is sabre/dav's pattern
-// verbatim, so it accepts the same inputs.
-var ifHeaderRe = regexp.MustCompile(`(?i)(?:<(?P<uri>.*?)>\s)?\((?P<not>Not\s)?(?:<(?P<token>[^>]*)>)?(?:\s?)(?:\[(?P<etag>[^\]]*)\])?\)`)
+// except for the tagged URI: sabre's lazy `<(.*?)>` made every '<' scan to
+// the end of the header, so a header of n bytes cost O(n²) (20 KB of "<()"
+// took 2 s). A Resource-Tag cannot contain '<' or '>' (RFC 4918 §10.4.2,
+// RFC 3986), so `[^<>\n]*` stops at the next one, which makes the scan
+// linear and matches valid headers exactly as before.
+var ifHeaderRe = regexp.MustCompile(`(?i)(?:<(?P<uri>[^<>\n]*)>\s)?\((?P<not>Not\s)?(?:<(?P<token>[^>]*)>)?(?:\s?)(?:\[(?P<etag>[^\]]*)\])?\)`)
 
-func (s *Server) parseIfConditions(r *http.Request, requestPath string) []IfCondition {
+// Limits on the If header. Each list costs a privilege check and a tree
+// lookup, and real clients send one or a few lists of a few hundred bytes.
+const (
+	maxIfHeaderBytes = 8 << 10
+	maxIfLists       = 64
+)
+
+// parseIfConditions parses the If header. A header over maxIfHeaderBytes
+// or with more than maxIfLists lists is a 400.
+func (s *Server) parseIfConditions(r *http.Request, requestPath string) ([]IfCondition, error) {
 	header := r.Header.Get("If")
 	if header == "" {
-		return nil
+		return nil, nil
+	}
+	if len(header) > maxIfHeaderBytes {
+		return nil, ErrBadRequest("If header longer than %d bytes", maxIfHeaderBytes)
+	}
+	matches := ifHeaderRe.FindAllStringSubmatch(header, maxIfLists+1)
+	if len(matches) > maxIfLists {
+		return nil, ErrBadRequest("If header with more than %d lists", maxIfLists)
 	}
 	var conditions []IfCondition
-	for _, m := range ifHeaderRe.FindAllStringSubmatch(header, -1) {
+	for _, m := range matches {
 		uri, not, token, etag := m[1], m[2], m[3], m[4]
 		ifToken := IfToken{Negate: not != "", Token: token, ETag: etag}
 		if uri == "" && len(conditions) > 0 {
@@ -280,5 +302,5 @@ func (s *Server) parseIfConditions(r *http.Request, requestPath string) []IfCond
 		}
 		conditions = append(conditions, IfCondition{URI: realURI, Tokens: []IfToken{ifToken}})
 	}
-	return conditions
+	return conditions, nil
 }
