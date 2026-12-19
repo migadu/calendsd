@@ -618,6 +618,11 @@ func TestCalendarPropertiesAreValidated(t *testing.T) {
 			`<?xml version="1.0"?><C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:A="http://apple.com/ns/ical/">`+
 				`<D:set><D:prop>`+props+`</D:prop></D:set></C:mkcalendar>`)
 	}
+	tz := func(body string) string {
+		return "<C:calendar-timezone>BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + body + "END:VCALENDAR\r\n</C:calendar-timezone>"
+	}
+	zone := "BEGIN:VTIMEZONE\r\nTZID:Europe/Zurich\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n" +
+		"TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
 	comps := func(names ...string) string {
 		var b strings.Builder
 		b.WriteString("<C:supported-calendar-component-set>")
@@ -632,6 +637,11 @@ func TestCalendarPropertiesAreValidated(t *testing.T) {
 		"a component that is not stored":  comps("VEVENT", "VFREEBUSY"),
 		"a color of 11 characters":        "<A:calendar-color>#1234567890</A:calendar-color>",
 		"an order that is not a number":   "<A:calendar-order>first</A:calendar-order>",
+		"a timezone that is no iCalendar": "<C:calendar-timezone>Europe/Zurich</C:calendar-timezone>",
+		"two timezones":                   tz(zone + zone),
+		"a timezone and an event":         tz(zone + "BEGIN:VEVENT\r\nUID:x\r\nEND:VEVENT\r\n"),
+		"a timezone over 64 KiB":          tz(strings.Replace(zone, "TZID:", "X-PAD:"+strings.Repeat("p", 64<<10)+"\r\nTZID:", 1)),
+		"a timezone with a costly param":  tz(strings.Replace(zone, "TZID:", "TZID;X="+strings.Repeat("p", 20<<10)+":", 1)),
 	} {
 		if w := mkcalendar("bad", props); w.Code != 403 {
 			t.Errorf("MKCALENDAR with %s = %d, want 403:\n%s", name, w.Code, w.Body.String())
@@ -649,7 +659,7 @@ func TestCalendarPropertiesAreValidated(t *testing.T) {
 	}
 
 	ok := "<D:displayname>" + strings.Repeat("d", 100) + "</D:displayname>" + comps("VEVENT", "VTODO", "VJOURNAL") +
-		"<A:calendar-color>#12345678</A:calendar-color><A:calendar-order>3</A:calendar-order>"
+		"<A:calendar-color>#12345678</A:calendar-color><A:calendar-order>3</A:calendar-order>" + tz(zone)
 	if w := mkcalendar("good", ok); w.Code != 201 {
 		t.Fatalf("MKCALENDAR at the limits = %d, want 201:\n%s", w.Code, w.Body.String())
 	}
@@ -669,6 +679,12 @@ func TestCalendarPropertiesAreValidated(t *testing.T) {
 	}
 	if out := proppatch("<A:calendar-order>first</A:calendar-order>"); !strings.Contains(out, "403") {
 		t.Errorf("PROPPATCH of a calendar-order that is not a number was not refused:\n%s", out)
+	}
+	if out := proppatch(`<C:calendar-timezone xmlns:C="urn:ietf:params:xml:ns:caldav">Europe/Zurich</C:calendar-timezone>`); !strings.Contains(out, "403") {
+		t.Errorf("PROPPATCH of a calendar-timezone that is no iCalendar was not refused:\n%s", out)
+	}
+	if out := proppatch(strings.Replace(tz(zone), "<C:calendar-timezone>", `<C:calendar-timezone xmlns:C="urn:ietf:params:xml:ns:caldav">`, 1)); !strings.Contains(out, "200") {
+		t.Errorf("PROPPATCH of a valid calendar-timezone failed:\n%s", out)
 	}
 	if out := proppatch("<D:displayname>Renamed</D:displayname>"); !strings.Contains(out, "200") {
 		t.Errorf("PROPPATCH of a valid displayname failed:\n%s", out)
