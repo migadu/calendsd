@@ -138,9 +138,13 @@ func TestIfTaggedURIAndETagComparison(t *testing.T) {
 		s.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	// Names the request path's ETag, but for a resource out of the base.
-	if code := put(`</elsewhere/file.txt> (["tag1"])`); code < 400 {
-		t.Errorf("If on a URI outside the base = %d, want a refusal", code)
+	// Names the request path's ETag, but for a resource out of the base: the
+	// list is false (412), and a Not list for it holds.
+	if code := put(`</elsewhere/file.txt> (["tag1"])`); code != http.StatusPreconditionFailed {
+		t.Errorf("If on a URI outside the base = %d, want 412", code)
+	}
+	if code := put(`</elsewhere/file.txt> (Not ["tag1"])`); code >= 400 {
+		t.Errorf("If Not on a URI outside the base = %d, want success", code)
 	}
 	if code := put(`</dav/file.txt> (["tag1"])`); code >= 400 {
 		t.Errorf("If on the resource itself = %d", code)

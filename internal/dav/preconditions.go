@@ -226,6 +226,9 @@ func normalizeETag(s string) string {
 type IfCondition struct {
 	URI    string
 	Tokens []IfToken
+	// Foreign is a tagged URI outside this server: none of its state tokens
+	// or ETags can match, so only a Not clause holds for it.
+	Foreign bool
 }
 
 // IfToken is one (state-token + etag) clause of a condition.
@@ -254,7 +257,7 @@ func (s *Server) checkIfConditions(r *http.Request, path string) error {
 	// that resource (audit 6.4). Each URI is checked once.
 	gated := map[string]bool{path: true}
 	for _, cond := range conditions {
-		if gated[cond.URI] {
+		if cond.Foreign || gated[cond.URI] {
 			continue
 		}
 		gated[cond.URI] = true
@@ -287,6 +290,12 @@ func (s *Server) checkIfConditions(r *http.Request, path string) error {
 nextCondition:
 	for _, cond := range conditions {
 		for _, token := range cond.Tokens {
+			if cond.Foreign {
+				if token.Negate {
+					continue nextCondition
+				}
+				continue
+			}
 			tokenValid := token.Valid || token.Token == ""
 			etagValid := token.ETag == ""
 			if token.ETag != "" && tokenValid {
@@ -342,18 +351,18 @@ func (s *Server) parseIfConditions(r *http.Request, requestPath string) ([]IfCon
 			last.Tokens = append(last.Tokens, ifToken)
 			continue
 		}
-		realURI := requestPath
+		realURI, foreign := requestPath, false
 		if uri != "" {
-			// A tagged URI outside this server is refused, as sabre/dav
-			// refuses it. It used to be re-pointed at the request path,
-			// which also skipped the tagged-URI gate (review-2026-12 D6).
-			stripped, err := s.stripBase(uri)
-			if err != nil {
-				return nil, err
+			// A tagged URI outside this server names a resource whose state
+			// we do not hold. It used to be re-pointed at the request path,
+			// past the tagged-URI gate (review-2026-12 D6).
+			if stripped, err := s.stripBase(uri); err == nil {
+				realURI = stripped
+			} else {
+				realURI, foreign = uri, true
 			}
-			realURI = stripped
 		}
-		conditions = append(conditions, IfCondition{URI: realURI, Tokens: []IfToken{ifToken}})
+		conditions = append(conditions, IfCondition{URI: realURI, Tokens: []IfToken{ifToken}, Foreign: foreign})
 	}
 	return conditions, nil
 }
