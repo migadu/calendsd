@@ -502,19 +502,24 @@ func bareAddress(s string) (string, bool) {
 
 // deliverAsUser routes one message under the Core rule (send-as-logged-in-user):
 //   - msg.Sender is one of the logged-in user's addresses → submit as them;
-//   - msg.Sender is an auto-schedule resource → relay through the server;
+//   - msg is a resource's automatic REPLY (msg.AutoReply) → relay through
+//     the server;
 //   - otherwise (a delegated human organizer) → refuse, so we never send as
 //     someone who is not the logged-in user.
 func (p *IMipPlugin) deliverAsUser(r *http.Request, msg *ical.Message, sender, recipient, subject string, body []byte, background bool, objectPath string) bool {
 	switch {
 	case p.senderOwnedByPrincipal(r.Context(), msg.Sender, dav.Principal(r.Context())):
 		// fall through to the per-user submission below.
-	case strings.EqualFold(msg.Method, "REPLY") && p.IsResourceSender != nil && p.IsResourceSender(r.Context(), msg.Sender):
+	case msg.AutoReply && strings.EqualFold(msg.Method, "REPLY") && p.IsResourceSender != nil && p.IsResourceSender(r.Context(), msg.Sender):
 		// A resource (room) answering a remote organizer: no interactive login,
 		// so relay through the shared server sender. The one sanctioned relay,
-		// and for replies only: a resource does not organize, so a REQUEST or
-		// CANCEL in its name comes from whoever can write to its calendar and
-		// would reach every external attendee through the unmetered relay.
+		// and only for the REPLY auto-scheduling generated. A resource does not
+		// organize, so a REQUEST or CANCEL in its name comes from whoever can
+		// write to its calendar; so does a REPLY that follows from such a write
+		// (a delegate putting an event with an outside ORGANIZER and the room
+		// as ACCEPTED attendee), and either would reach outside addresses
+		// through the unmetered relay, as often as they liked (review-2026-12
+		// S1). Those fall to the default case below.
 		return p.deliverViaRelay(msg, sender, recipient, subject, body, "resource_relay", background, objectPath, jobPrincipal(r, objectPath))
 	default:
 		// The sender is not the logged-in user and not a resource — a delegated

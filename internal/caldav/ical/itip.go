@@ -35,6 +35,11 @@ type Message struct {
 	ScheduleStatus string
 	// Calendar is the iTIP payload (VCALENDAR with METHOD).
 	Calendar *goical.Calendar
+	// AutoReply marks a REPLY the server generated itself, for an
+	// auto-schedule resource answering a request. Only such a REPLY may go
+	// out through the shared relay in a resource's name; one that follows
+	// from somebody's write to the resource's calendar must not.
+	AutoReply bool
 }
 
 // ScheduleStatusCode returns the numeric part of the schedule status.

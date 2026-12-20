@@ -161,13 +161,34 @@ func TestDeliverAsUserRejectsDelegatedOrganizer(t *testing.T) {
 	}
 }
 
+// A REPLY in a resource's name that auto-scheduling did not generate is
+// somebody's write to the resource's calendar (a delegate putting an event
+// with an outside ORGANIZER and the room as ACCEPTED attendee). It must not
+// reach the outside through the unmetered relay (review-2026-12 S1).
+func TestDeliverAsUserRefusesWrittenResourceReply(t *testing.T) {
+	sub := &spyUserMailer{}
+	relay := &spyMailer{}
+	p := sendAsUserPlugin(sub, relay)
+	msg := sendAsUserMsg("mailto:room1@example.org", "mailto:victim@remote.example")
+	msg.Method = "REPLY"
+	r := userRequest("principals/alice", "alice@example.org", "hunter2")
+
+	p.DeliverExternal(r, msg)
+	if relay.msg != nil || sub.called {
+		t.Errorf("a written resource REPLY was sent (relay %t, submission %t)", relay.msg != nil, sub.called)
+	}
+	if !strings.HasPrefix(msg.ScheduleStatus, "5.3") {
+		t.Errorf("status = %q, want 5.3 (not authorized)", msg.ScheduleStatus)
+	}
+}
+
 func TestDeliverAsUserRelaysResourceReply(t *testing.T) {
 	sub := &spyUserMailer{}
 	relay := &spyMailer{}
 	p := sendAsUserPlugin(sub, relay)
 	// A room auto-replying to a remote organizer. No login for room1.
 	msg := sendAsUserMsg("mailto:room1@example.org", "mailto:organizer@remote.example")
-	msg.Method = "REPLY"
+	msg.Method, msg.AutoReply = "REPLY", true
 	// The triggering request was the organizer's; the sender is the resource.
 	r := userRequest("principals/alice", "alice@example.org", "hunter2")
 
@@ -508,7 +529,9 @@ func TestIMipSendAsUserOutcomes(t *testing.T) {
 		p.Metrics = set
 		msg := sendAsUserMsg(sender, "mailto:guest@example.com")
 		if sender == "mailto:room1@example.org" {
-			msg.Method = "REPLY" // the only thing a resource sends through the relay
+			// The only thing a resource sends through the relay: its own
+			// automatic reply.
+			msg.Method, msg.AutoReply = "REPLY", true
 		}
 		p.DeliverExternal(r, msg)
 	}

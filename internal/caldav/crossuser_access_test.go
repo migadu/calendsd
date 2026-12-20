@@ -2,6 +2,7 @@ package caldav_test
 
 import (
 	"encoding/xml"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -161,5 +162,49 @@ func TestReadOnlyShareeExportIsRedacted(t *testing.T) {
 		if !strings.Contains(body, "conf-evt") {
 			t.Errorf("sharee %s dropped the event instead of redacting it:\n%s", query, body)
 		}
+	}
+}
+
+// TestConditionalHeadersNeedRead: a conditional header on a method the ACL
+// does not gate (PROPFIND, ACL, an unknown method) told a stranger whether
+// their guess matched another user's ETag, and a 412 carried the real one
+// (review-2026-12 D2). Now the answer is the same 403 whatever the guess.
+func TestConditionalHeadersNeedRead(t *testing.T) {
+	const target = "/calendars/user1/default/secret.ics"
+	owner := twoUserCalendarServer("principals/user1")
+	get := httptest.NewRecorder()
+	owner.ServeHTTP(get, httptest.NewRequest("GET", target, nil))
+	etag := get.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("no ETag for the owner")
+	}
+
+	stranger := twoUserCalendarServer("principals/user2")
+	for _, method := range []string{"PROPFIND", "ACL", "FOOBAR", "MKCOL", "PROPPATCH"} {
+		for header, value := range map[string]string{
+			"If-Match":            `"guess"`,
+			"If-None-Match":       etag,
+			"If-Unmodified-Since": "Mon, 01 Jan 2001 00:00:00 GMT",
+			"If":                  "([" + etag + "])",
+		} {
+			req := httptest.NewRequest(method, target, nil)
+			req.Header.Set(header, value)
+			w := httptest.NewRecorder()
+			stranger.ServeHTTP(w, req)
+			if w.Code != http.StatusForbidden || w.Header().Get("ETag") != "" ||
+				strings.Contains(w.Body.String(), strings.Trim(etag, `"`)) {
+				t.Errorf("%s with %s = %d, ETag %q, want 403 without it:\n%s",
+					method, header, w.Code, w.Header().Get("ETag"), w.Body.String())
+			}
+		}
+	}
+
+	// The owner still gets the 412 and the ETag.
+	req := httptest.NewRequest("PROPFIND", target, nil)
+	req.Header.Set("If-Match", `"guess"`)
+	w := httptest.NewRecorder()
+	owner.ServeHTTP(w, req)
+	if w.Code != http.StatusPreconditionFailed || w.Header().Get("ETag") != etag {
+		t.Errorf("owner's PROPFIND with a wrong If-Match = %d, ETag %q", w.Code, w.Header().Get("ETag"))
 	}
 }

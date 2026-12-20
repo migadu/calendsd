@@ -80,6 +80,7 @@ func TestAfterWriteFlushesResourceReplyViaRelay(t *testing.T) {
 		Sender:            "mailto:room1@example.org",
 		Recipient:         "mailto:organizer@remote.example",
 		SignificantChange: true, Calendar: cal,
+		AutoReply: true, // as autoProcess queues it
 	}
 	schedule.queueReply(r, reply)
 	schedule.AfterWrite(r, "calendars/room1/default/e1.ics")

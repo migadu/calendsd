@@ -22,6 +22,28 @@ func (s *Server) checkPreconditions(w http.ResponseWriter, r *http.Request) (pro
 	var node Node
 	var etag string
 
+	// A conditional header compares the target's ETag or date with the
+	// client's, and the answer (412, 304, or none) tells the client whether
+	// they matched. The ACL gates only some methods before this runs, so on
+	// the others (PROPFIND, ACL, unknown methods, ...) a principal who may not
+	// read the target learned its ETag, the md5 of its content
+	// (review-2026-12 D2). The target must be readable first.
+	if hasConditionalHeaders(r) {
+		node, err = s.Tree.NodeForPath(r.Context(), path)
+		switch {
+		case err == nil:
+			for gate := range Hooks[TaggedURIGate](s) {
+				if !gate.MayReadTaggedURI(r.Context(), path) {
+					return false, ErrForbidden("Conditional headers need read access to %s", path)
+				}
+			}
+		case IsNotFound(err):
+			node, err = nil, nil
+		default:
+			return false, err
+		}
+	}
+
 	nodeETag := func() string {
 		if file, isFile := node.(File); isFile {
 			return file.ETag()
@@ -145,6 +167,17 @@ func (s *Server) checkPreconditions(w http.ResponseWriter, r *http.Request) (pro
 	}
 
 	return true, s.checkIfConditions(r, path)
+}
+
+// hasConditionalHeaders reports whether r carries any header whose answer
+// depends on the target's ETag or modification date.
+func hasConditionalHeaders(r *http.Request) bool {
+	for _, h := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If"} {
+		if r.Header.Get(h) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // etagMatches reports whether a client-supplied entity-tag (one comma-separated
