@@ -203,7 +203,10 @@ export function taskDialog(t) {
   $('#tk-delete', dlg).addEventListener('click', async () => {
     if (!await confirmDialog('Delete this task?', { confirmLabel: 'Delete', danger: true })) return;
     try { await store.deleteTask(t); close(); toast('Task deleted.'); }
-    catch (e) { showError(e); }
+    catch (e) {
+      if (e.conflict) close(); // this dialog's task is stale; the list was reloaded
+      showError(e);
+    }
   });
   $('#tk-title', dlg).focus();
 }

@@ -52,3 +52,20 @@ test('deleting a task is conditional on the ETag it was loaded with', async () =
   assert.equal(writes[0]?.method, 'DELETE');
   assert.equal(writes[0].ifMatch, '"loaded"');
 });
+
+test('a task delete refused as changed elsewhere reloads the task list', async () => {
+  let reports = 0;
+  globalThis.fetch = async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    if (method === 'DELETE') return new Response('', { status: 412 });
+    if (method === 'REPORT' || method === 'PROPFIND') {
+      reports++;
+      return new Response('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>', { status: 207, headers: { 'Content-Type': 'application/xml' } });
+    }
+    return new Response('', { status: 404 });
+  };
+  const { state } = await import('../web/shared/store/core.js');
+  state.calendars = [{ href: '/calendars/bob/tasks/', supportsTasks: true, supportsEvents: false, readOnly: false, ctag: '1' }];
+  await assert.rejects(deleteTask({ href: '/calendars/bob/tasks/t.ics', etag: '"loaded"' }), e => e.conflict);
+  assert.ok(reports > 0, 'the task list was not reloaded after the conflict');
+});
