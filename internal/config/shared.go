@@ -205,6 +205,10 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 		if err != nil {
 			return nil, err
 		}
+		pushDropAfter, err := optDur("push.drop_failing_after", m.File.Push.DropFailingAfter)
+		if err != nil {
+			return nil, err
+		}
 		imipReclaim, err := optDur("scheduling.imip.queue.reclaim_after", m.File.Scheduling.IMip.Queue.ReclaimAfter)
 		if err != nil {
 			return nil, err
@@ -277,7 +281,11 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 				VAPIDPrivateKey: m.File.Push.VAPIDPrivateKey,
 				TopicSecret:     m.File.Push.TopicSecret,
 
-				MaxSubscriptions: m.File.Push.MaxSubscriptions,
+				MaxSubscriptions:  m.File.Push.MaxSubscriptions,
+				SendConcurrency:   m.File.Push.SendConcurrency,
+				SendsPerUser:      m.File.Push.SendsPerUser,
+				DropAfterFailures: m.File.Push.DropAfterFailures,
+				DropFailingAfter:  pushDropAfter,
 			},
 			IMipQueue: server.IMipQueueConfig{
 				CredentialKey: imipKey,

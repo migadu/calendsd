@@ -204,6 +204,11 @@ type PushConfig struct {
 	// MaxSubscriptions caps live push subscriptions per principal; zero
 	// means push.DefaultMaxSubscriptionsPerPrincipal.
 	MaxSubscriptions int
+	// Delivery tuning, push.Config's; zero means the push package's default.
+	SendConcurrency   int
+	SendsPerUser      int
+	DropAfterFailures int
+	DropFailingAfter  time.Duration
 }
 
 // Canonical renders the effective configuration as one deterministic line.
@@ -256,6 +261,10 @@ func (c Config) pushConfig() push.Config {
 		BaseURI:         base,
 
 		MaxSubscriptionsPerPrincipal: c.Push.MaxSubscriptions,
+		SendConcurrency:              c.Push.SendConcurrency,
+		SendsPerPrincipal:            c.Push.SendsPerUser,
+		MaxSendFailures:              c.Push.DropAfterFailures,
+		FailingFor:                   c.Push.DropFailingAfter,
 	}
 }
 

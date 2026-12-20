@@ -10,6 +10,8 @@
 // committed change — wakes the dispatch worker.
 package push
 
+import "time"
+
 // NS is the WebDAV-Push XML namespace.
 const NS = "https://bitfire.at/webdav-push"
 
@@ -35,6 +37,15 @@ type Config struct {
 	// MaxSubscriptionsPerPrincipal caps live subscriptions per principal
 	// ([push] max_subscriptions); zero means DefaultMaxSubscriptionsPerPrincipal.
 	MaxSubscriptionsPerPrincipal int
+	// SendConcurrency caps sends in flight across the worker ([push]
+	// send_concurrency); SendsPerPrincipal caps one principal's share of
+	// them (sends_per_user). A subscription is deleted after MaxSendFailures
+	// failed sends in a row over at least FailingFor (drop_after_failures,
+	// drop_failing_after). Zero means the defaults: 8, 2, 10 and 24 hours.
+	SendConcurrency   int
+	SendsPerPrincipal int
+	MaxSendFailures   int
+	FailingFor        time.Duration
 }
 
 // Valid reports whether the secrets required to run push are all present.

@@ -56,7 +56,7 @@ func (s *prefixStaller) Send(ctx context.Context, sub Subscription, _ string, _ 
 }
 
 // One principal's subscriptions pointing at a tarpit hold at most
-// sendsPerPrincipal of the shared slots. Before, twenty of them held all
+// defaultSendsPerPrincipal of the shared slots. Before, twenty of them held all
 // eight for the send timeout, and every other user's push waited
 // (review-2026-12 A1).
 func TestOnePrincipalCannotHoldEverySendSlot(t *testing.T) {
@@ -111,8 +111,8 @@ func (f *failingSender) count() int {
 	return f.sends
 }
 
-// A subscription whose sends keep failing is deleted after maxSendFailures
-// in a row over failingFor, and one refused or timed out is paused in
+// A subscription whose sends keep failing is deleted after defaultMaxSendFailures
+// in a row over defaultFailingFor, and one refused or timed out is paused in
 // between, longer each time; so is one answered 429 or 5xx, or an endpoint
 // answering 503 just inside the send timeout holds every dispatch of its
 // collection. Before, it was sent to on every change for ever
@@ -153,14 +153,14 @@ func TestFailingSubscriptionBacksOffAndIsDeleted(t *testing.T) {
 				t.Fatalf("%d sends right after a failure, want %d", n, want)
 			}
 			// Many failures in a short while delete nothing.
-			for range 2 * maxSendFailures {
+			for range 2 * defaultMaxSendFailures {
 				clock = clock.Add(failureBackoffMax / 10)
 				w.dispatch(ctx, key)
 			}
 			if live() != 1 {
 				t.Fatal("the subscription was deleted within hours")
 			}
-			for range maxSendFailures {
+			for range defaultMaxSendFailures {
 				clock = clock.Add(failureBackoffMax)
 				w.dispatch(ctx, key)
 			}
@@ -216,5 +216,24 @@ func TestSubscriptionToAReplacedCollectionIsDropped(t *testing.T) {
 	w.dispatch(context.Background(), key)
 	if n := sender.count(); n != 1 {
 		t.Errorf("%d notifications for an unchanged collection, want 1", n)
+	}
+}
+
+// The failure policy comes from the config ([push] drop_after_failures,
+// drop_failing_after); zero keeps the defaults.
+func TestFailurePolicyFromConfig(t *testing.T) {
+	db := openScratchDB(t, "calserver_push_policy_cfg")
+	store := &Store{DB: db}
+	key := subscribeTo(t, &storage.CalDAV{DB: db}, store, "principals/alice", "cal", 1, "https://broken.example/")
+	clock := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	w := &Worker{cfg: Config{TopicSecret: "s", MaxSendFailures: 2, FailingFor: time.Hour},
+		store: store, sender: &failingSender{status: 503}, checker: okChecker{}, log: slog.Default(),
+		now: func() time.Time { return clock }}
+	for range 3 {
+		w.dispatch(context.Background(), key)
+		clock = clock.Add(time.Hour)
+	}
+	if subs, _ := store.AllLive(); len(subs) != 0 {
+		t.Errorf("%d subscriptions left after 3 failures over 2 hours, with 2 over 1 hour configured", len(subs))
 	}
 }

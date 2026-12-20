@@ -233,6 +233,13 @@ type Config struct {
 		// (default 50). The one deployment-specific knob in the push
 		// hardening: a site with many devices per user may raise it.
 		MaxSubscriptions int
+		// SendConcurrency, SendsPerUser, DropAfterFailures and
+		// DropFailingAfter tune delivery (internal/push); zero or empty
+		// means the built-in default.
+		SendConcurrency   int
+		SendsPerUser      int
+		DropAfterFailures int
+		DropFailingAfter  string
 	}
 }
 
@@ -442,6 +449,10 @@ func Load(path string) (*Config, error) {
 	cfg.Push.VAPIDPrivateKey = str("push.vapid_private_key")
 	cfg.Push.TopicSecret = str("push.topic_secret")
 	cfg.Push.MaxSubscriptions = integer("push.max_subscriptions")
+	cfg.Push.SendConcurrency = integer("push.send_concurrency")
+	cfg.Push.SendsPerUser = integer("push.sends_per_user")
+	cfg.Push.DropAfterFailures = integer("push.drop_after_failures")
+	cfg.Push.DropFailingAfter = str("push.drop_failing_after")
 
 	for key := range flat {
 		if !consumed[key] {

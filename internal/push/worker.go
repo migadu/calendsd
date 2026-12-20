@@ -35,19 +35,19 @@ const reconnectBackoff = 5 * time.Second
 // listen goroutine with the worker's lifetime context, so a single endpoint
 // that never answered stalled every collection's notifications until restart.
 const (
-	// sendConcurrency caps in-flight pushes across all collections.
-	sendConcurrency = 8
+	// defaultSendConcurrency caps in-flight pushes across all collections.
+	defaultSendConcurrency = 8
 	// defaultSendTimeout bounds one push, including the ACL re-check.
 	defaultSendTimeout = 15 * time.Second
 	// slowSendWarn is the latency above which a send is logged, so a
 	// degrading push service is visible before it is a stall.
 	slowSendWarn = 5 * time.Second
-	// sendsPerPrincipal caps one principal's share of sendConcurrency, so
+	// defaultSendsPerPrincipal caps one principal's share of defaultSendConcurrency, so
 	// the subscriptions of one user pointing at a tarpit cannot hold every
 	// slot (review-2026-12 A1).
-	sendsPerPrincipal = 2
-	// A subscription whose sends have failed maxSendFailures times in a row
-	// over at least failingFor is deleted; a client that is still around
+	defaultSendsPerPrincipal = 2
+	// A subscription whose sends have failed defaultMaxSendFailures times in a row
+	// over at least defaultFailingFor is deleted; a client that is still around
 	// subscribes again. The time keeps a push service's outage of hours
 	// from deleting everyone's subscriptions. After any failed send the
 	// subscription is skipped for a pause that doubles from
@@ -56,10 +56,10 @@ const (
 	// the pause is over. Without the pause on a 429 or 5xx too, an endpoint
 	// answering 503 just inside the send timeout held every dispatch of
 	// its collection.
-	maxSendFailures   = 10
-	failingFor        = 24 * time.Hour
-	failureBackoffMin = time.Minute
-	failureBackoffMax = 6 * time.Hour
+	defaultMaxSendFailures = 10
+	defaultFailingFor      = 24 * time.Hour
+	failureBackoffMin      = time.Minute
+	failureBackoffMax      = 6 * time.Hour
 )
 
 // endpointHealth is a subscription's run of failed sends.
@@ -103,7 +103,7 @@ type Worker struct {
 	inflight map[string]bool
 	redo     map[string]bool
 	// principalSlots bounds each principal's sends in flight
-	// (sendsPerPrincipal); health tracks the subscriptions whose last sends
+	// (defaultSendsPerPrincipal); health tracks the subscriptions whose last sends
 	// failed, by id. Both under mu.
 	principalSlots map[string]chan struct{}
 	health         map[int64]*endpointHealth
@@ -120,7 +120,7 @@ func (w *Worker) init() {
 		if w.sendTimeout <= 0 {
 			w.sendTimeout = defaultSendTimeout
 		}
-		w.sem = make(chan struct{}, sendConcurrency)
+		w.sem = make(chan struct{}, orDefault(w.cfg.SendConcurrency, defaultSendConcurrency))
 		w.results = make(chan dispatchResult, 1024)
 		w.inflight = map[string]bool{}
 		w.redo = map[string]bool{}
@@ -138,7 +138,7 @@ func (w *Worker) principalSlot(principal string) chan struct{} {
 	defer w.mu.Unlock()
 	slot := w.principalSlots[principal]
 	if slot == nil {
-		slot = make(chan struct{}, sendsPerPrincipal)
+		slot = make(chan struct{}, orDefault(w.cfg.SendsPerPrincipal, defaultSendsPerPrincipal))
 		w.principalSlots[principal] = slot
 	}
 	return slot
@@ -193,7 +193,8 @@ func (w *Worker) sendFailed(s Subscription) {
 	h.failures++
 	h.last = now
 	failures := h.failures
-	gone := failures >= maxSendFailures && now.Sub(h.since) >= failingFor
+	gone := failures >= orDefault(w.cfg.MaxSendFailures, defaultMaxSendFailures) &&
+		now.Sub(h.since) >= orDefault(w.cfg.FailingFor, defaultFailingFor)
 	if gone {
 		delete(w.health, s.ID)
 	} else {
@@ -509,8 +510,8 @@ func (w *Worker) dispatch(ctx context.Context, key string) (retry bool) {
 	topic := w.cfg.Topic(kind, id)
 	payload := buildPushMessage(topic, syncTokenPrefix+strconv.FormatInt(token, 10))
 
-	// Sends run concurrently, bounded by sendsPerPrincipal per principal,
-	// sendConcurrency across the worker and sendTimeout each; the call
+	// Sends run concurrently, bounded by defaultSendsPerPrincipal per principal,
+	// defaultSendConcurrency across the worker and sendTimeout each; the call
 	// returns once every send for this collection has settled. The
 	// principal's slot is taken first, so a send waiting for it holds no
 	// shared one.
@@ -624,6 +625,14 @@ func (w *Worker) resolveCollection(ctx context.Context, path string) (kind, id s
 		return "", "", false
 	}
 	return collectionKey(node)
+}
+
+// orDefault is v, or def when v is not set.
+func orDefault[T int | time.Duration](v, def T) T {
+	if v > 0 {
+		return v
+	}
+	return def
 }
 
 // splitKey parses a "kind:id" notification payload.

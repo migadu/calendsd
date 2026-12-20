@@ -365,3 +365,11 @@ vapid_subject = ""          # RFC 8292 'sub' claim, e.g. "mailto:admin@example.c
 vapid_public_key = ""       # base64url P-256 VAPID public key.
 vapid_private_key = ""      # base64url P-256 VAPID private key (SECRET).
 topic_secret = ""           # HMAC key for opaque per-collection topics (SECRET).
+max_subscriptions = 50      # Live push subscriptions one user may hold.
+send_concurrency = 8        # Notifications sent at once, across all users.
+sends_per_user = 2          # Of those, at most this many for one user, so one
+                            # user's unreachable endpoints cannot hold them all.
+drop_after_failures = 10    # A subscription whose sends fail this many times
+drop_failing_after = "24h"  # in a row, over at least this long, is deleted;
+                            # the client subscribes again. Between failures
+                            # it is paused, from a minute up to six hours.

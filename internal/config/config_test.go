@@ -247,3 +247,19 @@ func TestDuplicateSectionsAndKeysAreRefused(t *testing.T) {
 		t.Errorf("a section and its subsection: %v", err)
 	}
 }
+
+// [push] delivery settings parse, durations included; a bad duration is
+// refused naming the key.
+func TestPushDeliverySettings(t *testing.T) {
+	m, err := resolveArgs(t, "[push]\nsend_concurrency = 16\nsends_per_user = 3\ndrop_after_failures = 5\ndrop_failing_after = \"12h\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := m.Server.Push
+	if p.SendConcurrency != 16 || p.SendsPerUser != 3 || p.DropAfterFailures != 5 || p.DropFailingAfter != 12*time.Hour {
+		t.Errorf("push settings = %+v", p)
+	}
+	if _, err := resolveArgs(t, "[push]\ndrop_failing_after = \"a day\"\n"); err == nil || !strings.Contains(err.Error(), "drop_failing_after") {
+		t.Errorf("a bad duration: %v", err)
+	}
+}
