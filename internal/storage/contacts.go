@@ -258,8 +258,11 @@ type Suggestion struct {
 //
 // The table is not charged to the quota, so it is bounded instead
 // (review-2026-12 A7): one call takes the first maxFrecencyBump distinct
-// addresses, and a principal keeps their maxFrecencyRows most used ones,
-// the least used (then least recently used) going first.
+// addresses, and a principal keeps their maxFrecencyRows most recently
+// used ones. Rows go least recently used first, seeded rows (never used
+// here) before any, the lowest counts first among those. Ranking by count
+// instead turned a full table away from every new correspondent, which
+// starts at one.
 func (f *Frecency) Bump(ctx context.Context, principalURI string, entries []FrecencyEntry) (int, error) {
 	type agg struct {
 		name string
@@ -294,6 +297,12 @@ func (f *Frecency) Bump(ctx context.Context, principalURI string, entries []Frec
 	sort.Strings(emails) // a fixed lock order, so two concurrent bumps cannot deadlock
 
 	return len(merged), withTx(ctx, f.DB, func(tx *sql.Tx) error {
+		// One Bump per principal at a time: the trim below locks the rows it
+		// deletes in no particular order, and from its own snapshot it could
+		// delete a row a concurrent Bump has just used.
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('contact_frecency:' || $1, 0))`, principalURI); err != nil {
+			return err
+		}
 		for _, email := range emails {
 			a := merged[email]
 			if _, err := tx.ExecContext(ctx, `
@@ -307,6 +316,7 @@ ON CONFLICT (principal, email) DO UPDATE
 				return fmt.Errorf("bumping frecency for %s: %w", email, err)
 			}
 		}
+		// Under the advisory lock, no other Bump's rows change meanwhile.
 		// Sorts the principal's rows once (at most maxFrecencyRows and the
 		// few this call added) and deletes the tail by key. The set is
 		// materialized: as an IN subquery, the planner, before the table's
@@ -314,7 +324,7 @@ ON CONFLICT (principal, email) DO UPDATE
 		if _, err := tx.ExecContext(ctx, `
 WITH doomed AS MATERIALIZED (
        SELECT email FROM contact_frecency WHERE principal = $1
-        ORDER BY frec + seed_frec DESC, last_used DESC NULLS LAST, email
+        ORDER BY last_used DESC NULLS LAST, frec + seed_frec DESC, email
        OFFSET $2)
 DELETE FROM contact_frecency f USING doomed d
  WHERE f.principal = $1 AND f.email = d.email`, principalURI, maxFrecencyRows); err != nil {
