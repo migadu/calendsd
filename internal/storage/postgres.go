@@ -376,6 +376,21 @@ func (b *CalDAV) DeleteCalendar(ctx context.Context, id caldav.CalendarID) error
 // and the calendars row itself. Shared by DeleteCalendar's owner branch and
 // AdminWrites.DeleteUserCascade so the two delete paths cannot drift.
 func deleteCalendarRows(ctx context.Context, tx *sql.Tx, calendarID string) error {
+	// Its instance rows, then the calendar's row, the order the other
+	// writers take them in: a sharee's PROPPATCH and the sharing code lock
+	// an instance and then the calendar (recordChange, foreign keys), and
+	// the calendar locked first deadlocked against them. Then the
+	// calendar's row before anything is deleted, as every writer of its
+	// objects locks it (lockCollection), so no object can be added behind
+	// the delete. A calendar already gone may still have left rows behind;
+	// they go all the same.
+	if _, err := tx.ExecContext(ctx,
+		`SELECT 1 FROM calendarinstances WHERE calendarid = $1 ORDER BY id FOR UPDATE`, calendarID); err != nil {
+		return err
+	}
+	if err := lockCollection(ctx, tx, calendarLog, calendarID, true); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
 	// push_subscriptions has no foreign key (it is calendsd-only); a
 	// deleted calendar's subscriptions would otherwise linger until they
 	// expire (audit 6.5).

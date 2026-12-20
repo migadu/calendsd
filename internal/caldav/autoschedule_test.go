@@ -1,10 +1,13 @@
 package caldav_test
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/auth"
@@ -203,5 +206,74 @@ func TestCalendarUserTypeRoom(t *testing.T) {
 	}
 	if out := cuType("/principals/team1/"); !strings.Contains(out, ">GROUP<") && !strings.Contains(out, "user-type>GROUP") {
 		t.Errorf("group principal calendar-user-type: want GROUP in\n%s", out)
+	}
+}
+
+// slowCreateBackend stores objects only after a pause, which holds open the
+// window between a room deciding it is free and its copy being stored.
+type slowCreateBackend struct {
+	*caldav.MockSchedulingBackend
+}
+
+func (b slowCreateBackend) CreateCalendarObject(ctx context.Context, id caldav.CalendarID, uri string, data []byte) (string, error) {
+	time.Sleep(50 * time.Millisecond)
+	return b.MockSchedulingBackend.CreateCalendarObject(ctx, id, uri, data)
+}
+
+// TestAutoScheduleConcurrentBookingsDoNotDoubleBook: bookings of the same
+// hour that arrive together are decided one at a time, so the room accepts
+// one and declines the rest (review-2026-12 S3). Each used to find the room
+// free and all were accepted.
+func TestAutoScheduleConcurrentBookingsDoNotDoubleBook(t *testing.T) {
+	principals := &acl.MemoryBackend{Principals: []acl.Principal{
+		{URI: "principals/user1", Props: map[xmlNM]any{
+			{Space: "urn:calendsd", Local: "email-address"}: "user1@example.org",
+		}},
+		{URI: "principals/resource1", Props: map[xmlNM]any{
+			{Space: "urn:calendsd", Local: "email-address"}: "resource1@example.org",
+		}},
+	}}
+	mockBackend := &caldav.MockSchedulingBackend{}
+	mockBackend.Calendars = []caldav.CalendarInfo{
+		{ID: caldav.CalendarID{Calendar: "1"}, URI: "default", PrincipalURI: "principals/user1"},
+		{ID: caldav.CalendarID{Calendar: "2"}, URI: "default", PrincipalURI: "principals/resource1"},
+	}
+	mockBackend.Objects = map[caldav.CalendarID]map[string]*caldav.ObjectInfo{}
+	root := mock.NewCollection("root")
+	root.Attach(acl.NewPrincipalCollection(principals, "principals"))
+	root.Attach(caldav.NewCalendarRoot(principals, slowCreateBackend{mockBackend}, "calendars"))
+	srv := dav.NewServer("/", root)
+	srv.AddPlugin(auth.NewLoggedInPlugin("principals/user1"))
+	srv.AddPlugin(&acl.Plugin{AdminPrincipals: []string{"principals/admin"}})
+	srv.AddPlugin(&caldav.Plugin{})
+	srv.AddPlugin(&caldav.SchedulePlugin{
+		AutoSchedule: func(principalURI string) bool {
+			return strings.HasPrefix(principalURI, "principals/resource")
+		},
+	})
+
+	const bookings = 4
+	var wg sync.WaitGroup
+	codes := make([]int, bookings)
+	for i := range bookings {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("PUT", fmt.Sprintf("/calendars/user1/default/r%d.ics", i),
+				strings.NewReader(bookingICS(fmt.Sprintf("race-%d", i), "20260901T100000Z", "20260901T110000Z")))
+			req.Header.Set("Content-Type", "text/calendar")
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, req)
+			codes[i] = w.Code
+		}()
+	}
+	wg.Wait()
+	for i, code := range codes {
+		if code != 201 {
+			t.Fatalf("PUT %d = %d", i, code)
+		}
+	}
+	if n := len(mockBackend.Objects[caldav.CalendarID{Calendar: "2"}]); n != 1 {
+		t.Errorf("the room accepted %d bookings of one hour, want 1", n)
 	}
 }

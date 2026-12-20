@@ -174,6 +174,17 @@ func (p *SchedulePlugin) scheduleLocalDelivery(r *http.Request, msg *ical.Messag
 		return
 	}
 
+	// One delivery to this recipient at a time, from looking up their copy
+	// to writing it (review-2026-12 S3). Without it, two bookings of one
+	// room for the same hour each found the room free and both were
+	// accepted, and two deliveries of one new event each found no copy
+	// and stored one. The write-back locker spans nodes when it is an
+	// AdvisoryLocker. Nothing below takes another lock of that locker,
+	// so a key that shares an in-process stripe with a write-back only
+	// waits for it.
+	unlock := p.writeBackLocker().Lock(ctx, "deliver:"+principalURI)
+	defer unlock()
+
 	// The copy is read, changed and written back. Two messages for the same
 	// event can arrive at once (two attendees answering), and a plain write
 	// would let the second undo the first, so the write is conditional on the
