@@ -147,3 +147,23 @@ test('accepting with no stored copy creates one, create-only', async () => {
   const puts = writes.filter(w => w.method === 'PUT');
   assert.deepEqual(puts.map(w => [w.url, w.ifNoneMatch]), [['/calendars/bob/work/w.ics', '*']]);
 });
+
+// Answering a one-occurrence REQUEST on the stored copy answers only that
+// occurrence; setting PARTSTAT across the copy answered the whole series.
+test('accepting an occurrence REQUEST answers only that occurrence of the stored copy', async () => {
+  const stored = series(0).replace('METHOD:REQUEST\r\n', '');
+  const objects = {
+    '/calendars/bob/inbox/b.ics': occurrence('REQUEST', '20270111T090000Z', 1),
+    '/calendars/bob/work/delivered-by-server.ics': stored,
+  };
+  const writes = serve(objects);
+  await loadInvites();
+  await answerInvite(state.invites[0], 'DECLINED');
+  const put = writes.find(w => w.method === 'PUT');
+  assert.equal(put.url, '/calendars/bob/work/delivered-by-server.ics');
+  const events = put.body.split('BEGIN:VEVENT').slice(1);
+  assert.equal(events.length, 2);
+  assert.doesNotMatch(events[0], /PARTSTAT=DECLINED/, 'the series was declined');
+  assert.match(events[1], /RECURRENCE-ID:20270111T090000Z/);
+  assert.match(events[1], /PARTSTAT=DECLINED/);
+});

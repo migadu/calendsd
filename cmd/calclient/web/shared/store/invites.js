@@ -141,7 +141,7 @@ export async function answerInvite(invite, partstat, calHref = state.prefs.defau
       ?? (invite.uid ? (await findByUid(invite.uid, writableCalendars()))?.href : undefined);
     if (existing) {
       const { text, etag } = await getObject(existing);
-      await putObject(existing, ical.setPartstat(text, myEmail(), partstat), etag);
+      await putObject(existing, answerCopy(text, invite, partstat), etag);
     } else {
       const writable = writableCalendars();
       const target = writable.some(c => c.href === calHref) ? calHref : writable[0]?.href;
@@ -159,6 +159,34 @@ export async function answerInvite(invite, partstat, calHref = state.prefs.defau
     throw e;
   }
   await Promise.all([loadInvites(), refreshEvents()]);
+}
+
+// answerCopy sets our PARTSTAT on a stored copy for what the invitation is
+// about: the whole event, or only the occurrences it names (their overrides,
+// created from the master where the copy has none). Setting it across the
+// copy answered a one-occurrence REQUEST for the whole series.
+function answerCopy(text, invite, partstat) {
+  if (!invite.rids?.length) return ical.setPartstat(text, myEmail(), partstat);
+  const lines = ical.unfold(invite.text);
+  let out = text;
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^BEGIN:VEVENT$/i.test(lines[i])) continue;
+    const end = lines.findIndex((l, j) => j > i && /^END:VEVENT$/i.test(l));
+    // The VEVENT's own lines, not those of a VALARM inside it.
+    const top = [];
+    let depth = 0;
+    for (const l of lines.slice(i + 1, end < 0 ? lines.length : end)) {
+      if (/^BEGIN:/i.test(l)) depth++;
+      else if (/^END:/i.test(l)) depth--;
+      else if (depth === 0) top.push(l);
+    }
+    const find = re => top.find(l => re.test(l)) ?? null;
+    const ridLine = find(/^RECURRENCE-ID[;:]/i);
+    const dtstartLine = find(/^DTSTART[;:]/i);
+    if (!ridLine || !dtstartLine) continue;
+    out = ical.setOccurrencePartstat(out, myEmail(), partstat, { ridLine, dtstartLine, dtendLine: find(/^DTEND[;:]/i) });
+  }
+  return out;
 }
 
 // answerEvent updates our PARTSTAT on an event already stored on the
