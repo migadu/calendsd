@@ -94,6 +94,10 @@ func (b *CalDAV) scanObjects(ctx context.Context, id caldav.CalendarID, query st
 	return out, rows.Err()
 }
 
+// floatingSlack is the widest UTC offset, by which the time-range
+// prefilter widens a query window (see CalendarQuery).
+const floatingSlack = 14 * time.Hour
+
 // CalendarQuery prefilters candidate objects in SQL by component type and the
 // denormalized firstoccurence/lastoccurence bounds. The occurrence filters are
 // NULL-safe so objects without computed bounds are never wrongly excluded —
@@ -116,6 +120,16 @@ func (b *CalDAV) CalendarQuery(ctx context.Context, id caldav.CalendarID, compon
 	// last occurrence at or past ical.OpenEndedLastOccurrence is
 	// open-ended (an infinite rule, or a clamped bound): it is a candidate
 	// whatever the window start, and the validator decides.
+	// The stored bounds read floating and all-day values as UTC (as sabre
+	// does), but a floating time is in the calendar's zone (RFC 4791 §9.9),
+	// up to 14 hours either side. The window is widened by that much so no
+	// such object is dropped here; the validator decides (review-2026-12 C5).
+	if !end.IsZero() {
+		end = end.Add(floatingSlack)
+	}
+	if !start.IsZero() {
+		start = start.Add(-floatingSlack)
+	}
 	if !end.IsZero() {
 		args = append(args, end.Unix())
 		q += fmt.Sprintf(" AND (firstoccurence IS NULL OR firstoccurence < $%d::bigint)", len(args))
