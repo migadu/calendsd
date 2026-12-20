@@ -80,7 +80,9 @@ export async function startImport(file) {
         await putObject(eventHref(cal, uid), body, null);
         job.added++;
       } catch (e) {
-        if (e.status === 412) job.present++;
+        // 412: stored under this name. 403 no-uid-conflict: stored under
+        // another name, as a client or the server's delivery named it.
+        if (e.status === 412 || (e.status === 403 && /no-uid-conflict/.test(e.detail))) job.present++;
         else { job.failed++; if (e.quota === 'full') full = e; }
       }
       tick();

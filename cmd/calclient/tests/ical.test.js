@@ -849,3 +849,14 @@ test('splitObjects copies events and tasks as the file has them', () => {
   assert.match(objs[1].text, /BEGIN:VTODO\r\nUID:fresh\r\nSUMMARY:no uid\r\nEND:VTODO/);
   assert.doesNotMatch(objs[1].text, /VTIMEZONE/);
 });
+
+test('splitObjects takes each object\'s zones from its own VCALENDAR', () => {
+  const cal = (uid, off) => ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VTIMEZONE', 'TZID:Custom', 'BEGIN:STANDARD', 'DTSTART:16010101T000000',
+    `TZOFFSETFROM:${off}`, `TZOFFSETTO:${off}`, 'END:STANDARD', 'END:VTIMEZONE',
+    'BEGIN:VEVENT', `UID:${uid}`, 'DTSTART;TZID=Custom:20270101T100000', 'END:VEVENT', 'END:VCALENDAR'];
+  const objs = ical.splitObjects([...cal('a', '+0100'), ...cal('b', '-0500'), ''].join('\r\n'));
+  assert.match(objs[0].text, /TZOFFSETTO:\+0100/);
+  assert.match(objs[1].text, /TZOFFSETTO:-0500/);
+  assert.doesNotMatch(objs[1].text, /\+0100/);
+});

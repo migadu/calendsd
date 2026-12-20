@@ -7,6 +7,7 @@ const { login } = require('./helpers');
 const TAG = 'IcsImportE2E';
 const auth = { Authorization: 'Basic ' + Buffer.from('bob:bob').toString('base64') };
 const UIDS = [`${TAG}-event`, `${TAG}-task`];
+const OTHER = 'ics-import-e2e-other-name.ics';
 
 // find returns the hrefs of this spec's objects in bob's calendars.
 async function find(request) {
@@ -15,8 +16,8 @@ async function find(request) {
     .filter(h => h !== '/calendars/bob/');
   const out = [];
   for (const cal of cals) {
-    for (const uid of UIDS) {
-      const href = cal + encodeURIComponent(uid) + '.ics';
+    for (const name of [...UIDS.map(uid => encodeURIComponent(uid) + '.ics'), OTHER]) {
+      const href = cal + name;
       if ((await request.fetch(href, { headers: auth })).ok()) out.push(href);
     }
   }
@@ -76,5 +77,25 @@ test.describe('.ics import', () => {
     await expect(page.locator('#st-import-note')).toContainText('skipped 2 already in the calendar');
     const after = await (await request.fetch(href, { headers: auth })).text();
     expect(after).toContain(`SUMMARY:${TAG} edited`);
+  });
+
+  test('an event stored under another name counts as already in the calendar', async ({ page, request }) => {
+    await login(page);
+    const cal = await page.evaluate(() => JSON.parse(localStorage.getItem('calweb.prefs') || '{}').defaultCal);
+    expect(cal).toBeTruthy();
+    const event = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//e2e//EN',
+      'BEGIN:VEVENT', `UID:${TAG}-event`, 'DTSTAMP:20261201T000000Z',
+      'DTSTART:20261221T100000Z', 'DTEND:20261221T110000Z', `SUMMARY:${TAG} event`,
+      'END:VEVENT', 'END:VCALENDAR'].join('\r\n') + '\r\n';
+    const put = await request.fetch(cal + OTHER, {
+      method: 'PUT', headers: { ...auth, 'Content-Type': 'text/calendar' }, data: event,
+    });
+    expect(put.ok()).toBeTruthy();
+
+    await page.evaluate(() => { history.pushState({}, '', '/cal/settings'); dispatchEvent(new PopStateEvent('popstate')); });
+    await page.locator('#st-import').waitFor();
+    await page.setInputFiles('#st-import', { name: 'import.ics', mimeType: 'text/calendar', buffer: Buffer.from(event) });
+    await expect(page.locator('#st-import-note')).toContainText('skipped 1 already in the calendar');
+    await expect(page.locator('#st-import-note')).not.toContainText('failed');
   });
 });

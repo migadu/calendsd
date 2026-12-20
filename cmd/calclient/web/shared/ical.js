@@ -1136,8 +1136,8 @@ export function splitObjects(text, newUID = () => crypto.randomUUID()) {
   }
   for (const l of logical) l.line = l.raw.map((r, i) => (i ? r.slice(1) : r)).join('');
 
-  const zones = new Map();   // TZID -> VTIMEZONE lines
-  const found = [];          // {type, uid, lines, tzids}
+  let zones = new Map();     // TZID -> VTIMEZONE lines, of the VCALENDAR read
+  const found = [];          // {type, uid, lines, tzids, zones}
   let depth = 0, cur = null, calDepth = -1;
   for (const l of logical) {
     const colon = valueColon(l.line);
@@ -1146,8 +1146,10 @@ export function splitObjects(text, newUID = () => crypto.randomUUID()) {
     if (name === 'BEGIN') {
       depth++;
       const type = value.trim().toUpperCase();
-      if (type === 'VCALENDAR' && !cur) { calDepth = depth; continue; }
-      if (!cur && depth === calDepth + 1) cur = { type, depth, uid: '', lines: [], tzids: new Set() };
+      // A TZID names a zone within its VCALENDAR only: files concatenating
+      // several may reuse one for different rules.
+      if (type === 'VCALENDAR' && !cur) { calDepth = depth; zones = new Map(); continue; }
+      if (!cur && depth === calDepth + 1) cur = { type, depth, uid: '', lines: [], tzids: new Set(), zones };
     }
     if (cur) {
       cur.lines.push(...l.raw);
@@ -1178,9 +1180,15 @@ export function splitObjects(text, newUID = () => crypto.randomUUID()) {
     objects.get(k).comps.push(c);
   }
   return [...objects.values()].map(({ uid, type, comps }) => {
-    const tzids = new Set(comps.flatMap(c => [...c.tzids]));
     const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//calweb import//EN'];
-    for (const id of tzids) if (zones.has(id)) lines.push(...zones.get(id));
+    const added = new Set();
+    for (const c of comps) {
+      for (const id of c.tzids) {
+        if (added.has(id) || !c.zones.has(id)) continue;
+        added.add(id);
+        lines.push(...c.zones.get(id));
+      }
+    }
     for (const c of comps) lines.push(...c.lines);
     lines.push('END:VCALENDAR');
     return { uid, type, text: lines.join('\r\n') + '\r\n' };
