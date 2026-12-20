@@ -8,7 +8,7 @@ import * as dav from '../dav.js';
 import * as ical from '../ical.js';
 import { state, emit, myEmail } from './core.js';
 import { getObject, putObject, deleteObject } from './objects.js';
-import { instanceFrom, refreshEvents, eventHref } from './events.js';
+import { instanceFrom, refreshEvents, eventHref, ridLine, masterDtstart } from './events.js';
 
 // copiesOf lists the hrefs of every loaded instance carrying a UID — the
 // server auto-delivers invite copies onto the attendee's default calendar,
@@ -158,10 +158,24 @@ export async function answerInvite(invite, partstat, calHref = state.prefs.defau
 // answerEvent updates our PARTSTAT on an event already stored on the
 // calendar (e.g. an invitation auto-delivered by the server, or changing an
 // earlier answer). As with answerInvite, rewriting the stored copy makes the
-// server deliver the iTIP REPLY to the organizer.
-export async function answerEvent(inst, partstat) {
+// server deliver the iTIP REPLY to the organizer. scope 'one' answers only
+// for the occurrence inst is (review-2026-12 W3), 'all' for the whole event.
+export async function answerEvent(inst, partstat, scope = 'all') {
   const { text, etag } = await getObject(inst.href);
-  await putObject(inst.href, ical.setPartstat(text, myEmail(), partstat), etag);
+  let out;
+  if (scope === 'one') {
+    const ds = masterDtstart(text);
+    const m0 = ical.components(ical.parse(text), 'VEVENT').find(v => !ical.prop(v, 'RECURRENCE-ID'));
+    const de = m0 && ical.prop(m0, 'DTEND');
+    out = ical.setOccurrencePartstat(text, myEmail(), partstat, {
+      ridLine: ridLine('RECURRENCE-ID', inst, ds),
+      dtstartLine: ical.occurrenceLine('DTSTART', inst.start, inst.allDay, ds),
+      dtendLine: de ? ical.occurrenceLine('DTEND', inst.end, inst.allDay, de) : null,
+    });
+  } else {
+    out = ical.setPartstat(text, myEmail(), partstat);
+  }
+  await putObject(inst.href, out, etag);
   await refreshEvents();
 }
 

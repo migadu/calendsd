@@ -320,19 +320,55 @@ function masterComponentRange(lines, comp) {
 // VEVENT in the stream) and strips any iTIP METHOD line, so an inbox
 // REQUEST becomes storable calendar data.
 export function setPartstat(text, email, partstat) {
-  const needle = 'mailto:' + email.toLowerCase();
-  const lines = unfold(text).filter(l => !/^METHOD[:;]/i.test(l)).map(l => {
-    if (!/^ATTENDEE[;:]/i.test(l)) return l;
-    // The attendee is the value; a quoted CN may hold an address or a colon.
-    const idx = valueColon(l);
-    if (idx < 0 || l.slice(idx + 1).toLowerCase() !== needle) return l;
-    const head = l.slice(0, idx), value = l.slice(idx);
-    const params = splitParams(head);
-    const at = params.findIndex((p, i) => i > 0 && /^PARTSTAT=/i.test(p));
-    if (at > 0) params[at] = 'PARTSTAT=' + partstat;
-    else params.splice(1, 0, 'PARTSTAT=' + partstat);
-    return params.join(';') + value;
-  });
+  const lines = unfold(text).filter(l => !/^METHOD[:;]/i.test(l)).map(l => partstatLine(l, email, partstat));
+  return fold(lines);
+}
+
+// partstatLine sets PARTSTAT on l when it is the ATTENDEE line of email, and
+// returns any other line unchanged. The attendee is the line's value; a
+// quoted CN may hold an address or a colon.
+function partstatLine(l, email, partstat) {
+  if (!/^ATTENDEE[;:]/i.test(l)) return l;
+  const idx = valueColon(l);
+  if (idx < 0 || l.slice(idx + 1).toLowerCase() !== 'mailto:' + email.toLowerCase()) return l;
+  const params = splitParams(l.slice(0, idx));
+  const at = params.findIndex((p, i) => i > 0 && /^PARTSTAT=/i.test(p));
+  if (at > 0) params[at] = 'PARTSTAT=' + partstat;
+  else params.splice(1, 0, 'PARTSTAT=' + partstat);
+  return params.join(';') + l.slice(idx);
+}
+
+// setOccurrencePartstat answers for one occurrence of a series (RFC 5546
+// §3.2.3): the user's PARTSTAT is set in that occurrence's override, which is
+// created from the master when there is none — the master's properties, with
+// DTSTART/DTEND (dtstartLine, dtendLine or null) moved to the occurrence and
+// no RRULE, RDATE or EXDATE. ridLine names the occurrence. METHOD is removed,
+// as setPartstat does.
+export function setOccurrencePartstat(text, email, partstat, { ridLine, dtstartLine, dtendLine }) {
+  const lines = unfold(text).filter(l => !/^METHOD[:;]/i.test(l));
+  const at = lineInstant(ridLine);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^BEGIN:VEVENT$/i.test(lines[i])) continue;
+    const end = lines.findIndex((l, j) => j > i && /^END:VEVENT$/i.test(l));
+    const rid = end > i && lines.slice(i, end).find(l => /^RECURRENCE-ID/i.test(l));
+    if (rid && lineInstant(rid) === at) {
+      for (let j = i; j < end; j++) lines[j] = partstatLine(lines[j], email, partstat);
+      return fold(lines);
+    }
+  }
+  const range = masterComponentRange(lines, 'VEVENT');
+  if (!range) return fold(lines);
+  const override = [];
+  let depth = 0;
+  for (const l of lines.slice(range[0], range[1] + 1)) {
+    if (/^BEGIN:/i.test(l)) depth++;
+    if (depth === 1 && /^(RRULE|RDATE|EXDATE|DTSTART|DTEND|RECURRENCE-ID)[;:]/i.test(l)) continue;
+    override.push(depth === 1 ? partstatLine(l, email, partstat) : l);
+    if (/^BEGIN:VEVENT$/i.test(l)) override.push(ridLine, dtstartLine, ...(dtendLine ? [dtendLine] : []));
+    if (/^END:/i.test(l)) depth--;
+  }
+  const close = lines.findIndex(l => /^END:VCALENDAR$/i.test(l));
+  lines.splice(close < 0 ? lines.length : close, 0, ...override);
   return fold(lines);
 }
 

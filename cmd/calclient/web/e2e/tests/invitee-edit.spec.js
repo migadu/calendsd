@@ -16,7 +16,7 @@ test.afterEach(async ({ request }) => {
 });
 
 const pad = n => String(n).padStart(2, '0');
-const stamp = d => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}0000Z`;
+const stamp = d => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}00Z`;
 
 // bobsCalendar returns bob's first calendar that holds events, and his address.
 async function bobsCalendar(request) {
@@ -82,4 +82,48 @@ test('an invitee edits only their reminders, and the organizer stays', async ({ 
   expect(unfolded).toContain(`ATTENDEE;CN=Olga;PARTSTAT=ACCEPTED:mailto:${ORGANIZER}`);
   expect(unfolded).toContain(`SUMMARY:${title}`);
   expect(unfolded).toMatch(/BEGIN:VALARM[\s\S]*TRIGGER[^:]*:-PT15M/);
+});
+
+// Declining one occurrence of a weekly invitation answers for that occurrence
+// only (review-2026-12 W3): the stored copy gets an override with DECLINED,
+// the series keeps its answer, and the other occurrences stay on the grid.
+test('declining one occurrence of a series leaves the others', async ({ page, request }) => {
+  const { href, email } = await bobsCalendar(request);
+  const uid = TAG + 'rsvp-' + Date.now();
+  // Today at noon (local), so the first occurrence is in this week's view.
+  const start = new Date(); start.setHours(12, 0, 0, 0);
+  const end = new Date(+start + 3600e3);
+  const objHref = `${href}${uid}.ics`;
+  const ics = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//e2e//EN', 'BEGIN:VEVENT',
+    `UID:${uid}`, `DTSTAMP:${stamp(new Date())}`, `DTSTART:${stamp(start)}`, `DTEND:${stamp(end)}`,
+    'RRULE:FREQ=DAILY;COUNT=3', `SUMMARY:${uid}`,
+    `ORGANIZER;CN=Olga:mailto:${ORGANIZER}`,
+    `ATTENDEE;CN=Olga;PARTSTAT=ACCEPTED:mailto:${ORGANIZER}`,
+    `ATTENDEE;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:${email}`,
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const put = await request.fetch(objHref, {
+    method: 'PUT', headers: { ...auth, 'Content-Type': 'text/calendar; charset=utf-8' }, data: ics,
+  });
+  expect(put.status(), 'PUT the invitation').toBeLessThan(300);
+
+  await login(page);
+  await page.click('#view-seg button[data-view="week"]');
+  const chips = page.locator('.week .block', { hasText: uid });
+  await expect(chips.first()).toBeVisible();
+  const before = await chips.count();
+  await chips.first().click();
+  await page.locator('.rsvp button[data-ps="DECLINED"]').click();
+  await page.getByRole('button', { name: 'This event' }).click();
+  await expect(page.locator('.rsvp')).toHaveCount(0);
+
+  const stored = (await (await request.fetch(objHref, { headers: auth })).text()).replace(/\r\n[ \t]/g, '');
+  const blocks = stored.split('BEGIN:VEVENT').slice(1);
+  expect(blocks).toHaveLength(2);
+  const mine = b => new RegExp(`ATTENDEE[^\\r\\n]*PARTSTAT=([A-Z-]+)[^\\r\\n]*:mailto:${email.replace(/[.+]/g, '\\$&')}`).exec(b)?.[1];
+  expect(mine(blocks[0])).toBe('ACCEPTED');
+  expect(blocks[1]).toMatch(/RECURRENCE-ID/);
+  expect(mine(blocks[1])).toBe('DECLINED');
+  if (before > 1) await expect(chips).toHaveCount(before - 1);
 });
