@@ -17,16 +17,27 @@ export async function setRange(start, end) {
   emit('events');
 }
 
+// latestFetch is the number of the last fetch started per calendar. A fetch
+// whose answer comes back after a later one started, or after the range
+// moved on, is dropped: paging quickly through slow months showed whichever
+// month answered last (review-2026-12 W7).
+const latestFetch = new Map();
+let fetchCount = 0;
+
 export async function fetchCalendarEvents(cal) {
-  if (!state.range) return;
-  const s = ical.utc(state.range.start.toISOString());
-  const e = ical.utc(state.range.end.toISOString());
+  const range = state.range;
+  if (!range) return;
+  const n = ++fetchCount;
+  latestFetch.set(cal.href, n);
+  const s = ical.utc(range.start.toISOString());
+  const e = ical.utc(range.end.toISOString());
   const body = dav.xmlDoc('c:calendar-query', '', dav.xml`
     <d:prop><d:getetag/><c:calendar-data><c:expand start="${s}" end="${e}"/></c:calendar-data></d:prop>
     <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">
       <c:time-range start="${s}" end="${e}"/>
     </c:comp-filter></c:comp-filter></c:filter>`);
   const r = await dav.report(cal.href, body, '1');
+  if (state.range !== range || latestFetch.get(cal.href) !== n) return;
   if (r.status !== 207) return; // keep old data on transient errors
   const out = [];
   for (const resp of dav.msResponses(r.xml)) {
@@ -193,7 +204,7 @@ export async function resolveEvent(uid, occ) {
   // rather than a server-expanded instance — acceptable given the cache covers
   // the on-screen window.
   const cals = state.calendars.filter(c => !state.hidden.has(c.href));
-  const found = (await Promise.all(cals.map(cal => fetchByUid(cal, uid)))).find(Boolean);
+  const found = await findByUid(uid, cals);
   if (!found) return null;
   if (at != null && found.recurring && +found.start !== at) {
     const dur = +found.end - +found.start;
@@ -201,6 +212,12 @@ export async function resolveEvent(uid, occ) {
     return { ...found, start, end: new Date(at + dur) };
   }
   return found;
+}
+
+// findByUid looks up the stored object with a UID in the given calendars,
+// outside the loaded range too: the first match in calendar order, or null.
+export async function findByUid(uid, cals) {
+  return (await Promise.all(cals.map(cal => fetchByUid(cal, uid)))).find(Boolean) || null;
 }
 
 async function fetchByUid(cal, uid) {

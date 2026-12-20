@@ -8,7 +8,7 @@ import * as dav from '../dav.js';
 import * as ical from '../ical.js';
 import { state, emit, myEmail } from './core.js';
 import { getObject, putObject, deleteObject } from './objects.js';
-import { instanceFrom, refreshEvents, eventHref, ridLine, masterDtstart } from './events.js';
+import { instanceFrom, refreshEvents, eventHref, ridLine, masterDtstart, findByUid } from './events.js';
 
 // copiesOf lists the hrefs of every loaded instance carrying a UID — the
 // server auto-delivers invite copies onto the attendee's default calendar,
@@ -133,22 +133,23 @@ export async function answerInvite(invite, partstat, calHref = state.prefs.defau
   try {
     // The server may have auto-delivered a copy of this event onto one of our
     // calendars already; answering must rewrite that copy in place — storing a
-    // second one under the picked calendar would duplicate the event.
-    const existing = copiesOf(invite.uid)[0] ?? invite.existingHref;
+    // second one under the picked calendar would duplicate the event. A copy
+    // outside the loaded range is looked up by UID: the server files it under
+    // a name of its own, so the UID-derived href would miss it, and a copy
+    // there would have been overwritten unseen (review-2026-12 W10).
+    const existing = copiesOf(invite.uid)[0] ?? invite.existingHref
+      ?? (invite.uid ? (await findByUid(invite.uid, writableCalendars()))?.href : undefined);
     if (existing) {
       const { text, etag } = await getObject(existing);
-      await putObject(existing, ical.setPartstat(text, myEmail(), partstat), etag);
+      await putObject(existing, answerCopy(text, invite, partstat), etag);
     } else {
       const writable = writableCalendars();
       const target = writable.some(c => c.href === calHref) ? calHref : writable[0]?.href;
       if (!target) throw new Error('No writable calendar to add this event to.');
       const text = ical.setPartstat(invite.text, myEmail(), partstat);
-      // Unconditional PUT (no If-Match / If-None-Match) is an intentional upsert:
-      // the href is derived from the invite UID and lives in the user's own
-      // calendar, so the only object it can hit is this same event — and a
-      // re-sent REQUEST (a reschedule) must be allowed to update the stored copy,
-      // which If-None-Match:* would reject.
-      await putObject(eventHref(target, invite.uid), text, undefined);
+      // Create-only: no stored copy was found, so one appearing meanwhile (a
+      // delivery racing the answer) fails the PUT instead of being replaced.
+      await putObject(eventHref(target, invite.uid), text, null);
     }
     for (const href of [invite.href, ...(invite.superseded ?? [])]) {
       await deleteObject(href).catch(() => {});
@@ -158,6 +159,34 @@ export async function answerInvite(invite, partstat, calHref = state.prefs.defau
     throw e;
   }
   await Promise.all([loadInvites(), refreshEvents()]);
+}
+
+// answerCopy sets our PARTSTAT on a stored copy for what the invitation is
+// about: the whole event, or only the occurrences it names (their overrides,
+// created from the master where the copy has none). Setting it across the
+// copy answered a one-occurrence REQUEST for the whole series.
+function answerCopy(text, invite, partstat) {
+  if (!invite.rids?.length) return ical.setPartstat(text, myEmail(), partstat);
+  const lines = ical.unfold(invite.text);
+  let out = text;
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^BEGIN:VEVENT$/i.test(lines[i])) continue;
+    const end = lines.findIndex((l, j) => j > i && /^END:VEVENT$/i.test(l));
+    // The VEVENT's own lines, not those of a VALARM inside it.
+    const top = [];
+    let depth = 0;
+    for (const l of lines.slice(i + 1, end < 0 ? lines.length : end)) {
+      if (/^BEGIN:/i.test(l)) depth++;
+      else if (/^END:/i.test(l)) depth--;
+      else if (depth === 0) top.push(l);
+    }
+    const find = re => top.find(l => re.test(l)) ?? null;
+    const ridLine = find(/^RECURRENCE-ID[;:]/i);
+    const dtstartLine = find(/^DTSTART[;:]/i);
+    if (!ridLine || !dtstartLine) continue;
+    out = ical.setOccurrencePartstat(out, myEmail(), partstat, { ridLine, dtstartLine, dtendLine: find(/^DTEND[;:]/i) });
+  }
+  return out;
 }
 
 // answerEvent updates our PARTSTAT on an event already stored on the

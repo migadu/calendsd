@@ -1120,6 +1120,81 @@ export function parse(text) {
   return root;
 }
 
+// splitObjects cuts an .ics file into the objects a calendar stores: one per
+// UID, holding every VEVENT or VTODO with that UID (a recurring series and its
+// overrides) and the VTIMEZONEs they name. The components are copied as the
+// file has them, nested VALARMs, parameter quoting and folding included;
+// re-serializing the parsed tree lost all three (review-2026-12 W4). Returns
+// [{uid, type, text}] in file order; a component without a UID gets a fresh
+// one. A UID used for both an event and a task is split by type.
+export function splitObjects(text, newUID = () => crypto.randomUUID()) {
+  // Logical lines, each with its physical lines (the folding) kept.
+  const logical = [];
+  for (const raw of text.split(/\r?\n/)) {
+    if (/^[ \t]/.test(raw) && logical.length) logical[logical.length - 1].raw.push(raw);
+    else if (raw) logical.push({ raw: [raw] });
+  }
+  for (const l of logical) l.line = l.raw.map((r, i) => (i ? r.slice(1) : r)).join('');
+
+  let zones = new Map();     // TZID -> VTIMEZONE lines, of the VCALENDAR read
+  const found = [];          // {type, uid, lines, tzids, zones}
+  let depth = 0, cur = null, calDepth = -1;
+  for (const l of logical) {
+    const colon = valueColon(l.line);
+    const name = (colon < 0 ? l.line : l.line.slice(0, colon)).split(';')[0].toUpperCase();
+    const value = colon < 0 ? '' : l.line.slice(colon + 1);
+    if (name === 'BEGIN') {
+      depth++;
+      const type = value.trim().toUpperCase();
+      // A TZID names a zone within its VCALENDAR only: files concatenating
+      // several may reuse one for different rules.
+      if (type === 'VCALENDAR' && !cur) { calDepth = depth; zones = new Map(); continue; }
+      if (!cur && depth === calDepth + 1) cur = { type, depth, uid: '', lines: [], tzids: new Set(), zones };
+    }
+    if (cur) {
+      cur.lines.push(...l.raw);
+      if (depth === cur.depth && name === 'UID' && !cur.uid) cur.uid = value;
+      if (depth === cur.depth && name === 'TZID' && cur.type === 'VTIMEZONE') cur.tzid = value;
+      for (const m of l.line.slice(0, colon < 0 ? l.line.length : colon).matchAll(/;TZID=("[^"]*"|[^;:]*)/gi)) {
+        cur.tzids.add(m[1].replace(/^"|"$/g, ''));
+      }
+    }
+    if (name === 'END') {
+      if (cur && depth === cur.depth) {
+        if (cur.type === 'VTIMEZONE') { if (cur.tzid && !zones.has(cur.tzid)) zones.set(cur.tzid, cur.lines); }
+        else if (cur.type === 'VEVENT' || cur.type === 'VTODO') found.push(cur);
+        cur = null;
+      } else if (depth === calDepth) calDepth = -1;
+      depth--;
+    }
+  }
+
+  const objects = new Map();   // type + UID -> {uid, type, comps}
+  for (const c of found) {
+    if (!c.uid) {
+      c.uid = newUID();
+      c.lines.splice(1, 0, `UID:${c.uid}`);
+    }
+    const k = `${c.type}\n${c.uid}`;
+    if (!objects.has(k)) objects.set(k, { uid: c.uid, type: c.type, comps: [] });
+    objects.get(k).comps.push(c);
+  }
+  return [...objects.values()].map(({ uid, type, comps }) => {
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//calweb import//EN'];
+    const added = new Set();
+    for (const c of comps) {
+      for (const id of c.tzids) {
+        if (added.has(id) || !c.zones.has(id)) continue;
+        added.add(id);
+        lines.push(...c.zones.get(id));
+      }
+    }
+    for (const c of comps) lines.push(...c.lines);
+    lines.push('END:VCALENDAR');
+    return { uid, type, text: lines.join('\r\n') + '\r\n' };
+  });
+}
+
 // splitParams splits NAME;P=V;P="a;b" on semicolons outside quotes.
 function splitParams(left) {
   const out = [];
@@ -1168,8 +1243,10 @@ export function vcardValue(v) {
 export function vcardLine(prop) {
   // A '' value marks a valueless vCard 2.1 flag (BASE64, JPEG, HOME…) — re-emit
   // it bare (`;BASE64`) rather than as an empty-valued `;BASE64=`.
+  // The parser strips a value's quotes; one holding ; or : needs them back.
+  // A comma stays bare: TYPE=HOME,PREF is a list, "HOME,PREF" one value.
   const params = Object.entries(prop.params)
-    .map(([k, v]) => (v === '' ? `;${k}` : `;${k}=${v}`)).join('');
+    .map(([k, v]) => (v === '' ? `;${k}` : `;${k}=${/[;:]/.test(v) ? `"${v}"` : v}`)).join('');
   return foldLong(`${prop.name}${params}:${prop.value}`);
 }
 
@@ -1220,13 +1297,15 @@ export function isPhotoLine(line) {
 
 // buildVCard renders a vCard 3.0 from the editor model. `preserve` is an array
 // of pre-rendered content lines (from vcardLine) for unmodeled properties.
-// emails/tels: [{value, type}]; adr: {type, street, city, region, postal, country}.
+// emails/tels: [{value, type}]; adr: {type, pobox, ext, street, city, region,
+// postal, country}, pobox and ext as written (escaped); nRest: N's last three
+// components as written.
 export function buildVCard(m) {
   const e = icalEscape;
   const first = (m.first || '').trim(), last = (m.last || '').trim();
   const fn = (m.fn || `${first} ${last}`).trim() || 'Unnamed';
   const l = ['BEGIN:VCARD', 'VERSION:3.0', `UID:${m.uid}`,
-    `FN:${e(fn)}`, `N:${e(last)};${e(first)};;;`];
+    `FN:${e(fn)}`, `N:${e(last)};${e(first)};${(m.nRest || ['', '', '']).join(';')}`];
   if (m.org) l.push(`ORG:${e(m.org)}`);
   if (m.title) l.push(`TITLE:${e(m.title)}`);
   for (const em of m.emails || []) {
@@ -1238,8 +1317,8 @@ export function buildVCard(m) {
     l.push(`TEL;TYPE=${t.type || 'VOICE'}:${t.value.trim()}`);
   }
   const a = m.adr;
-  if (a && (a.street || a.city || a.region || a.postal || a.country)) {
-    l.push(`ADR;TYPE=${a.type || 'HOME'}:;;${e(a.street || '')};${e(a.city || '')};${e(a.region || '')};${e(a.postal || '')};${e(a.country || '')}`);
+  if (a && (a.pobox || a.ext || a.street || a.city || a.region || a.postal || a.country)) {
+    l.push(`ADR;TYPE=${a.type || 'HOME'}:${a.pobox || ''};${a.ext || ''};${e(a.street || '')};${e(a.city || '')};${e(a.region || '')};${e(a.postal || '')};${e(a.country || '')}`);
   }
   if (m.url) l.push(`URL:${m.url.trim()}`);
   if (m.bday) l.push(`BDAY:${m.bday.trim()}`);

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -311,33 +313,141 @@ func mergeCalendars(info CalendarInfo, blobs [][]byte) (*goical.Calendar, error)
 		setPlain(merged.Props, "X-APPLE-CALENDAR-COLOR", v)
 	}
 
-	seenTZ := map[string]bool{}
+	// The VTIMEZONEs exported under each TZID, by content. Outlook writes
+	// "Customized Time Zone" with different rules into different objects, so a
+	// TZID names one zone only within its object: a later object's different
+	// zone under a TZID already taken is renamed, with its TZID parameters,
+	// rather than dropped for the first one's rules (review-2026-12 C6).
+	type variant struct{ key, name string }
+	zones := map[string][]variant{}
+	taken := map[string]bool{}
 	var timezones, objects []*goical.Component
 	for _, blob := range blobs {
 		cal, err := ical.DecodeStored(blob)
 		if err != nil {
 			return nil, dav.ErrBadRequest("could not parse calendar object: %s", err)
 		}
+		rename := map[string]string{}
+		var own []*goical.Component
 		for _, child := range cal.Children {
 			switch child.Name {
 			case goical.CompEvent, goical.CompToDo, "VJOURNAL":
-				objects = append(objects, child)
+				own = append(own, child)
 			case goical.CompTimezone:
 				tzid := ""
 				if p := child.Props.Get("TZID"); p != nil {
 					tzid = p.Value
 				}
-				if seenTZ[tzid] {
+				// An IANA name means one zone whatever rules the writer put
+				// under it (each client, and the server's own generated
+				// VTIMEZONEs, differ in start year and names), and importers
+				// resolve it by name; so does a zone without a TZID, which
+				// no property can point at. Those keep their name, the first
+				// copy exported as before.
+				if tzid == "" || isIANAZone(tzid) {
+					if len(zones[tzid]) == 0 {
+						zones[tzid] = []variant{{"", tzid}}
+						taken[tzid] = true
+						timezones = append(timezones, child)
+					}
 					continue
 				}
-				seenTZ[tzid] = true
-				timezones = append(timezones, child)
+				key := zoneKey(child)
+				name := ""
+				for _, v := range zones[tzid] {
+					if v.key == key {
+						name = v.name
+						break
+					}
+				}
+				if name == "" {
+					name = tzid
+					for n := 2; taken[name]; n++ {
+						name = fmt.Sprintf("%s (%d)", tzid, n)
+					}
+					taken[name] = true
+					zones[tzid] = append(zones[tzid], variant{key, name})
+					if name != tzid {
+						child.Props.Get("TZID").Value = name
+					}
+					timezones = append(timezones, child)
+				}
+				if name != tzid {
+					rename[tzid] = name
+				}
 			}
 		}
+		for _, c := range own {
+			renameTZIDs(c, rename)
+		}
+		objects = append(objects, own...)
 	}
 	merged.Children = append(merged.Children, timezones...)
 	merged.Children = append(merged.Children, objects...)
 	return merged, nil
+}
+
+// isIANAZone reports whether tzid names a zone in the time zone database.
+func isIANAZone(tzid string) bool {
+	if tzid == "" || tzid == "Local" { // LoadLocation's UTC and local zone
+		return false
+	}
+	_, err := time.LoadLocation(tzid)
+	return err == nil
+}
+
+// zoneKey identifies a VTIMEZONE by its rules: every property but the
+// TZID and the stamps, of it and its STANDARD/DAYLIGHT children, in order.
+func zoneKey(c *goical.Component) string {
+	var b strings.Builder
+	b.WriteString(c.Name)
+	names := make([]string, 0, len(c.Props))
+	for name := range c.Props {
+		switch name {
+		case "TZID", "LAST-MODIFIED", "DTSTAMP", "TZURL":
+			continue
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		for _, p := range c.Props[name] {
+			b.WriteString("\n" + name)
+			params := make([]string, 0, len(p.Params))
+			for k, v := range p.Params {
+				params = append(params, k+"="+strings.Join(v, ","))
+			}
+			slices.Sort(params)
+			for _, kv := range params {
+				b.WriteString(";" + kv)
+			}
+			b.WriteString(":" + p.Value)
+		}
+	}
+	for _, child := range c.Children {
+		b.WriteString("\n{" + zoneKey(child) + "}")
+	}
+	return b.String()
+}
+
+// renameTZIDs points the TZID parameters of c and its children at the names
+// in rename.
+func renameTZIDs(c *goical.Component, rename map[string]string) {
+	if len(rename) == 0 {
+		return
+	}
+	for _, props := range c.Props {
+		for i := range props {
+			if v := props[i].Params.Get("TZID"); v != "" {
+				if name, ok := rename[v]; ok {
+					props[i].Params.Set("TZID", name)
+				}
+			}
+		}
+	}
+	for _, child := range c.Children {
+		renameTZIDs(child, rename)
+	}
 }
 
 // setPlain writes a property without forcing a VALUE parameter (SetText

@@ -10,6 +10,7 @@ import { putObject } from './objects.js';
 import { eventHref, refreshEvents } from './events.js';
 import { loadContacts, putContact, normalizeUID, contactFromCard } from './contacts.js';
 import { loadQuota } from './quota.js';
+import { loadTasks, writableTaskLists } from './tasks.js';
 import { importFill } from './dedup.js';
 
 // The AbortController for the running job, so cancelImport can stop the loop
@@ -36,7 +37,7 @@ export async function startImport(file) {
   const { signal } = controller;
   const job = state.importJob = {
     status: 'running', name: file.name,
-    done: 0, total: 0, added: 0, updated: 0, skipped: 0, failed: 0, error: '',
+    done: 0, total: 0, added: 0, updated: 0, skipped: 0, present: 0, failed: 0, error: '',
   };
   const tick = () => { job.done++; emit('import'); };
   emit('import');
@@ -44,16 +45,13 @@ export async function startImport(file) {
   try {
     const text = await file.text();
     const tree = ical.parse(text);
-    const events = ical.components(tree, 'VEVENT');
     const cards = ical.components(tree, 'VCARD');
-    // Events grouped by UID (a recurring event and its overrides share one file).
-    const byUid = new Map();
-    for (const ev of events) {
-      const uid = ical.propValue(ev, 'UID') || crypto.randomUUID();
-      if (!byUid.has(uid)) byUid.set(uid, []);
-      byUid.get(uid).push(ev);
-    }
-    job.total = byUid.size + cards.length;
+    // Events and tasks, one object per UID (a recurring event and its
+    // overrides share one), copied as the file has them.
+    const objects = ical.splitObjects(text);
+    const taskList = state.calendars.find(c => c.href === state.prefs.defaultCal && c.supportsTasks)
+      || writableTaskLists()[0];
+    job.total = objects.length + cards.length;
     if (!job.total) { job.status = 'empty'; emit('import'); return job; }
     emit('import');
 
@@ -71,22 +69,22 @@ export async function startImport(file) {
     for (const g of state.groups) existing.set(normalizeUID(g.uid), null);
     let full = null;   // the quota refusal that ended the run early, if any
 
-    for (const [uid, group] of byUid) {
+    for (const { uid, type, text: body } of objects) {
       if (signal.aborted) break;
+      const cal = type === 'VTODO' ? taskList?.href : state.prefs.defaultCal;
       try {
-        const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//calweb import//EN'];
-        for (const ev of group) {
-          lines.push('BEGIN:VEVENT');
-          for (const prop of ev.props) {
-            const params = Object.entries(prop.params).map(([k, v]) => `;${k}=${v}`).join('');
-            lines.push(ical.foldLong(`${prop.name}${params}:${prop.value}`));
-          }
-          lines.push('END:VEVENT');
-        }
-        lines.push('END:VCALENDAR');
-        await putObject(eventHref(state.prefs.defaultCal, uid), lines.join('\r\n') + '\r\n', undefined);
+        if (!cal) throw new Error('No task list to import tasks into.');
+        // Create-only: an object already stored (an earlier import of the same
+        // file, or edits made since the export) is left as it is, and no
+        // invitations go out again for it.
+        await putObject(eventHref(cal, uid), body, null);
         job.added++;
-      } catch (e) { job.failed++; if (e.quota === 'full') full = e; }
+      } catch (e) {
+        // 412: stored under this name. 403 no-uid-conflict: stored under
+        // another name, as a client or the server's delivery named it.
+        if (e.status === 412 || (e.status === 403 && /no-uid-conflict/.test(e.detail))) job.present++;
+        else { job.failed++; if (e.quota === 'full') full = e; }
+      }
       tick();
       if (full) break;
     }
@@ -120,7 +118,7 @@ export async function startImport(file) {
     }
 
     // One refresh reflects everything written, instead of one per item.
-    await Promise.all([refreshEvents(), loadContacts()]);
+    await Promise.all([refreshEvents(), loadContacts(), loadTasks(true)]);
     loadQuota();
     // Out of storage: every further item would be refused the same way, so the
     // run stops at the first refusal and reports it (the catch below sets the

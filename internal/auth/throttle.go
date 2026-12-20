@@ -349,7 +349,7 @@ func addressKey(host string) string {
 // Check implements Backend.
 func (l *Limiter) Check(r *http.Request) (string, error) {
 	user, presented := attemptedLogin(r)
-	var addrKey, userKey, pair, pairKey string
+	var addrKey, userKey, pair, pairKey, masterKey, masterPair string
 	if presented {
 		if a, ok := ClientAddress(r); ok {
 			addrKey = a
@@ -381,6 +381,17 @@ func (l *Limiter) Check(r *http.Request) (string, error) {
 		if pairKey != "" {
 			gate = l.ByPair.RetryAfter(pairKey)
 		}
+		// A master login also waits on its credential's bucket, unless the
+		// credential logged in from this address lately (any mailbox behind
+		// it): support staff keep working while it is being sprayed.
+		if masterKey = masterThrottleKey(userKey); masterKey != "" {
+			if addrKey != "" {
+				masterPair = masterKey + "\x00" + addrKey
+			}
+			if !l.isTrusted(masterPair) {
+				gate = max(gate, l.ByUser.RetryAfter(masterKey))
+			}
+		}
 		if gate > wait {
 			wait = gate
 		}
@@ -393,6 +404,7 @@ func (l *Limiter) Check(r *http.Request) (string, error) {
 		principal, err := b.Check(r)
 		if err == nil {
 			l.trust(pair)
+			l.trust(masterPair)
 			return principal, nil
 		}
 		errs = append(errs, err)
@@ -406,11 +418,30 @@ func (l *Limiter) Check(r *http.Request) (string, error) {
 		l.ByAddress.Fail(addrKey)
 		l.ByUser.Fail(userKey)
 		l.ByPair.Fail(pairKey)
+		if masterKey != "" {
+			l.ByUser.Fail(masterKey)
+		}
 	}
 	if len(errs) == 1 {
 		return "", errs[0]
 	}
 	return "", err
+}
+
+// masterThrottleKey is the ByUser key shared by every master login through
+// one master credential, "" for a login that isn't one. A master login,
+// "mailbox@domain@suffix", is checked against the credential behind suffix
+// (rcptd splits at the second "@", see isMasterLogin), so keyed on the whole
+// login each guess with another mailbox got a fresh budget: unlimited guesses
+// at a password that opens every mailbox (review-2026-12 A2). No username
+// contains a NUL, so the key cannot be a username's.
+func masterThrottleKey(login string) string {
+	if !isMasterLogin(login) {
+		return ""
+	}
+	first := strings.IndexByte(login, '@')
+	second := first + 1 + strings.IndexByte(login[first+1:], '@')
+	return "\x00master\x00" + login[second+1:]
 }
 
 // Challenge implements Backend.
