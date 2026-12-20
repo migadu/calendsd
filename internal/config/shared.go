@@ -205,6 +205,10 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 		if err != nil {
 			return nil, err
 		}
+		requestTimeout, err := optDur("server.request_timeout", m.File.Server.RequestTimeout)
+		if err != nil {
+			return nil, err
+		}
 		pushDropAfter, err := optDur("push.drop_failing_after", m.File.Push.DropFailingAfter)
 		if err != nil {
 			return nil, err
@@ -261,6 +265,8 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 			TempFileDir:               m.Str("temp-file-dir", *tempFileDir, m.File.Server.TempFileDir),
 			AutoSchedulePrefixes:      autoPrefixes,
 			AdminPrincipals:           admins,
+			RequestTimeout:            requestTimeout,
+			QuotaCacheAccounts:        m.File.Server.QuotaCacheAccounts,
 			PrincipalsReadable:        m.Bool("principals-readable", *principalsReadable, m.File.CalendarServer.PrincipalsReadable),
 			AutoProvision:             m.Bool("auto-provision", *autoProvision, m.File.CalendarServer.AutoProvision),
 			PerUserProps:              m.Bool("per-user-props", *perUserProps, m.File.CalendarServer.PerUserProps),

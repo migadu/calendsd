@@ -56,6 +56,15 @@ web_url = ""            # calclient origin that emails link to, e.g.
 passwd_file = ""        # Dovecot passwd-file to authenticate against instead
                         # of the users table; see "AUTHENTICATION VIA A DOVECOT
                         # PASSWD-FILE" below. Empty = disabled.
+request_timeout = ""    # How long one DAV request may take, its body's
+                        # transfer included, e.g. "10m". Empty = 300 s.
+                        # Raise it for large imports or exports over slow
+                        # links.
+quota_cache_accounts = 0
+                        # Accounts whose storage usage is kept in memory
+                        # between quota checks; past it idle ones are read
+                        # again when next needed. 0 = 20000. Raise it above
+                        # the number of active users.
 
 # TLS / HTTPS. Leave both empty to serve plain HTTP (terminate TLS in front,
 # e.g. behind a reverse proxy). Basic/Digest send credentials, so if calendsd

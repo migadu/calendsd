@@ -274,3 +274,25 @@ func TestIMipMaxPendingPerUser(t *testing.T) {
 		t.Errorf("MaxPendingPerUser = %d, want 250", got)
 	}
 }
+
+// [server] request_timeout and quota_cache_accounts reach the server config;
+// unset, the defaults apply.
+func TestRequestTimeoutAndQuotaCache(t *testing.T) {
+	m, err := resolveArgs(t, "[server]\nrequest_timeout = \"10m\"\nquota_cache_accounts = 50000\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Server.RequestTimeoutOrDefault(); got != 10*time.Minute {
+		t.Errorf("request timeout = %v, want 10m", got)
+	}
+	if m.Server.QuotaCacheAccounts != 50000 {
+		t.Errorf("QuotaCacheAccounts = %d", m.Server.QuotaCacheAccounts)
+	}
+	m, err = resolveArgs(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Server.RequestTimeoutOrDefault(); got != 300*time.Second {
+		t.Errorf("default request timeout = %v, want 300s", got)
+	}
+}

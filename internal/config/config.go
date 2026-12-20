@@ -41,6 +41,11 @@ func DecodeIMipCredentialKey(b64 string) ([]byte, error) {
 type Config struct {
 	Server struct {
 		Addr string
+		// RequestTimeout bounds one DAV request (duration string, e.g.
+		// "10m"); empty means 300 s. QuotaCacheAccounts is how many
+		// accounts' usage the quota check remembers; 0 means 20,000.
+		RequestTimeout     string
+		QuotaCacheAccounts int
 		// MetricsAddr, when set, serves Prometheus /metrics on a second
 		// plain-HTTP listener. Bind loopback or a firewalled interface; it
 		// has no TLS and no auth.
@@ -389,6 +394,8 @@ func Load(path string) (*Config, error) {
 	}
 
 	cfg.Server.Addr = str("server.addr")
+	cfg.Server.RequestTimeout = str("server.request_timeout")
+	cfg.Server.QuotaCacheAccounts = integer("server.quota_cache_accounts")
 	cfg.Server.MetricsAddr = str("server.metrics_addr")
 	cfg.Server.PprofAddr = str("server.pprof_addr")
 	cfg.Server.APIAddr = str("server.api_addr")

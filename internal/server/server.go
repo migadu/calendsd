@@ -91,6 +91,12 @@ type Config struct {
 	// PrincipalsReadable grants authenticated users read on principal
 	// resources (Calendar-Server behavior); off by default.
 	PrincipalsReadable bool
+	// RequestTimeout bounds one DAV request, its work and its body's
+	// transfer; zero means RequestDeadline.
+	RequestTimeout time.Duration
+	// QuotaCacheAccounts is how many accounts' usage the quota Enforcer
+	// remembers; zero means its default.
+	QuotaCacheAccounts int
 	// AdminPrincipals hold every privilege on every node. Empty by default:
 	// it used to be a hard-coded principals/admin, which a passwd-file or
 	// users-table login named admin became (review-2026-12 O3).
@@ -166,12 +172,20 @@ func (c Config) StorageLimits() quota.Limits {
 	return *c.Limits
 }
 
+// RequestTimeoutOrDefault is RequestTimeout, or RequestDeadline when unset.
+func (c Config) RequestTimeoutOrDefault() time.Duration {
+	if c.RequestTimeout > 0 {
+		return c.RequestTimeout
+	}
+	return RequestDeadline
+}
+
 // NewQuota builds the Enforcer that holds users to the configured limits
 // over db. One instance serves a whole process: it remembers each user's
 // usage, and the DAV server and the contacts API must correct the same
 // figure.
 func (c Config) NewQuota(db *sql.DB) *quota.Enforcer {
-	return quota.New(c.StorageLimits(), &storage.Quota{DB: db})
+	return quota.New(c.StorageLimits(), &storage.Quota{DB: db}).SetCacheAccounts(c.QuotaCacheAccounts)
 }
 
 // IMipQueueConfig carries the durable iMIP job-queue settings, resolved to
@@ -350,7 +364,7 @@ func Build(db *sql.DB, cfg Config, dsn string) *Built {
 	// Health sits outside both logs, so a monitor polling every few seconds
 	// does not flood them, but inside metrics, so probes are still counted.
 	h = WrapHealth(h, db.PingContext)
-	h = WrapRequestDeadline(h, RequestDeadline)
+	h = WrapRequestDeadline(h, cfg.RequestTimeoutOrDefault())
 	// Metrics wrap outermost too, so the well-known row counts redirects;
 	// order relative to the request log (a debug aid) is immaterial.
 	return &Built{

@@ -67,6 +67,10 @@ type Enforcer struct {
 	ttl    time.Duration
 	now    func() time.Time
 
+	// cacheAccounts bounds the accounts remembered (SetCacheAccounts);
+	// zero means maxAccounts.
+	cacheAccounts int
+
 	mu       sync.Mutex
 	accounts map[string]*account
 	limitsBy map[string]limitEntry
@@ -122,6 +126,22 @@ func New(limits Limits, store Store) *Enforcer {
 	return &Enforcer{limits: limits, store: store, ttl: DefaultTTL, now: time.Now}
 }
 
+// SetCacheAccounts sets how many accounts' usage the Enforcer remembers
+// ([server] quota_cache_accounts); past it idle ones are dropped and read
+// again when next needed. Zero or less keeps the default, 20,000. Call it
+// before the Enforcer is used.
+func (e *Enforcer) SetCacheAccounts(n int) *Enforcer {
+	e.cacheAccounts = n
+	return e
+}
+
+func (e *Enforcer) maxAccounts() int {
+	if e.cacheAccounts > 0 {
+		return e.cacheAccounts
+	}
+	return maxAccounts
+}
+
 // SetClock replaces the clock and the TTL (zero keeps DefaultTTL). For
 // tests, which move time instead of sleeping.
 func (e *Enforcer) SetClock(now func() time.Time, ttl time.Duration) {
@@ -173,7 +193,7 @@ func (e *Enforcer) Limit(ctx context.Context, principalURI string) (Limit, error
 		limit = fallback
 	}
 	e.mu.Lock()
-	if e.limitsBy == nil || len(e.limitsBy) >= maxAccounts {
+	if e.limitsBy == nil || len(e.limitsBy) >= e.maxAccounts() {
 		e.limitsBy = map[string]limitEntry{}
 	}
 	e.limitsBy[principalURI] = limitEntry{limit: limit, expires: now.Add(e.ttl)}
@@ -222,7 +242,7 @@ func (e *Enforcer) load(ctx context.Context, principalURI string, force bool) (*
 	}
 	acc := e.accounts[principalURI]
 	if acc == nil {
-		if len(e.accounts) >= maxAccounts {
+		if len(e.accounts) >= e.maxAccounts() {
 			e.sweep(now)
 		}
 		acc = &account{pending: map[*Reservation]struct{}{}}
@@ -304,7 +324,7 @@ func (e *Enforcer) sweep(now time.Time) {
 			delete(e.accounts, principal)
 		}
 	}
-	room := maxAccounts - maxAccounts/10
+	room := e.maxAccounts() - e.maxAccounts()/10
 	for principal, acc := range e.accounts {
 		if len(e.accounts) <= room {
 			break

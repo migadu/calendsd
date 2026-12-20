@@ -176,8 +176,8 @@ func main() {
 		// PUT over a slow link was cut off mid-body. The per-request
 		// deadline the server installs (server.RequestDeadline) is what
 		// bounds the work behind a connection; these only bound the bytes.
-		ReadTimeout:    server.RequestDeadline,
-		WriteTimeout:   server.RequestDeadline,
+		ReadTimeout:    m.Server.RequestTimeoutOrDefault(),
+		WriteTimeout:   m.Server.RequestTimeoutOrDefault(),
 		IdleTimeout:    120 * time.Second,
 		MaxHeaderBytes: 1 << 20, // 1 MiB of request headers
 	}

@@ -13,7 +13,7 @@ import (
 // context. It is what lets the wire timeouts be raised for large exports
 // without a slow client or a slow query holding a handler indefinitely
 // (audit 6.9).
-const RequestDeadline = 300 * time.Second
+const RequestDeadline = 300 * time.Second // [server] request_timeout overrides it
 
 // WrapRequestDeadline installs RequestDeadline on each request's context.
 func WrapRequestDeadline(next http.Handler, d time.Duration) http.Handler {
