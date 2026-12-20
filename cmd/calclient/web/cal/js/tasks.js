@@ -19,6 +19,10 @@ const SECTIONS = [
 let showDone = false;   // view state, deliberately not a persisted pref
 
 export function renderTasks(main) {
+  // The view re-renders on every task or calendar reload (the poll, a late
+  // load): carry over what is being typed into quick-add, and its focus.
+  const typed = ['#tk-new', '#tk-due', '#tk-list'].map(sel => $(sel, main)?.value);
+  const focused = main.contains(document.activeElement) ? document.activeElement.id : '';
   main.innerHTML = '';
   const lists = store.taskLists();
   const el = html`<div class="tasks"></div>`;
@@ -46,16 +50,30 @@ export function renderTasks(main) {
     </form>`;
     const addBtn = $('button', add);
     const submitAdd = busyWhile(addBtn, async () => {
+      const summary = $('#tk-new', add).value.trim(), due = $('#tk-due', add).value;
+      // Cleared before the write: re-renders carry the fields over, and the
+      // one the new task triggers must find them empty. On a failure the
+      // text goes back into the form then shown, unless something new was
+      // typed meanwhile.
+      $('#tk-new', add).value = $('#tk-due', add).value = '';
       try {
-        await store.createTask($('#tk-list', add)?.value ?? writable[0].href, {
-          summary: $('#tk-new', add).value.trim(),
-          due: $('#tk-due', add).value,
-        });
+        await store.createTask($('#tk-list', add)?.value ?? writable[0].href, { summary, due });
         toast('Task added.');
-      } catch (e) { showError(e); }
+      } catch (e) {
+        const title = $('#tk-new', main), date = $('#tk-due', main);
+        if (title && !title.value && date && !date.value) { title.value = summary; date.value = due; }
+        showError(e);
+      }
     });
     add.addEventListener('submit', ev => { ev.preventDefault(); submitAdd(); });
     el.append(add);
+    ['#tk-new', '#tk-due', '#tk-list'].forEach((sel, i) => {
+      const input = $(sel, add);
+      // A list that is no longer offered keeps the select's default.
+      if (input && typed[i] && (input.tagName !== 'SELECT' || [...input.options].some(o => o.value === typed[i]))) {
+        input.value = typed[i];
+      }
+    });
   }
 
   // bucket every list's tasks
@@ -93,6 +111,7 @@ export function renderTasks(main) {
     el.append(html`<p class="empty">Nothing to do. Add a task above.</p>`);
   }
   el.append(newListButton());
+  if (['tk-new', 'tk-due', 'tk-list'].includes(focused)) $('#' + focused, main)?.focus();
 }
 
 function fmtDue(due) {
