@@ -96,3 +96,25 @@ test('the edit dialog saves on Enter and discards on Escape', async ({ page }) =
   await expect(page.locator('.task-row', { hasText: title + ' edited' })).toBeVisible();
   await expect(page.locator('.task-row', { hasText: 'discarded' })).toHaveCount(0);
 });
+
+// The view re-renders whenever tasks or calendars reload (the 30 s poll, a
+// late initial load). A re-render must not wipe what is being typed into
+// quick-add, or the submit finds an empty required field and does nothing.
+test('quick-add keeps what is typed, and the focus, across a re-render', async ({ page }) => {
+  await openTasks(page);
+  const title = 'task-e2e-' + Date.now();
+  await page.fill('#tk-due', '2031-05-06');
+  await page.fill('#tk-new', title);
+  await page.evaluate(async () => {
+    const store = await import('/shared/store.js');
+    store.bus.dispatchEvent(new Event('tasks'));
+  });
+  await expect(page.locator('#tk-new')).toHaveValue(title);
+  await expect(page.locator('#tk-due')).toHaveValue('2031-05-06');
+  await expect(page.locator('#tk-new')).toBeFocused();
+  await page.click('.task-add button[type="submit"]');
+  await expect(page.locator('.task-row', { hasText: title })).toBeVisible();
+  // Added: the re-render it triggers must not carry the title over.
+  await expect(page.locator('#tk-new')).toHaveValue('');
+  await expect(page.locator('#tk-due')).toHaveValue('');
+});
