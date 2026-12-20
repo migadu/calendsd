@@ -537,3 +537,29 @@ DELETE FROM jobs WHERE state IN ('completed', 'discarded') AND completed_at < $1
 	}
 	return res.RowsAffected()
 }
+
+// discardUnhandled discards the available jobs of workers not in handled
+// that have been due since before cutoff, and counts them by worker.
+func (s *store) discardUnhandled(ctx context.Context, handled []string, cutoff time.Time) (map[string]int, error) {
+	if len(handled) == 0 {
+		return nil, nil // a node that runs no workers does not judge
+	}
+	rows, err := s.db.QueryContext(ctx, `
+UPDATE jobs SET state = 'discarded', completed_at = now(),
+       last_error = 'no node had a handler for worker ' || worker
+ WHERE state = 'available' AND scheduled_at < $1 AND NOT (worker = ANY($2))
+RETURNING worker`, cutoff, handled)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var worker string
+		if err := rows.Scan(&worker); err != nil {
+			return nil, err
+		}
+		out[worker]++
+	}
+	return out, rows.Err()
+}

@@ -507,6 +507,11 @@ func (q *Queue) sweepLoop(ctx context.Context) {
 	}
 }
 
+// unhandledAfter is how long a due job of a worker this node has no
+// handler for waits for a node that has one: far longer than a rolling
+// deploy, and than any backlog a node with the handler would leave.
+const unhandledAfter = 6 * time.Hour
+
 func (q *Queue) sweep(ctx context.Context) {
 	now := time.Now()
 	// Not either/or: the reclaim goes row by row, so some orphans can be
@@ -527,6 +532,16 @@ func (q *Queue) sweep(ctx context.Context) {
 			"available", available, "discarded", discarded)
 	} else if discarded > 0 {
 		q.log.Info("jobs: purged aged credentials", "discarded", discarded)
+	}
+	// Jobs no node has taken for unhandledAfter: their worker is gone (a
+	// rollback, a feature switched off), and they would sit due for ever,
+	// the health check Degraded with them (review of review-2026-12 A6).
+	if dropped, err := q.store.discardUnhandled(ctx, q.workers(), now.Add(-unhandledAfter)); err != nil {
+		q.log.Warn("jobs: discarding unhandled jobs failed", "err", err)
+	} else {
+		for worker, n := range dropped {
+			q.log.Warn("jobs: discarded jobs no node has a handler for", "worker", worker, "count", n, "due_for", unhandledAfter)
+		}
 	}
 	if _, err := q.store.pruneTerminal(ctx, now.Add(-q.cfg.Retention)); err != nil {
 		q.log.Warn("jobs: prune failed", "err", err)

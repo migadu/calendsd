@@ -543,3 +543,28 @@ func TestQueueClaimsOnlyRegisteredWorkers(t *testing.T) {
 		t.Errorf("with a handler registered: claim = %v, %v", c, err)
 	}
 }
+
+// A job no node has a handler for is discarded once it has been due for
+// unhandledAfter, not left due for ever (review of review-2026-12 A6).
+func TestUnhandledJobsAreDiscardedLate(t *testing.T) {
+	db := openScratchDB(t, "calserver_jobs_unhandled")
+	q := newTestQueue(t, db)
+	ctx := context.Background()
+	q.Register("imip_send", func(context.Context, Job) error { return nil })
+	for _, worker := range []string{"gone_worker", "imip_send"} {
+		if err := q.Enqueue(ctx, worker, map[string]any{"x": worker}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dropped, err := q.store.discardUnhandled(ctx, q.workers(), time.Now().Add(-unhandledAfter))
+	if err != nil || len(dropped) != 0 {
+		t.Fatalf("fresh jobs: %v, %v; want none discarded", dropped, err)
+	}
+	if _, err := db.Exec(`UPDATE jobs SET scheduled_at = now() - interval '7 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	dropped, err = q.store.discardUnhandled(ctx, q.workers(), time.Now().Add(-unhandledAfter))
+	if err != nil || dropped["gone_worker"] != 1 || len(dropped) != 1 {
+		t.Errorf("after 7 hours: %v, %v; want gone_worker's job only", dropped, err)
+	}
+}
