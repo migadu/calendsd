@@ -206,7 +206,7 @@ func (b *CalDAV) CreateCalendarObject(ctx context.Context, id caldav.CalendarID,
 		return "", err
 	}
 	err = withTx(ctx, b.DB, func(tx *sql.Tx) error {
-		if err := lockCollection(ctx, tx, calendarLog, id.Calendar, false); err != nil {
+		if err := lockCalendarForUID(ctx, tx, id.Calendar, objectURI, d.UID, false); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -224,6 +224,43 @@ VALUES ($1, $2, $3, extract(epoch from now())::int, $4, $5, $6, $7, $8, $9)`,
 		return "", err
 	}
 	return `"` + d.ETag + `"`, nil
+}
+
+// lockCalendarForUID locks the calendar (lockCollection) and then refuses
+// a write that would give uid to a second object of it: the
+// no-uid-conflict precondition the CalDAV layer checks before the write,
+// checked again where no concurrent create can slip in between (review
+// P8). Two PUTs of one UID under different names, or two deliveries of
+// one invitation, both passed the earlier check and both were stored.
+//
+// The exceptions are the CalDAV layer's: an object that already has uid
+// may keep it, so a calendar holding duplicates from before the rule can
+// still be edited.
+//
+// update says the write replaces the object at objectURI: it conflicts only
+// if that object exists (a missing one is the update's own error to
+// report) and does not have uid already.
+func lockCalendarForUID(ctx context.Context, tx *sql.Tx, calendarID, objectURI, uid string, update bool) error {
+	if err := lockCollection(ctx, tx, calendarLog, calendarID, false); err != nil {
+		return err
+	}
+	if uid == "" {
+		return nil
+	}
+	self := `NOT EXISTS (SELECT 1 FROM calendarobjects WHERE calendarid = $1 AND uri = $3)`
+	if update {
+		self = `EXISTS (SELECT 1 FROM calendarobjects WHERE calendarid = $1 AND uri = $3 AND uid IS DISTINCT FROM $2)`
+	}
+	var taken bool
+	if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM calendarobjects WHERE calendarid = $1 AND uid = $2 AND uri <> $3) AND `+self,
+		calendarID, uid, objectURI).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return caldav.UIDConflictError()
+	}
+	return nil
 }
 
 // updateObject is the UPDATE both update paths run. The subquery locks the
@@ -249,7 +286,7 @@ func (b *CalDAV) updateCalendarObject(ctx context.Context, id caldav.CalendarID,
 	}
 	var admitted *quota.Reservation
 	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
-		if err := lockCollection(ctx, tx, calendarLog, id.Calendar, false); err != nil {
+		if err := lockCalendarForUID(ctx, tx, id.Calendar, objectURI, d.UID, true); err != nil {
 			return err
 		}
 		args := append([]any{data, d.ETag, d.Size, d.ComponentType,

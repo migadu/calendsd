@@ -184,7 +184,7 @@ func TestDispatchDeliversAndDedups(t *testing.T) {
 	}
 
 	// A new change plus a Gone endpoint prunes the subscription.
-	if _, err := backend.CreateCalendarObject(ctx, id, "f.ics", []byte(sampleICS)); err != nil {
+	if _, err := backend.CreateCalendarObject(ctx, id, "f.ics", []byte(strings.Replace(sampleICS, "UID:evt-1", "UID:evt-2", 1))); err != nil {
 		t.Fatal(err)
 	}
 	sender.status = 410

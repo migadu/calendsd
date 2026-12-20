@@ -1,7 +1,7 @@
 package storage_test
 
 // Every writer locks the collection row before its members (review-2026-12
-// P2, P3). Each test holds a transaction open in the shape another
+// P2, P3, P8). Each test holds a transaction open in the shape another
 // writer has, starts the write under test, waits until it is blocked behind
 // that transaction, and then lets the first one go on. Needs the dev
 // Postgres; skips when it is absent.
@@ -11,9 +11,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/migadu/calendsd/internal/caldav"
+	"github.com/migadu/calendsd/internal/dav"
 	"github.com/migadu/calendsd/internal/storage"
 	"github.com/migadu/calendsd/internal/storage/storagetest"
 )
@@ -120,5 +123,64 @@ VALUES ($1, 'late.vcf', 'x', 0, 'e', 1)`, book)
 	}
 	if left != 0 {
 		t.Fatalf("%d card(s) outlived their address book", left)
+	}
+}
+
+// The no-uid-conflict check ran before the write's transaction, so two
+// creates of one UID under different names both passed it and both were
+// stored. Storage checks again under the calendar's lock.
+func TestCreateRechecksUIDUnderLock(t *testing.T) {
+	db := storagetest.NewDB(t, "calserver_lock_uid")
+	mustExec(t, db,
+		`INSERT INTO calendars (synctoken, components) VALUES (1, 'VEVENT');
+		 INSERT INTO calendarinstances (calendarid, principaluri, access, uri)
+		 VALUES (currval('calendars_id_seq'), 'principals/admin', 1, 'default')`)
+	var calID int64
+	if err := db.QueryRow(`SELECT id FROM calendars LIMIT 1`).Scan(&calID); err != nil {
+		t.Fatal(err)
+	}
+	backend := &storage.CalDAV{DB: db}
+	id := caldav.CalendarID{Calendar: strconv.FormatInt(calID, 10)}
+	event := func(uid string) []byte {
+		return []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270111T100000Z\r\nDTEND:20270111T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	}
+	wantConflict := func(what string, err error) {
+		t.Helper()
+		var de *dav.Error
+		if !errors.As(err, &de) || len(de.Precondition) != 1 || de.Precondition[0].Local != "no-uid-conflict" {
+			t.Fatalf("%s = %v, want the no-uid-conflict 403", what, err)
+		}
+	}
+
+	// A create of "dup", committed only once the second create waits.
+	first := beginTx(t, db)
+	mustTxExec(t, first, `SELECT 1 FROM calendars WHERE id = $1 FOR NO KEY UPDATE`, calID)
+	mustTxExec(t, first, `INSERT INTO calendarobjects (calendarid, uri, calendardata, lastmodified, etag, size, componenttype, uid)
+VALUES ($1, 'a.ics', $2, 0, 'e', 1, 'VEVENT', 'dup')`, calID, event("dup"))
+	second := make(chan error, 1)
+	go func() {
+		_, err := backend.CreateCalendarObject(context.Background(), id, "b.ics", event("dup"))
+		second <- err
+	}()
+	waitForBlockedLock(t, db)
+	if err := first.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	wantConflict("second create of the UID", <-second)
+
+	// Taking another object's UID by an update is refused as well.
+	if _, err := backend.CreateCalendarObject(t.Context(), id, "c.ics", event("other")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := backend.UpdateCalendarObject(t.Context(), id, "c.ics", event("dup"))
+	wantConflict("update to a taken UID", err)
+
+	// Duplicates stored before the rule stay editable.
+	mustExec(t, db, fmt.Sprintf(`INSERT INTO calendarobjects
+       (calendarid, uri, calendardata, lastmodified, etag, size, componenttype, uid)
+VALUES (%d, 'legacy.ics', 'x', 0, 'e', 1, 'VEVENT', 'dup')`, calID))
+	if _, err := backend.UpdateCalendarObject(t.Context(), id, "legacy.ics", event("dup")); err != nil {
+		t.Fatalf("editing a legacy duplicate: %v", err)
 	}
 }

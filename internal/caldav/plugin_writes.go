@@ -325,6 +325,13 @@ func checkUIDConflict(ctx context.Context, calNode *Calendar, name, uid, leaving
 			}
 		}
 	}
+	return UIDConflictError()
+}
+
+// UIDConflictError is the 403 with the no-uid-conflict precondition. The
+// storage backend answers it too, when a concurrent write got the UID in
+// first.
+func UIDConflictError() error {
 	e := dav.ErrForbidden("Another object in this calendar already has this UID")
 	e.Precondition = []xml.Name{{Space: davxml.NSCalDAV, Local: "no-uid-conflict"}}
 	return e

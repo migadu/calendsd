@@ -190,7 +190,7 @@ func TestDispatchAsyncRedispatchesPendingKey(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first dispatch never reached Send")
 	}
-	if _, err := backend.CreateCalendarObject(t.Context(), id, "f.ics", []byte(sampleICS)); err != nil {
+	if _, err := backend.CreateCalendarObject(t.Context(), id, "f.ics", []byte(strings.Replace(sampleICS, "UID:evt-1", "UID:evt-2", 1))); err != nil {
 		t.Fatal(err)
 	}
 	w.dispatchAsync(ctx, key) // must be queued, not run concurrently
