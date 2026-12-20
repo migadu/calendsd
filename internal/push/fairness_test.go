@@ -1,0 +1,170 @@
+package push
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/migadu/calendsd/internal/storage"
+)
+
+// subscribeTo creates a calendar of principal with one object and n
+// subscriptions on it, to endpoints prefix0, prefix1, …; it returns the
+// collection's dispatch key.
+func subscribeTo(t *testing.T, backend *storage.CalDAV, store *Store, principal, name string, n int, prefix string) string {
+	t.Helper()
+	id, err := backend.CreateCalendar(t.Context(), principal, name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.CreateCalendarObject(t.Context(), id, "e.ics", []byte(sampleICS)); err != nil {
+		t.Fatal(err)
+	}
+	user := principal[len("principals/"):]
+	for i := range n {
+		if _, err := store.Upsert(Subscription{
+			Token: fmt.Sprintf("tok-%s-%s-%d", user, name, i), Kind: "calendar", CollectionID: id.Calendar,
+			CollectionPath: "calendars/" + user + "/" + name, PrincipalURI: principal,
+			PushResource: fmt.Sprintf("%s%d", prefix, i), P256dh: "PUB", AuthSecret: "AUTH",
+		}, 0, time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return "calendar:" + id.Calendar
+}
+
+// prefixStaller blocks every endpoint under stall until its context ends.
+type prefixStaller struct {
+	stall string
+	mu    sync.Mutex
+	done  map[string]time.Time
+}
+
+func (s *prefixStaller) Send(ctx context.Context, sub Subscription, _ string, _ []byte) (int, error) {
+	if len(sub.PushResource) >= len(s.stall) && sub.PushResource[:len(s.stall)] == s.stall {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	s.mu.Lock()
+	s.done[sub.PushResource] = time.Now()
+	s.mu.Unlock()
+	return 201, nil
+}
+
+// One principal's subscriptions pointing at a tarpit hold at most
+// sendsPerPrincipal of the shared slots. Before, twenty of them held all
+// eight for the send timeout, and every other user's push waited
+// (review-2026-12 A1).
+func TestOnePrincipalCannotHoldEverySendSlot(t *testing.T) {
+	db := openScratchDB(t, "calserver_push_fair")
+	backend := &storage.CalDAV{DB: db}
+	store := &Store{DB: db}
+	tarpit := subscribeTo(t, backend, store, "principals/mallory", "tarpit", 20, "https://tarpit.example/")
+	other := subscribeTo(t, backend, store, "principals/alice", "cal", 1, "https://push.example/")
+
+	sender := &prefixStaller{stall: "https://tarpit.example/", done: map[string]time.Time{}}
+	const stallFor = 2 * time.Second
+	w := &Worker{cfg: Config{TopicSecret: "s"}, store: store, sender: sender,
+		checker: okChecker{}, log: slog.Default(), sendTimeout: stallFor}
+	started := time.Now()
+	w.dispatchAsync(context.Background(), tarpit)
+	time.Sleep(100 * time.Millisecond) // the tarpit's sends take their slots
+	w.dispatchAsync(context.Background(), other)
+
+	for time.Since(started) < 3*stallFor {
+		sender.mu.Lock()
+		at, ok := sender.done["https://push.example/0"]
+		sender.mu.Unlock()
+		if ok {
+			if took := at.Sub(started); took > stallFor/2 {
+				t.Errorf("alice's push waited %v behind mallory's tarpit", took)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("alice's push was never sent")
+}
+
+// failingSender answers every send with status, or err, and counts them.
+type failingSender struct {
+	status int
+	err    error
+	mu     sync.Mutex
+	sends  int
+}
+
+func (f *failingSender) Send(context.Context, Subscription, string, []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sends++
+	return f.status, f.err
+}
+
+func (f *failingSender) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sends
+}
+
+// A subscription whose sends keep failing is deleted after maxSendFailures
+// in a row over failingFor, and one refused or timed out is paused in
+// between, longer each time. Before, it was sent to on every change for
+// ever (review-2026-12 A1). A 429 or 5xx is paced by the collection's
+// retries instead, and a short outage of the push service deletes nothing.
+func TestFailingSubscriptionBacksOffAndIsDeleted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sender *failingSender
+		paused bool
+	}{
+		"refused":     {&failingSender{status: 403}, true},
+		"unreachable": {&failingSender{err: context.DeadlineExceeded}, true},
+		"unavailable": {&failingSender{status: 503}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openScratchDB(t, "calserver_push_backoff_"+name)
+			backend := &storage.CalDAV{DB: db}
+			store := &Store{DB: db}
+			key := subscribeTo(t, backend, store, "principals/alice", "cal", 1, "https://broken.example/")
+			clock := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+			w := &Worker{cfg: Config{TopicSecret: "s"}, store: store, sender: tc.sender,
+				checker: okChecker{}, log: slog.Default(), now: func() time.Time { return clock }}
+			ctx := context.Background()
+			live := func() int {
+				subs, err := store.AllLive()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(subs)
+			}
+
+			w.dispatch(ctx, key)
+			w.dispatch(ctx, key) // inside a pause, if any
+			want := 2
+			if tc.paused {
+				want = 1
+			}
+			if n := tc.sender.count(); n != want {
+				t.Fatalf("%d sends right after a failure, want %d", n, want)
+			}
+			// Many failures in a short while delete nothing.
+			for range 2 * maxSendFailures {
+				clock = clock.Add(failureBackoffMax / 10)
+				w.dispatch(ctx, key)
+			}
+			if live() != 1 {
+				t.Fatal("the subscription was deleted within hours")
+			}
+			for range maxSendFailures {
+				clock = clock.Add(failureBackoffMax)
+				w.dispatch(ctx, key)
+			}
+			if n := live(); n != 0 {
+				t.Errorf("the subscription is left after failing for %v", clock.Sub(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)))
+			}
+		})
+	}
+}

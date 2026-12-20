@@ -41,7 +41,31 @@ const (
 	// slowSendWarn is the latency above which a send is logged, so a
 	// degrading push service is visible before it is a stall.
 	slowSendWarn = 5 * time.Second
+	// sendsPerPrincipal caps one principal's share of sendConcurrency, so
+	// the subscriptions of one user pointing at a tarpit cannot hold every
+	// slot (review-2026-12 A1).
+	sendsPerPrincipal = 2
+	// A subscription whose sends have failed maxSendFailures times in a row
+	// over at least failingFor is deleted; a client that is still around
+	// subscribes again. The time keeps a push service's outage from deleting
+	// everyone's subscriptions. After a send that timed out or was refused,
+	// the subscription is skipped for a pause that doubles from
+	// failureBackoffMin up to failureBackoffMax, and the housekeeping
+	// reconcile catches it up once the pause is over; after a 429 or 5xx the
+	// collection's own retries (retryDelays) pace it instead.
+	maxSendFailures   = 10
+	failingFor        = 24 * time.Hour
+	failureBackoffMin = time.Minute
+	failureBackoffMax = 6 * time.Hour
 )
+
+// endpointHealth is a subscription's run of failed sends.
+type endpointHealth struct {
+	failures int
+	since    time.Time // the first failure of the run
+	last     time.Time // the latest
+	until    time.Time // skipped before this
+}
 
 // dispatchResult is what an asynchronous dispatch hands back to the listen
 // loop, which owns the retry set.
@@ -75,6 +99,12 @@ type Worker struct {
 	mu       sync.Mutex
 	inflight map[string]bool
 	redo     map[string]bool
+	// principalSlots bounds each principal's sends in flight
+	// (sendsPerPrincipal); health tracks the subscriptions whose last sends
+	// failed, by id. Both under mu.
+	principalSlots map[string]chan struct{}
+	health         map[int64]*endpointHealth
+	now            func() time.Time // the clock for backoff; nil → time.Now
 }
 
 // init lazily prepares the concurrency state so a Worker built as a struct
@@ -88,7 +118,83 @@ func (w *Worker) init() {
 		w.results = make(chan dispatchResult, 1024)
 		w.inflight = map[string]bool{}
 		w.redo = map[string]bool{}
+		w.principalSlots = map[string]chan struct{}{}
+		w.health = map[int64]*endpointHealth{}
+		if w.now == nil {
+			w.now = time.Now
+		}
 	})
+}
+
+// principalSlot is the semaphore bounding principal's sends in flight.
+func (w *Worker) principalSlot(principal string) chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	slot := w.principalSlots[principal]
+	if slot == nil {
+		slot = make(chan struct{}, sendsPerPrincipal)
+		w.principalSlots[principal] = slot
+	}
+	return slot
+}
+
+// backingOff reports whether subscription id is paused after failed sends.
+func (w *Worker) backingOff(id int64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	h := w.health[id]
+	return h != nil && w.now().Before(h.until)
+}
+
+// pruneHealth forgets failure runs with no failure for long: their
+// subscriptions were deleted or expired meanwhile. One still failing fails
+// at least hourly, on the housekeeping reconcile.
+func (w *Worker) pruneHealth() {
+	w.init()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for id, h := range w.health {
+		if w.now().Sub(h.last) > 2*failureBackoffMax {
+			delete(w.health, id)
+		}
+	}
+}
+
+// sendSucceeded forgets subscription id's failures.
+func (w *Worker) sendSucceeded(id int64) {
+	w.mu.Lock()
+	delete(w.health, id)
+	w.mu.Unlock()
+}
+
+// sendFailed counts a failed send to s: with pause, it skips the
+// subscription for a while, longer after each failure in a row; a long
+// enough run deletes it.
+func (w *Worker) sendFailed(s Subscription, pause bool) {
+	now := w.now()
+	w.mu.Lock()
+	h := w.health[s.ID]
+	if h == nil {
+		h = &endpointHealth{since: now}
+		w.health[s.ID] = h
+	}
+	h.failures++
+	h.last = now
+	failures := h.failures
+	gone := failures >= maxSendFailures && now.Sub(h.since) >= failingFor
+	if gone {
+		delete(w.health, s.ID)
+	} else if pause {
+		h.until = now.Add(min(failureBackoffMin<<min(failures-1, 20), failureBackoffMax))
+	}
+	w.mu.Unlock()
+	if gone {
+		w.log.Warn("webdav-push: deleting a subscription whose sends keep failing",
+			"endpoint", s.PushResource, "principal", s.PrincipalURI, "failures", failures)
+		if err := w.store.DeleteByID(s.ID); err != nil {
+			w.log.Warn("webdav-push: deleting failing subscription", "err", err)
+		}
+	}
 }
 
 // NewWorker builds the dispatch worker. dsn is used to open the dedicated
@@ -223,6 +329,7 @@ func (w *Worker) listen(ctx context.Context, housekeeping *time.Ticker) (err err
 			if err := w.store.PruneExpired(); err != nil {
 				w.log.Warn("webdav-push: pruning expired subscriptions", "err", err)
 			}
+			w.pruneHealth()
 			// Also the backstop for deliveries that failed or ran out of
 			// retries.
 			w.reconcile(ctx, retry)
@@ -390,24 +497,32 @@ func (w *Worker) dispatch(ctx context.Context, key string) (retry bool) {
 	topic := w.cfg.Topic(kind, id)
 	payload := buildPushMessage(topic, syncTokenPrefix+strconv.FormatInt(token, 10))
 
-	// Sends run concurrently, bounded by sendConcurrency across the worker
-	// and by sendTimeout each; the call returns once every send for this
-	// collection has settled.
+	// Sends run concurrently, bounded by sendsPerPrincipal per principal,
+	// sendConcurrency across the worker and sendTimeout each; the call
+	// returns once every send for this collection has settled. The
+	// principal's slot is taken first, so a send waiting for it holds no
+	// shared one.
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-sends:
 	for _, s := range subs {
-		if s.LastSyncToken >= token {
-			continue // already delivered
-		}
-		select {
-		case w.sem <- struct{}{}:
-		case <-ctx.Done():
-			break sends
+		if s.LastSyncToken >= token || w.backingOff(s.ID) {
+			continue // already delivered, or paused after failures
 		}
 		wg.Add(1)
 		go func(s Subscription) {
 			defer wg.Done()
+			slot := w.principalSlot(s.PrincipalURI)
+			select {
+			case slot <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-slot }()
+			select {
+			case w.sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-w.sem }()
 			if w.send(ctx, s, topic, token, payload) {
 				mu.Lock()
@@ -446,23 +561,28 @@ func (w *Worker) send(ctx context.Context, s Subscription, topic string, token i
 	}
 	if err != nil {
 		w.log.Warn("webdav-push: send failed", "endpoint", s.PushResource, "err", err)
+		w.sendFailed(s, true)
 		return false
 	}
 	switch {
 	case status == http.StatusNotFound || status == http.StatusGone:
 		// The push service says this endpoint is gone; drop it.
+		w.sendSucceeded(s.ID)
 		if err := w.store.DeleteByID(s.ID); err != nil {
 			w.log.Warn("webdav-push: pruning dead subscription", "err", err)
 		}
 	case status >= 200 && status < 300:
+		w.sendSucceeded(s.ID)
 		if err := w.store.SetLastToken(s.ID, token); err != nil {
 			w.log.Warn("webdav-push: recording delivery", "err", err)
 		}
 	case status == http.StatusTooManyRequests || status >= 500:
 		w.log.Warn("webdav-push: push service unavailable; will retry", "status", status, "endpoint", s.PushResource)
+		w.sendFailed(s, false)
 		return true
 	default:
 		w.log.Warn("webdav-push: unexpected push status", "status", status, "endpoint", s.PushResource)
+		w.sendFailed(s, true)
 	}
 	return false
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -97,12 +98,30 @@ func storedProp(name string, value []byte, valuetype int64) (dav.StoredProp, boo
 	return dav.StoredProp{}, false
 }
 
+// Dead properties are not charged to the quota, so what one resource may
+// hold is capped: a number of properties and their bytes, name and value
+// (review-2026-12 P1). Clients store a handful of short values (a colour, an
+// order, calweb's preferences); the caps are far above that.
+const (
+	maxDeadProps     = 100
+	maxDeadPropBytes = 64 << 10
+)
+
+// errDeadPropsFull refuses a PROPPATCH that would take a resource past the
+// dead-property caps.
+var errDeadPropsFull = errors.New("dead properties over the per-resource cap")
+
 func (p *PropertyStorage) PropPatch(ctx context.Context, path string, pp *dav.PropPatch) error {
 	pp.HandleRemaining(func(values map[xmlName]any) (map[xmlName]int, bool) {
 		// PROPPATCH is all-or-nothing (RFC 4918 §9.2): apply every property
 		// write in one transaction so a failure midway leaves nothing
 		// half-committed.
 		err := withTx(ctx, p.DB, func(tx *sql.Tx) error {
+			// Serializes PROPPATCHes of one path, so two cannot each pass
+			// the cap check below without seeing the other.
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('propertystorage:' || $1, 0))`, path); err != nil {
+				return err
+			}
 			for name, value := range values {
 				clark := davxml.Clark(name)
 				if value == nil {
@@ -131,8 +150,38 @@ ON CONFLICT (path, name) DO UPDATE SET valuetype = $3, value = $4`,
 					return err
 				}
 			}
+			// Only a write that stores something is held to the caps: one that
+			// removes properties from a resource already past them must go
+			// through.
+			stores := false
+			for _, value := range values {
+				stores = stores || value != nil
+			}
+			if !stores {
+				return nil
+			}
+			var count, size int64
+			if err := tx.QueryRowContext(ctx, `
+SELECT count(*), coalesce(sum(octet_length(name) + octet_length(value)), 0)
+  FROM propertystorage WHERE path = $1`, path).Scan(&count, &size); err != nil {
+				return err
+			}
+			if count > maxDeadProps || size > maxDeadPropBytes {
+				return errDeadPropsFull
+			}
 			return nil
 		})
+		if errors.Is(err, errDeadPropsFull) {
+			// 507 for what would be stored, 424 for the rest (RFC 4918 §9.2.1).
+			statuses := make(map[xmlName]int, len(values))
+			for name, value := range values {
+				statuses[name] = http.StatusFailedDependency
+				if value != nil {
+					statuses[name] = http.StatusInsufficientStorage
+				}
+			}
+			return statuses, false
+		}
 		return nil, err == nil
 	})
 	return nil
