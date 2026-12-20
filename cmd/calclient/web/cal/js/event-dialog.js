@@ -63,7 +63,10 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
   // name. On a delegated calendar the organizer may be the delegator, whose
   // address calweb doesn't know, so there it stays editable.
   const storedOrganizer = inst?.organizer || '';
-  const iOrganize = !storedOrganizer || storedOrganizer.toLowerCase() === store.myEmail().toLowerCase();
+  // Any of the user's addresses (calendar-user-address-set): they may have
+  // organized from one that isn't the first.
+  const iOrganize = !storedOrganizer || store.state.addresses
+    .some(a => /^mailto:/i.test(a) && a.slice(7).toLowerCase() === storedOrganizer.toLowerCase());
   const onDelegated = !!inst && !!store.state.calendars.find(c => c.href === inst.calHref)?.delegatedFrom;
   const invitee = !!inst && !iOrganize && !onDelegated;
 
@@ -523,11 +526,11 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
       // null removes CLASS, restoring the PUBLIC default.
       CLASS: fields.confidential ? 'CLASS:CONFIDENTIAL' : null,
       // The meeting link, only when it was changed: a link shown from a
-      // CONFERENCE property (RFC 7986) is left there unless it is cleared,
-      // which then has to remove it, or it would show again.
+      // CONFERENCE property (RFC 7986) is left there unless the field is
+      // cleared, which then has to remove it too, or it would show again.
       ...(fields.url !== (inst?.url ?? '') && {
         URL: fields.url ? `URL:${fields.url}` : null,
-        ...(!fields.url && !(masterVevent && ical.prop(masterVevent, 'URL')) && { CONFERENCE: null }),
+        ...(!fields.url && { CONFERENCE: null }),
       }),
     };
     // applyReminder rewrites the alarms on an in-place master edit, but only once
