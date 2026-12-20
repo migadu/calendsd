@@ -195,14 +195,14 @@ func (p *Plugin) calendarQueryReport(body []byte, path string, w http.ResponseWr
 		}
 	}
 
-	loc := time.UTC
-	if query.Expand != nil {
-		calendarPath := path
-		if _, isObj := node.(*CalendarObject); isObj {
-			calendarPath, _ = pathutil.Split(path)
-		}
-		loc = p.calendarTimeZone(r.Context(), calendarPath)
+	// Floating times are in the calendar's time zone (RFC 4791 §9.9), for
+	// the time-range filter as for <expand>; reading them as UTC dropped a
+	// floating event from a query for its own local day (review-2026-12 C5).
+	calendarPath := path
+	if _, isObj := node.(*CalendarObject); isObj {
+		calendarPath, _ = pathutil.Split(path)
 	}
+	loc := p.calendarTimeZone(r.Context(), calendarPath)
 	validator := &Validator{Loc: loc}
 
 	// The matched objects are already loaded, so their responses are built

@@ -614,7 +614,7 @@ func foldCollation(s, collation string) string {
 func (v *Validator) componentInTimeRange(comp, parent *goical.Component, start, end time.Time) (bool, error) {
 	switch comp.Name {
 	case goical.CompEvent:
-		return ical.EventInTimeRange(comp, start, end, v.loc())
+		return ical.EventInTimeRangeIn(v.cal, comp, start, end, v.loc())
 	case "VALARM":
 		if parent.Name == goical.CompEvent && v.cal != nil {
 			if ical.IsRecurring(parent) {

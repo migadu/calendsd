@@ -72,6 +72,15 @@ func scanWindow(next func() (time.Time, bool), endOf func(time.Time) time.Time, 
 // Recurring events match if any
 // occurrence overlaps; DTEND is non-inclusive. loc resolves floating times.
 func EventInTimeRange(comp *goical.Component, start, end time.Time, loc *time.Location) (bool, error) {
+	return EventInTimeRangeIn(nil, comp, start, end, loc)
+}
+
+// EventInTimeRangeIn is EventInTimeRange for a component of cal: an
+// occurrence of a recurring master that one of cal's overrides replaces is
+// not the master's to match, only the override's, which is checked on its
+// own. Without that, an occurrence moved to another day also matched a query
+// for its original one.
+func EventInTimeRangeIn(cal *goical.Calendar, comp *goical.Component, start, end time.Time, loc *time.Location) (bool, error) {
 	dtstartProp := comp.Props.Get(goical.PropDateTimeStart)
 	if dtstartProp == nil {
 		return false, errors.New("VEVENT is missing DTSTART")
@@ -96,8 +105,15 @@ func EventInTimeRange(comp *goical.Component, start, end time.Time, loc *time.Lo
 		// The first instance overlapping the window is a match. A series too
 		// dense to scan is reported as matching: the client gets an object it
 		// may not have needed rather than silently losing one (audit 3.1).
+		var replaced map[int64]*goical.Component
+		if cal != nil && comp.Props.Get(goical.PropRecurrenceID) == nil {
+			replaced = overridesOf(cal, comp, loc)
+		}
 		matched := false
-		_, err = scanWindow(set.Iterator(), endOf, start, end, func(time.Time) bool {
+		_, err = scanWindow(set.Iterator(), endOf, start, end, func(occ time.Time) bool {
+			if _, isReplaced := replaced[occ.Unix()]; isReplaced {
+				return false
+			}
 			matched = true
 			return true
 		})
