@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/migadu/calendsd/internal/caldav/ical"
 	"github.com/migadu/calendsd/internal/dav"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 	"github.com/migadu/calendsd/internal/pathutil"
@@ -25,6 +26,10 @@ const (
 	maxCalendarNameLength        = 200
 	maxCalendarDisplayNameLength = 100
 	maxCalendarColorLength       = 10
+	// maxCalendarTimezoneBytes bounds a calendar-timezone value. One zone
+	// with its full history is a few KiB; the value is decoded again on
+	// every expand, free-busy and export request (review-2026-12 C2).
+	maxCalendarTimezoneBytes = 64 << 10
 )
 
 // storableComponents are the component types a calendar can be created
@@ -37,6 +42,7 @@ var (
 	nameCalendarColor = xml.Name{Space: "http://apple.com/ns/ical/", Local: "calendar-color"}
 	nameCalendarOrder = xml.Name{Space: "http://apple.com/ns/ical/", Local: "calendar-order"}
 	nameComponentSet  = xml.Name{Space: davxml.NSCalDAV, Local: "supported-calendar-component-set"}
+	nameCalendarTZ    = xml.Name{Space: davxml.NSCalDAV, Local: "calendar-timezone"}
 )
 
 // calendarPropProblem says what is wrong with value as the calendar property
@@ -67,6 +73,8 @@ func calendarPropProblem(name xml.Name, value any) string {
 		if _, err := strconv.ParseInt(strings.TrimSpace(text), 10, 32); err != nil {
 			return "The calendar-order must be a whole number"
 		}
+	case nameCalendarTZ:
+		return calendarTimezoneProblem(text)
 	case nameComponentSet:
 		names, err := componentSetNames(text)
 		if err != nil {
@@ -85,6 +93,26 @@ func calendarPropProblem(name xml.Name, value any) string {
 				return fmt.Sprintf("Write the component name as name=\"%s\"", strings.ToUpper(n))
 			}
 		}
+	}
+	return ""
+}
+
+// calendarTimezoneProblem checks a calendar-timezone value: an iCalendar
+// object with exactly one VTIMEZONE and nothing else (RFC 4791 §5.2.2), of
+// at most maxCalendarTimezoneBytes. An empty value is left alone.
+func calendarTimezoneProblem(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	if len(text) > maxCalendarTimezoneBytes {
+		return fmt.Sprintf("The calendar-timezone may be at most %d bytes long", maxCalendarTimezoneBytes)
+	}
+	cal, err := ical.Decode([]byte(text))
+	if err != nil {
+		return "The calendar-timezone is not a valid iCalendar object"
+	}
+	if len(cal.Children) != 1 || cal.Children[0].Name != "VTIMEZONE" {
+		return "The calendar-timezone must hold exactly one VTIMEZONE and nothing else"
 	}
 	return ""
 }
@@ -134,7 +162,7 @@ func (p *Plugin) PrePropPatch(ctx context.Context, path string, node dav.Node, p
 	if _, isCal := node.(*Calendar); !isCal {
 		return nil
 	}
-	for _, name := range []xml.Name{nameDisplayName, nameCalendarColor, nameCalendarOrder} {
+	for _, name := range []xml.Name{nameDisplayName, nameCalendarColor, nameCalendarOrder, nameCalendarTZ} {
 		if value, mutated := pp.Mutation(name); mutated && calendarPropProblem(name, value) != "" {
 			pp.SetResultCode([]xml.Name{name}, http.StatusForbidden)
 		}

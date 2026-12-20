@@ -84,7 +84,7 @@ func (a *App) schedulingData(r *http.Request) (any, error) {
 
 func parseInboxItem(o caldav.SchedulingObjectInfo) InboxItem {
 	item := InboxItem{URI: o.URI, Data: string(o.CalendarData)}
-	cal, err := ical.Decode(o.CalendarData)
+	cal, err := ical.DecodeStored(o.CalendarData)
 	if err != nil {
 		item.ParseError = err.Error()
 		return item

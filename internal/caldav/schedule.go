@@ -240,7 +240,7 @@ func (p *SchedulePlugin) InterceptWrite(r *http.Request, path string, data []byt
 	if !isNew {
 		if node, err := p.server.Tree.NodeForPath(r.Context(), path); err == nil {
 			if obj, isObj := node.(*CalendarObject); isObj {
-				oldCal, _ = ical.Decode(obj.Data())
+				oldCal, _ = ical.DecodeStored(obj.Data())
 			}
 		}
 	}
@@ -341,7 +341,7 @@ func (p *SchedulePlugin) BeforeUnbind(r *http.Request, path string) error {
 	if !isObj {
 		return nil
 	}
-	oldCal, err := ical.Decode(obj.Data())
+	oldCal, err := ical.DecodeStored(obj.Data())
 	if err != nil {
 		return nil
 	}
@@ -572,7 +572,7 @@ func (p *SchedulePlugin) patchScheduleStatuses(ctx context.Context, path string,
 			return
 		}
 		expected := obj.ETag()
-		cal, err := ical.Decode(obj.Data())
+		cal, err := ical.DecodeStored(obj.Data())
 		if err != nil {
 			return
 		}

@@ -252,7 +252,7 @@ func (p *Plugin) calendarQueryReport(body []byte, path string, w http.ResponseWr
 }
 
 func (p *Plugin) objectMatches(obj *CalendarObject, query *CalendarQuery, v *Validator) (bool, error) {
-	cal, err := ical.Decode(obj.Data())
+	cal, err := ical.DecodeStored(obj.Data())
 	if err != nil {
 		return false, dav.ErrBadRequest("The calendar object could not be parsed: %s", err)
 	}
@@ -600,7 +600,7 @@ func (p *Plugin) HandleGet(node dav.Node, w http.ResponseWriter, r *http.Request
 	if !isObject || negotiateExportFormat(r.Header.Get("Accept")) != "application/calendar+json" {
 		return false, nil
 	}
-	cal, err := ical.Decode(obj.Data())
+	cal, err := ical.DecodeStored(obj.Data())
 	if err != nil {
 		return true, dav.ErrBadRequest("The calendar object could not be parsed: %s", err)
 	}

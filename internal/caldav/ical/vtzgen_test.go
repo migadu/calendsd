@@ -30,7 +30,7 @@ func mustLoc(t *testing.T, name string) *time.Location {
 // transition.
 func checkAgainstLocation(t *testing.T, comp *goical.Component, loc *time.Location, from, to time.Time) {
 	t.Helper()
-	z := parseVTimezone(comp)
+	z := parseVTimezone(comp, newTZBudget())
 	if z == nil {
 		t.Fatal("definition has no observances")
 	}

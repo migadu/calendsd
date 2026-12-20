@@ -515,6 +515,7 @@ type availabilityZoneSet map[string]*vtimezone
 
 func availabilityZones(cal *goical.Calendar) availabilityZoneSet {
 	zones := availabilityZoneSet{}
+	budget := newTZBudget()
 	for _, child := range cal.Children {
 		if child.Name != goical.CompTimezone {
 			continue
@@ -526,7 +527,7 @@ func availabilityZones(cal *goical.Calendar) availabilityZoneSet {
 		if _, err := time.LoadLocation(p.Value); err == nil {
 			continue
 		}
-		if tz := parseVTimezone(child); tz != nil {
+		if tz := parseVTimezone(child, budget); tz != nil {
 			zones[p.Value] = tz
 		}
 	}

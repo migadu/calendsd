@@ -9,6 +9,7 @@ import (
 	"time"
 
 	goical "github.com/emersion/go-ical"
+	"github.com/teambition/rrule-go"
 )
 
 // ResolveNonIANATZIDs rewrites, in place, every date-time property in cal whose
@@ -27,6 +28,7 @@ import (
 // already-UTC values are left untouched, as are unknown TZIDs with no embedded
 // VTIMEZONE (there is nothing to resolve from).
 func ResolveNonIANATZIDs(cal *goical.Calendar) {
+	budget := newTZBudget()
 	embedded := map[string]*goical.Component{}
 	for _, child := range cal.Children {
 		if child.Name != goical.CompTimezone {
@@ -50,7 +52,7 @@ func ResolveNonIANATZIDs(cal *goical.Calendar) {
 			comp := embedded[tzid]
 			var vtz *vtimezone
 			if comp != nil {
-				vtz = parseVTimezone(comp)
+				vtz = parseVTimezone(comp, budget)
 			}
 			if r.iana = ianaZoneFor(tzid, vtz); r.iana == "" {
 				r.vtz = vtz
@@ -241,10 +243,65 @@ func (z *vtimezone) offsetAtInstant(t time.Time) int {
 	return off
 }
 
+// maxTZTransitions bounds the work of parsing the VTIMEZONEs of one
+// calendar object: observances, RDATEs and rule onsets together. A real zone
+// has a few hundred (two yearly rules up to 2100 are 260); without a bound
+// for the whole object, one PUT of thousands of observances with frequent
+// rules allocated gigabytes (review-2026-12 C1).
+const maxTZTransitions = 5000
+
+// maxTZRules bounds the onset rules of one calendar object's VTIMEZONEs. A
+// rule costs time to expand even when it yields few transitions, which the
+// transition budget doesn't see; a real zone with its full history has a
+// few dozen, and an object rarely carries more than a handful of zones.
+const maxTZRules = 100
+
+// tzBudget is what is left of maxTZTransitions and maxTZRules for one
+// calendar object.
+type tzBudget struct{ left, rules int }
+
+func newTZBudget() *tzBudget { return &tzBudget{left: maxTZTransitions, rules: maxTZRules} }
+
+// takeRule charges one onset rule, and reports false once they are spent.
+func (b *tzBudget) takeRule() bool {
+	b.rules--
+	return b.rules >= 0
+}
+
+// ruleEverMatches reports whether a yearly onset rule has any instance at
+// all. rrule-go looks for the next instance of one that has none (February
+// 30th) year by year up to 9999, some 12 ms a rule, without producing a
+// transition the budget could count: a thousand of them in one PUT cost
+// twelve seconds. The Gregorian calendar, weekdays included, repeats every
+// 400 years, so a rule that matches at all matches in any 400 of them: it
+// is asked from an anchor in the last 400 years before 9999, moved there by
+// whole cycles so the day of the year and of the week are kept.
+func ruleEverMatches(opt rrule.ROption, onset time.Time) bool {
+	opt.Until, opt.Count = time.Time{}, 0
+	opt.Dtstart = onset
+	if cycles := (rrule.MAXYEAR - 400 - onset.Year()) / 400; cycles > 0 {
+		opt.Dtstart = onset.AddDate(cycles*400, 0, 0)
+	}
+	r, err := rrule.NewRRule(opt)
+	if err != nil {
+		return false
+	}
+	_, ok := r.Iterator()()
+	return ok
+}
+
+// take charges one transition, and reports false once the budget is spent.
+func (b *tzBudget) take() bool {
+	b.left--
+	return b.left >= 0
+}
+
 // parseVTimezone builds a transition table from a VTIMEZONE component by
 // expanding each STANDARD/DAYLIGHT sub-component's onset rule over a wide year
-// range. Returns nil if the component carries no usable offsets.
-func parseVTimezone(comp *goical.Component) *vtimezone {
+// range. Returns nil if the component carries no usable offsets, if an onset
+// rule is not yearly, or if it would exceed what is left of budget: a zone
+// cut short would give wrong offsets without saying so.
+func parseVTimezone(comp *goical.Component, budget *tzBudget) *vtimezone {
 	var raw []tzTransition
 	firstOffset := 0
 	haveFirst := false
@@ -252,6 +309,9 @@ func parseVTimezone(comp *goical.Component) *vtimezone {
 	for _, sub := range comp.Children {
 		if sub.Name != goical.CompTimezoneStandard && sub.Name != goical.CompTimezoneDaylight {
 			continue
+		}
+		if !budget.take() {
+			return nil
 		}
 		fromProp := sub.Props.Get(goical.PropTimezoneOffsetFrom)
 		toProp := sub.Props.Get(goical.PropTimezoneOffsetTo)
@@ -287,12 +347,25 @@ func parseVTimezone(comp *goical.Component) *vtimezone {
 		for _, rd := range sub.Props[goical.PropRecurrenceDates] {
 			for _, v := range strings.Split(rd.Value, ",") {
 				if local, err := time.ParseInLocation("20060102T150405", v, time.UTC); err == nil {
+					if !budget.take() {
+						return nil
+					}
 					raw = append(raw, tzTransition{at: toUTC(local), offset: offTo})
 				}
 			}
 		}
 		roption, _ := sub.Props.RecurrenceRule()
 		if roption == nil {
+			raw = append(raw, tzTransition{at: toUTC(onset), offset: offTo})
+			continue
+		}
+		// Observances change once a year. A more frequent rule is no real
+		// zone, and rrule-go can walk one that never matches to the year
+		// 9999 before it returns (docs/improvements.md §6).
+		if roption.Freq != rrule.YEARLY || roption.Interval > 1 || !budget.takeRule() {
+			return nil
+		}
+		if !ruleEverMatches(*roption, onset) {
 			raw = append(raw, tzTransition{at: toUTC(onset), offset: offTo})
 			continue
 		}
@@ -320,10 +393,13 @@ func parseVTimezone(comp *goical.Component) *vtimezone {
 		}
 		next := set.Iterator()
 		limit := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
-		for i := 0; i < maxRecurrences; i++ {
+		for {
 			local, ok := next()
 			if !ok || local.After(limit) {
 				break
+			}
+			if !budget.take() {
+				return nil
 			}
 			raw = append(raw, tzTransition{at: toUTC(local), offset: offTo})
 		}

@@ -5,6 +5,7 @@ package ical
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -21,13 +22,145 @@ import (
 // parameter with an empty value at the end of the line, "X;P=") instead of
 // returning an error. Every PUT body goes through here, so that panic is
 // turned into the parse error it should have been.
+//
+// go-ical also builds each parameter value one byte at a time with string
+// concatenation, so a value of n bytes costs O(n²): one 1 MiB value took
+// about 100 s (review-2026-12 C2). Decode refuses data whose parameter
+// values would cost more than maxParamValueCost before go-ical sees it;
+// data the server already stores is read with DecodeStored.
 func Decode(data []byte) (cal *goical.Calendar, err error) {
+	if paramValueCost(data) > maxParamValueCost {
+		return nil, errParamValuesTooLong
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			cal, err = nil, fmt.Errorf("malformed iCalendar: %v", r)
 		}
 	}()
 	return goical.NewDecoder(bytes.NewReader(data)).Decode()
+}
+
+// DecodeStored is Decode for data the server already holds, without the
+// cap on parameter values: an object stored before the cap must still be
+// listed, exported, scheduled and redacted, not drop out as unparseable.
+// The cap keeps such objects from being written, so only those remain.
+func DecodeStored(data []byte) (cal *goical.Calendar, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			cal, err = nil, fmt.Errorf("malformed iCalendar: %v", r)
+		}
+	}()
+	return goical.NewDecoder(bytes.NewReader(data)).Decode()
+}
+
+// maxParamValueCost bounds the sum of the squared lengths of the parameter
+// values in one iCalendar object: go-ical's decoding time is proportional
+// to it, 30 to 60 ms at this bound. Real data uses a small fraction (500
+// attendees with names, or a 1 KB Apple map handle, are about 10⁶), and a
+// single value may still be nearly 16 KiB long.
+const maxParamValueCost = 1 << 28
+
+var errParamValuesTooLong = errors.New("malformed iCalendar: parameter values too long")
+
+// paramValueCost returns the sum of the squared lengths of the parameter
+// values in data, as go-ical's decoder would read them: lines unfolded
+// (a line starting with a space or tab continues the previous one, without
+// that character), each content line's name ending at ';' or ':', and each
+// parameter value either quoted (up to the next '"') or ending at ';', ','
+// or ':'. It stops counting a line where go-ical would refuse it, and stops
+// early once the cost passes maxParamValueCost.
+func paramValueCost(data []byte) int64 {
+	const (
+		inName = iota
+		inParamName
+		atValueStart
+		inQuoted
+		inUnquoted
+		afterQuoted
+		inValue
+	)
+	var total, n int64
+	state := inName
+	endValue := func() {
+		total += n * n
+		n = 0
+	}
+	for len(data) > 0 && total <= maxParamValueCost {
+		line := data
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			line, data = data[:i], data[i+1:]
+		} else {
+			data = nil
+		}
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			line = line[1:] // continues the logical line, in the same state
+		} else {
+			if state == inQuoted || state == inUnquoted {
+				endValue()
+			}
+			state = inName
+		}
+		for _, c := range line {
+			switch state {
+			case inName:
+				switch c {
+				case ';':
+					state = inParamName
+				case ':':
+					state = inValue
+				}
+			case inParamName:
+				if c == '=' {
+					state = atValueStart
+				}
+			case atValueStart:
+				if c == '"' {
+					state = inQuoted
+					continue
+				}
+				state = inUnquoted
+				fallthrough
+			case inUnquoted:
+				switch c {
+				case ';':
+					endValue()
+					state = inParamName
+				case ',':
+					endValue()
+					state = atValueStart
+				case ':':
+					endValue()
+					state = inValue
+				case '"':
+					endValue()
+					state = inValue
+				default:
+					n++
+				}
+			case inQuoted:
+				if c == '"' {
+					endValue()
+					state = afterQuoted
+				} else {
+					n++
+				}
+			case afterQuoted:
+				switch c {
+				case ';':
+					state = inParamName
+				case ',':
+					state = atValueStart
+				default:
+					state = inValue
+				}
+			}
+		}
+	}
+	if state == inQuoted || state == inUnquoted {
+		endValue()
+	}
+	return total
 }
 
 // recurrenceSet builds a component's recurrence set, first splitting any

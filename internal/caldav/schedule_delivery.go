@@ -193,7 +193,7 @@ func (p *SchedulePlugin) scheduleLocalDelivery(r *http.Request, msg *ical.Messag
 		var existingCal *goical.Calendar
 		var expected string
 		if existingObj != nil {
-			if existingCal, err = ical.Decode(existingObj.Data()); err != nil {
+			if existingCal, err = ical.DecodeStored(existingObj.Data()); err != nil {
 				msg.ScheduleStatus = "5.2;Could not read the recipient's copy of the event"
 				return
 			}
