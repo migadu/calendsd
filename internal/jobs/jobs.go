@@ -166,6 +166,15 @@ func New(db *sql.DB, cfg Config) *Queue {
 // call concurrently with a running queue.
 func (q *Queue) Register(worker string, h Handler) { q.registry[worker] = h }
 
+// workers lists the workers this queue has handlers for, the jobs it claims.
+func (q *Queue) workers() []string {
+	out := make([]string, 0, len(q.registry))
+	for w := range q.registry {
+		out = append(out, w)
+	}
+	return out
+}
+
 // EncryptsCredentials reports whether a keyring is configured, i.e. whether
 // Enqueue can accept a WithCredential job (the per-user durable path — D12).
 // Callers fall back to a synchronous send / D5b when it returns false.
@@ -373,7 +382,7 @@ func (q *Queue) workerLoop(ctx context.Context, queue string) {
 		if ctx.Err() != nil {
 			return
 		}
-		c, err := q.store.claim(ctx, queue)
+		c, err := q.store.claim(ctx, queue, q.workers())
 		if err != nil {
 			if ctx.Err() != nil {
 				return

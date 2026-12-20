@@ -150,18 +150,26 @@ type claimed struct {
 // (incrementing attempt, stamping attempted_at) and returns it, or nil when
 // none is due. FOR UPDATE SKIP LOCKED distributes across workers and nodes; the
 // UPDATE commits immediately, so the row lock is held for microseconds (D9).
-func (s *store) claim(ctx context.Context, queue string) (*claimed, error) {
+//
+// Only jobs of the given workers, those this node has handlers for, are
+// claimed: in a rolling deploy, or with configs that differ, a node without
+// a handler claimed and discarded the others' jobs (review-2026-12 A6).
+func (s *store) claim(ctx context.Context, queue string, workers []string) (*claimed, error) {
+	if len(workers) == 0 {
+		return nil, nil
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE jobs SET state = 'executing', attempt = attempt + 1, attempted_at = now()
 WHERE id = (
     SELECT id FROM jobs
     WHERE queue = $1 AND state = 'available' AND scheduled_at <= now()
+      AND worker = ANY($2)
     ORDER BY scheduled_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1
 )
 RETURNING id, queue, worker, args, attempt, max_attempts, enc_credential, enc_nonce, key_id`,
-		queue)
+		queue, workers)
 	var (
 		c        claimed
 		rawArgs  []byte

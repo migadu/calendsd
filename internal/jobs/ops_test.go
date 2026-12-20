@@ -230,7 +230,7 @@ func TestOpsRequeueRefusesExecuting(t *testing.T) {
 	ops := &Ops{DB: db}
 
 	id := enqueuePerUser(t, q, "u1", "mailto:a@x.test", "pw")
-	if _, err := q.store.claim(context.Background(), "default"); err != nil {
+	if _, err := q.store.claim(context.Background(), "default", testWorkers); err != nil {
 		t.Fatal(err)
 	}
 	if err := ops.Retry(t.Context(), id); err != ErrJobExecuting {

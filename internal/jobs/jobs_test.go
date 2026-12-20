@@ -93,7 +93,7 @@ func countJobs(t *testing.T, db *sql.DB) int {
 // claimOne claims and processes the next due job, returning its id (0 if none).
 func (q *Queue) claimOne(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
-	c, err := q.store.claim(context.Background(), "default")
+	c, err := q.store.claim(context.Background(), "default", testWorkers)
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestReclaimOrphan(t *testing.T) {
 	id := lastJobID(t, db)
 	// Claim to move it to 'executing', then simulate a crash by backdating the
 	// claim and NOT settling.
-	if _, err := q.store.claim(context.Background(), "default"); err != nil {
+	if _, err := q.store.claim(context.Background(), "default", testWorkers); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE jobs SET attempted_at = now() - interval '1 hour' WHERE id = $1`, id); err != nil {
@@ -245,7 +245,7 @@ func TestSweepReclaimsBeforePurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := lastJobID(t, db)
-	if _, err := q.store.claim(ctx, "default"); err != nil {
+	if _, err := q.store.claim(ctx, "default", testWorkers); err != nil {
 		t.Fatal(err)
 	}
 	// Crashed mid-execution, long enough ago for both the reclaim window and
@@ -447,7 +447,7 @@ func TestSettleIgnoresStaleClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := lastJobID(t, db)
-	first, err := q.store.claim(ctx, "default")
+	first, err := q.store.claim(ctx, "default", testWorkers)
 	if err != nil || first == nil {
 		t.Fatalf("claim: %v, %v", first, err)
 	}
@@ -458,7 +458,7 @@ func TestSettleIgnoresStaleClaim(t *testing.T) {
 	if _, err := q.store.reclaimOrphans(ctx, time.Now().Add(-defaultReclaimAfter)); err != nil {
 		t.Fatal(err)
 	}
-	second, err := q.store.claim(ctx, "default")
+	second, err := q.store.claim(ctx, "default", testWorkers)
 	if err != nil || second == nil || second.attempt != 2 {
 		t.Fatalf("second claim: %+v, %v", second, err)
 	}
@@ -512,5 +512,34 @@ func TestCoalesceSameSecondLaterWins(t *testing.T) {
 	}
 	if outcome != "DECLINED" {
 		t.Errorf("pending REPLY is %q, want the later DECLINED", outcome)
+	}
+}
+
+// testWorkers are the workers the tests' direct claims take jobs of.
+var testWorkers = []string{"imip_send", latestWorker}
+
+// A queue claims only the jobs it has handlers for: in a rolling deploy, a
+// node without a handler claimed and discarded the others' jobs
+// (review-2026-12 A6).
+func TestQueueClaimsOnlyRegisteredWorkers(t *testing.T) {
+	db := openScratchDB(t, "calserver_jobs_registered")
+	q := newTestQueue(t, db)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "newer_worker", map[string]any{"x": 1}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := q.store.claim(ctx, "default", q.workers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c != nil {
+		t.Fatalf("claimed a job of %q with no handler for it", c.worker)
+	}
+	if r := getJob(t, db, lastJobID(t, db)); r.state != "available" {
+		t.Errorf("the unhandled job is %q, want it left available", r.state)
+	}
+	q.Register("newer_worker", func(context.Context, Job) error { return nil })
+	if c, err := q.store.claim(ctx, "default", q.workers()); err != nil || c == nil {
+		t.Errorf("with a handler registered: claim = %v, %v", c, err)
 	}
 }
