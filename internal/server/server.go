@@ -450,6 +450,8 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 	root := dav.NewRoot(principalCollection, calendarRoot, addressBookRoot)
 
 	srv := dav.NewServer(cfg.BaseURI, root)
+	// A PROPPATCH applies all its properties or none.
+	srv.Transact = storage.Transact(db)
 	srv.Metrics = cfg.Metrics
 	// tombstoned gates soft-deleted accounts out of every real auth path. It
 	// fails open (allow) on a DB error via the discarded error — a DB blip must

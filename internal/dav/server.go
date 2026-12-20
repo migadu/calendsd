@@ -27,6 +27,11 @@ type Server struct {
 	BaseURI string
 	// Tree resolves paths to nodes.
 	Tree *Tree
+	// Transact, when set, runs a PROPPATCH's handlers in one transaction,
+	// committed only when apply reports that every property succeeded
+	// (RFC 4918 §9.2: all or nothing). The handlers' writes join it through
+	// ctx (storage.Transact). Unset, each handler commits on its own.
+	Transact func(ctx context.Context, apply func(ctx context.Context) (ok bool, err error)) error
 
 	plugins []Plugin
 
@@ -527,22 +532,37 @@ func (s *Server) UpdateProperties(ctx context.Context, path string, update *davx
 	if err != nil {
 		return nil, err
 	}
-	// Pre-node hooks may claim mutations first (per-user property storage).
-	for hook := range Hooks[PrePropPatchHook](s) {
-		if err := hook.PrePropPatch(ctx, path, node, pp); err != nil {
-			return nil, err
+	var result map[xml.Name]int
+	apply := func(ctx context.Context) (bool, error) {
+		// Pre-node hooks may claim mutations first (per-user property storage).
+		for hook := range Hooks[PrePropPatchHook](s) {
+			if err := hook.PrePropPatch(ctx, path, node, pp); err != nil {
+				return false, err
+			}
 		}
-	}
-	if props, ok := node.(PropNode); ok {
-		props.PropPatch(ctx, pp)
-	}
-	// Property-storage plugins claim the remainder.
-	for hook := range Hooks[PropPatchHook](s) {
-		if err := hook.PropPatch(ctx, path, pp); err != nil {
-			return nil, err
+		if props, ok := node.(PropNode); ok {
+			props.PropPatch(ctx, pp)
 		}
+		// Property-storage plugins claim the remainder.
+		for hook := range Hooks[PropPatchHook](s) {
+			if err := hook.PropPatch(ctx, path, pp); err != nil {
+				return false, err
+			}
+		}
+		var ok bool
+		result, ok = pp.Commit()
+		return ok, nil
 	}
-	result, _ := pp.Commit()
+	if s.Transact == nil {
+		_, err = apply(ctx)
+	} else {
+		// One handler failing used to leave the others' changes applied and
+		// reported 200 (review-2026-12 D4).
+		err = s.Transact(ctx, apply)
+	}
+	if err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
