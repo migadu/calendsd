@@ -1,0 +1,124 @@
+package storage_test
+
+// Every writer locks the collection row before its members (review-2026-12
+// P2, P3). Each test holds a transaction open in the shape another
+// writer has, starts the write under test, waits until it is blocked behind
+// that transaction, and then lets the first one go on. Needs the dev
+// Postgres; skips when it is absent.
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/migadu/calendsd/internal/storage"
+	"github.com/migadu/calendsd/internal/storage/storagetest"
+)
+
+// waitForBlockedLock returns once some session of db waits for a lock, which
+// is how the tests know the write they started has got as far as it can.
+func waitForBlockedLock(t *testing.T, db *sql.DB) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		if err := db.QueryRow(`SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the write never waited for the open transaction")
+}
+
+func beginTx(t *testing.T, db *sql.DB) *sql.Tx {
+	t.Helper()
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	return tx
+}
+
+func mustTxExec(t *testing.T, tx *sql.Tx, query string, args ...any) {
+	t.Helper()
+	if _, err := tx.Exec(query, args...); err != nil {
+		t.Fatalf("%v\n%s", err, query)
+	}
+}
+
+// A card write and "delete all contacts" used to lock in opposite orders:
+// the write the card and then the book, the bulk delete the book and then
+// the cards. Run together, Postgres aborted one of them as a deadlock.
+func TestCardWriteAndDeleteAllDoNotDeadlock(t *testing.T) {
+	db := storagetest.NewDB(t, "calserver_lock_order")
+	backend := &storage.CardDAV{DB: db}
+	book, err := backend.CreateAddressBook(t.Context(), "principals/admin", "contacts", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.CreateCard(t.Context(), book, "a.vcf", []byte(fmt.Sprintf(testVCF, "a", "A"))); err != nil {
+		t.Fatal(err)
+	}
+
+	// DeleteAllCards, stopped after its first statement.
+	bulk := beginTx(t, db)
+	mustTxExec(t, bulk, `SELECT synctoken FROM addressbooks WHERE id = $1 FOR UPDATE`, book)
+
+	updated := make(chan error, 1)
+	go func() {
+		_, err := backend.UpdateCard(context.Background(), book, "a.vcf", []byte(fmt.Sprintf(testVCF, "a", "A2")))
+		updated <- err
+	}()
+	waitForBlockedLock(t, db)
+
+	// The rest of it. With the card locked by the update, this waited for
+	// the update while the update waited for the book.
+	mustTxExec(t, bulk, `DELETE FROM cards WHERE addressbookid = $1`, book)
+	if err := bulk.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-updated; !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("update after the delete = %v, want ErrNotFound", err)
+	}
+}
+
+// Deleting an address book removed its cards and then the book, so a card
+// that a concurrent create had inserted but not yet committed outlived it.
+func TestDeleteAddressBookTakesCardBeingCreated(t *testing.T) {
+	db := storagetest.NewDB(t, "calserver_lock_orphan")
+	backend := &storage.CardDAV{DB: db}
+	book, err := backend.CreateAddressBook(t.Context(), "principals/admin", "contacts", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A create as it used to run: the card, then the book's sync token.
+	create := beginTx(t, db)
+	mustTxExec(t, create, `INSERT INTO cards (addressbookid, uri, carddata, lastmodified, etag, size)
+VALUES ($1, 'late.vcf', 'x', 0, 'e', 1)`, book)
+	mustTxExec(t, create, `UPDATE addressbooks SET synctoken = synctoken + 1 WHERE id = $1`, book)
+
+	deleted := make(chan error, 1)
+	go func() { deleted <- backend.DeleteAddressBook(context.Background(), book) }()
+	waitForBlockedLock(t, db)
+	if err := create.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := db.QueryRow(`SELECT count(*) FROM cards WHERE addressbookid = $1`, book).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("%d card(s) outlived their address book", left)
+	}
+}

@@ -206,6 +206,9 @@ func (b *CalDAV) CreateCalendarObject(ctx context.Context, id caldav.CalendarID,
 		return "", err
 	}
 	err = withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		if err := lockCollection(ctx, tx, calendarLog, id.Calendar, false); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO calendarobjects
        (calendarid, uri, calendardata, lastmodified, etag, size, componenttype, firstoccurence, lastoccurence, uid)
@@ -246,6 +249,9 @@ func (b *CalDAV) updateCalendarObject(ctx context.Context, id caldav.CalendarID,
 	}
 	var admitted *quota.Reservation
 	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		if err := lockCollection(ctx, tx, calendarLog, id.Calendar, false); err != nil {
+			return err
+		}
 		args := append([]any{data, d.ETag, d.Size, d.ComponentType,
 			occurrenceBound(d.FirstOccurrence), occurrenceBound(d.LastOccurrence),
 			d.UID, id.Calendar, objectURI}, extra...)
@@ -303,6 +309,9 @@ func (b *CalDAV) UpdateCalendarObjectIfMatch(ctx context.Context, id caldav.Cale
 func (b *CalDAV) DeleteCalendarObject(ctx context.Context, id caldav.CalendarID, objectURI string) error {
 	var size int64
 	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		if err := lockCollection(ctx, tx, calendarLog, id.Calendar, false); err != nil {
+			return err
+		}
 		err := tx.QueryRowContext(ctx,
 			`DELETE FROM calendarobjects WHERE calendarid = $1 AND uri = $2 RETURNING size`,
 			id.Calendar, objectURI).Scan(&size)

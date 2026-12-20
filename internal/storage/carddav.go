@@ -113,6 +113,12 @@ func (b *CardDAV) DeleteAddressBook(ctx context.Context, id string) error {
 // log. Shared by DeleteAddressBook and AdminWrites.DeleteUserCascade so the
 // two delete paths cannot drift.
 func deleteAddressBookRows(ctx context.Context, tx *sql.Tx, id string) error {
+	// The book's row first, as every writer of its cards locks it
+	// (lockCollection), so no card can be added behind the delete. A book
+	// already gone may still have left rows behind; they go all the same.
+	if err := lockCollection(ctx, tx, addressBookLog, id, true); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
 	for _, q := range []string{
 		`DELETE FROM cards WHERE addressbookid = $1`,
 		`DELETE FROM addressbookchanges WHERE addressbookid = $1`,
@@ -215,6 +221,9 @@ func (b *CardDAV) CreateCard(ctx context.Context, addressBookID, uri string, dat
 		return "", err
 	}
 	err = withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		if err := lockCollection(ctx, tx, addressBookLog, addressBookID, false); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO cards (addressbookid, uri, carddata, lastmodified, etag, size)
 VALUES ($1, $2, $3, extract(epoch from now())::int, $4, $5)`,
@@ -248,6 +257,9 @@ func (b *CardDAV) updateCardRow(ctx context.Context, addressBookID, uri string, 
 	}
 	var admitted *quota.Reservation
 	err = withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		if err := lockCollection(ctx, tx, addressBookLog, addressBookID, false); err != nil {
+			return err
+		}
 		args := append([]any{data, etag, len(data), addressBookID, uri}, extra...)
 		var oldSize int64
 		err := tx.QueryRowContext(ctx, fmt.Sprintf(updateCard, match), args...).Scan(&oldSize)
@@ -352,6 +364,9 @@ SELECT uri, $2 + row_number() OVER (ORDER BY id) - 1, $1, 3 FROM gone`, addressB
 func (b *CardDAV) DeleteCard(ctx context.Context, addressBookID, uri string) error {
 	var size int64
 	err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		if err := lockCollection(ctx, tx, addressBookLog, addressBookID, false); err != nil {
+			return err
+		}
 		err := tx.QueryRowContext(ctx,
 			`DELETE FROM cards WHERE addressbookid = $1 AND uri = $2 RETURNING size`,
 			addressBookID, uri).Scan(&size)

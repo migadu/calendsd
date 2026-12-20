@@ -152,6 +152,37 @@ func changesSince(ctx context.Context, db *sql.DB, log changeLog, collectionID, 
 // in one UPDATE … RETURNING, which takes the collection's row lock for the
 // rest of the transaction: two concurrent writers must not stamp two changes
 // with the same token, or sync clients past that token skip one forever.
+// lockCollection locks a collection's row for the rest of tx, and is the
+// first thing every transaction that writes a collection's members does
+// (review-2026-12 P2, P3, P8). One order for every writer, collection before
+// member:
+//
+//   - A single object write used to lock the member row and only then the
+//     collection (recordChange's synctoken bump), while "delete all" and the
+//     contact import lock the collection and then the members. Run together,
+//     Postgres aborted one of them as a deadlock.
+//   - A collection delete removed the members and then the collection row, so
+//     a member inserted by a concurrent write that committed in between
+//     outlived its collection. With the row locked first, that write waits
+//     for the delete and then finds no collection.
+//   - The UID check before a create can only be trusted while no other
+//     create in the same collection can run.
+//
+// forDelete takes the stronger lock a DELETE of the row itself needs, so the
+// delete is not a lock upgrade. ErrNotFound when the collection is gone.
+func lockCollection(ctx context.Context, tx *sql.Tx, log changeLog, collectionID string, forDelete bool) error {
+	mode := "FOR NO KEY UPDATE"
+	if forDelete {
+		mode = "FOR UPDATE"
+	}
+	var one int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM `+log.collections+` WHERE id = $1 `+mode, collectionID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
 func recordChange(ctx context.Context, tx *sql.Tx, log changeLog, collectionID, uri string, operation int) error {
 	var token int64
 	if err := tx.QueryRowContext(ctx, `UPDATE `+log.collections+` SET synctoken = synctoken + 1
