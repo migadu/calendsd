@@ -148,10 +148,6 @@ func changesSince(ctx context.Context, db *sql.DB, log changeLog, collectionID, 
 	return out, nil
 }
 
-// recordChange records a change at the current synctoken and increments it,
-// in one UPDATE … RETURNING, which takes the collection's row lock for the
-// rest of the transaction: two concurrent writers must not stamp two changes
-// with the same token, or sync clients past that token skip one forever.
 // lockCollection locks a collection's row for the rest of tx, and is the
 // first thing every transaction that writes a collection's members does
 // (review-2026-12 P2, P3, P8). One order for every writer, collection before
@@ -183,6 +179,10 @@ func lockCollection(ctx context.Context, tx *sql.Tx, log changeLog, collectionID
 	return err
 }
 
+// recordChange records a change at the current synctoken and increments it,
+// in one UPDATE … RETURNING, which takes the collection's row lock for the
+// rest of the transaction: two concurrent writers must not stamp two changes
+// with the same token, or sync clients past that token skip one forever.
 func recordChange(ctx context.Context, tx *sql.Tx, log changeLog, collectionID, uri string, operation int) error {
 	var token int64
 	if err := tx.QueryRowContext(ctx, `UPDATE `+log.collections+` SET synctoken = synctoken + 1
