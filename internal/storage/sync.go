@@ -114,13 +114,23 @@ func changesSince(ctx context.Context, db *sql.DB, log changeLog, collectionID, 
 	// be answered with a delta. Read after the rows: a prune deletes and
 	// raises the floor in one transaction, so one committing between the two
 	// reads shows here and the possibly incomplete rows are not used.
-	var floor int64
-	err = db.QueryRowContext(ctx, `SELECT synctoken_floor FROM `+log.collections+` WHERE id = $1`, collectionID).Scan(&floor)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var floor, current int64
+	err = db.QueryRowContext(ctx, `SELECT synctoken_floor, synctoken FROM `+log.collections+` WHERE id = $1`, collectionID).Scan(&floor, &current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	if since < floor {
 		return nil, nil // pruned: the REPORT answers valid-sync-token
+	}
+	// A token past the collection's was never handed out by it: after a
+	// restore from backup, a client ahead of the server got empty deltas
+	// and never saw the changes in between. It must start over
+	// (review-2026-12 P5).
+	if since > current {
+		return nil, nil
 	}
 
 	out := &dav.ChangeSet{SyncToken: syncToken}
