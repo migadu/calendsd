@@ -57,6 +57,14 @@ func ResolveNonIANATZIDs(cal *goical.Calendar) {
 			if r.iana = ianaZoneFor(tzid, vtz); r.iana == "" {
 				r.vtz = vtz
 			}
+			if r.iana == "" && r.vtz == nil {
+				// No zone to go by: a TZID that is a UTC offset ("UTC+01:00",
+				// "GMT-0500", a display name's "(UTC+01:00)") is that fixed
+				// offset. Each instant is right; a rule repeats without DST.
+				if off, ok := fixedOffsetTZID(tzid); ok {
+					r.vtz = &vtimezone{firstOffset: off}
+				}
+			}
 		}
 		resolved[tzid] = r
 		return r
@@ -97,6 +105,12 @@ func ianaZoneFor(tzid string, vtz *vtimezone) string {
 		if _, err := time.LoadLocation(name); err == nil {
 			return name
 		}
+	}
+	if name := pathSuffixZone(tzid); name != "" {
+		return name
+	}
+	if name := displayNameZone(tzid); name != "" {
+		return name
 	}
 	if vtz == nil {
 		return ""
@@ -440,4 +454,117 @@ func parseUTCOffset(s string) (int, error) {
 		}
 	}
 	return sign * (h*3600 + m*60 + sec), nil
+}
+
+// pathSuffixZone resolves a TZID that carries an IANA name behind a path
+// prefix, as Evolution ("/freeassociation.sourceforge.net/Tzfile/Europe/Berlin")
+// and old Mozilla ("/mozilla.org/20050126_1/Europe/Berlin") write them:
+// time.LoadLocation refuses the whole ("invalid location name"), so the
+// trailing two or three components are tried. "" when none loads.
+func pathSuffixZone(tzid string) string {
+	if !strings.Contains(tzid, "/") {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(tzid, "/"), "/")
+	for n := min(3, len(parts)); n >= 2; n-- {
+		name := strings.Join(parts[len(parts)-n:], "/")
+		if strings.Contains(name, "..") {
+			continue
+		}
+		if _, err := time.LoadLocation(name); err == nil {
+			return name
+		}
+	}
+	return ""
+}
+
+// ianaRegions are the IANA areas a bare city name is looked up under.
+var ianaRegions = []string{"Europe", "America", "Asia", "Africa", "Australia", "Pacific", "Atlantic", "Indian"}
+
+// displayNameZone resolves an Outlook display name, "(UTC+01:00) Amsterdam,
+// Berlin, Bern, Rom, Stockholm, Wien" or "Dublin, Edinburgh, Lisbon,
+// London": the first listed city that names an IANA zone, under one of the
+// usual areas, and whose standard offset is the declared one when there is
+// a declared one. Display names are localized, so their city lists are
+// matched rather than tabulated: "Rom" and "Wien" match nothing, but
+// "Amsterdam" in the same list does. "" when no city matches.
+func displayNameZone(tzid string) string {
+	declared, hasOffset := fixedOffsetTZID(tzid)
+	cities := tzid
+	if i := strings.Index(tzid, ")"); strings.HasPrefix(tzid, "(") && i > 0 {
+		cities = tzid[i+1:]
+	} else if hasOffset {
+		return "" // a bare offset, no cities
+	}
+	for _, city := range strings.Split(cities, ",") {
+		city = strings.ReplaceAll(strings.TrimSpace(city), " ", "_")
+		if city == "" || strings.ContainsAny(city, "./\\") {
+			continue
+		}
+		for _, region := range ianaRegions {
+			loc, err := time.LoadLocation(region + "/" + city)
+			if err != nil {
+				continue
+			}
+			if hasOffset && standardOffset(loc) != declared {
+				continue
+			}
+			return region + "/" + city
+		}
+	}
+	return ""
+}
+
+// standardOffset is loc's offset outside summer time: the smaller of its
+// January and July offsets.
+func standardOffset(loc *time.Location) int {
+	_, jan := time.Date(2026, 1, 15, 12, 0, 0, 0, loc).Zone()
+	_, jul := time.Date(2026, 7, 15, 12, 0, 0, 0, loc).Zone()
+	return min(jan, jul)
+}
+
+// fixedOffsetTZID reads a UTC offset from a TZID that is one or starts with
+// one: "UTC+01:00", "GMT-0500", "UTC+2", "(UTC+05:30) Chennai, …". It
+// returns the offset in seconds east of UTC.
+func fixedOffsetTZID(tzid string) (int, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(tzid), "(")
+	switch {
+	case strings.HasPrefix(s, "UTC"), strings.HasPrefix(s, "GMT"):
+		s = s[3:]
+	default:
+		return 0, false
+	}
+	if s == "" || s[0] == ')' {
+		return 0, true
+	}
+	sign := 1
+	switch s[0] {
+	case '+':
+	case '-':
+		sign = -1
+	default:
+		return 0, false
+	}
+	s = s[1:]
+	end := strings.IndexAny(s, ") ")
+	if end < 0 {
+		end = len(s)
+	}
+	digits := strings.ReplaceAll(s[:end], ":", "")
+	var h, m int
+	var err error
+	switch len(digits) {
+	case 1, 2:
+		h, err = strconv.Atoi(digits)
+	case 3, 4:
+		if h, err = strconv.Atoi(digits[:len(digits)-2]); err == nil {
+			m, err = strconv.Atoi(digits[len(digits)-2:])
+		}
+	default:
+		return 0, false
+	}
+	if err != nil || h > 14 || m > 59 {
+		return 0, false
+	}
+	return sign * (h*3600 + m*60), true
 }
