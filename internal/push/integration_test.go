@@ -224,8 +224,11 @@ func TestDispatchRetriesTemporaryFailure(t *testing.T) {
 	db := openScratchDB(t, "calserver_f_push_retry")
 	store, key := behindSubscription(t, db)
 	sender := &fakeSender{}
+	// The clock passes each failure's pause (the collection's retries come
+	// after it).
+	clock := time.Now()
 	w := &Worker{cfg: Config{TopicSecret: "s"}, store: store, sender: sender,
-		checker: okChecker{}, log: slog.Default()}
+		checker: okChecker{}, log: slog.Default(), now: func() time.Time { return clock }}
 	ctx := context.Background()
 
 	for _, status := range []int{429, 503} {
@@ -233,6 +236,7 @@ func TestDispatchRetriesTemporaryFailure(t *testing.T) {
 		if !w.dispatch(ctx, key) {
 			t.Errorf("status %d: dispatch did not ask for a retry", status)
 		}
+		clock = clock.Add(failureBackoffMax)
 	}
 	sender.status = 201
 	if w.dispatch(ctx, key) {
