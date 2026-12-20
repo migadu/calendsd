@@ -384,7 +384,7 @@ func (b *RcptdBackend) verify(ctx context.Context, username, password string) (a
 	// The semaphore bounds only the CPU work (bcrypt), never the rcptd
 	// round trip above: holding it across a slow rcptd would turn a slow
 	// lookup service into an auth outage for everyone.
-	release := func() {}
+	var release func() // set below; every path past the select has one
 	select {
 	case b.sem() <- struct{}{}:
 		release = sync.OnceFunc(func() { <-b.verifySem })
