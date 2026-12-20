@@ -184,3 +184,44 @@ VALUES (%d, 'legacy.ics', 'x', 0, 'e', 1, 'VEVENT', 'dup')`, calID))
 		t.Fatalf("editing a legacy duplicate: %v", err)
 	}
 }
+
+// Deleting a shared calendar locked the calendar and then its instances,
+// while a sharee's PROPPATCH locks their instance and then the calendar
+// (recordChange): run together, Postgres aborted one as a deadlock.
+func TestDeleteSharedCalendarAndShareeProppatchDoNotDeadlock(t *testing.T) {
+	db := storagetest.NewDB(t, "calserver_lock_shared_delete")
+	mustExec(t, db,
+		`INSERT INTO calendars (synctoken, components) VALUES (1, 'VEVENT');
+		 INSERT INTO calendarinstances (calendarid, principaluri, access, uri)
+		 VALUES (currval('calendars_id_seq'), 'principals/owner', 1, 'default'),
+		        (currval('calendars_id_seq'), 'principals/sharee', 3, 'shared')`)
+	var calID, ownerInst, shareeInst int64
+	if err := db.QueryRow(`SELECT calendarid, id FROM calendarinstances WHERE access = 1`).Scan(&calID, &ownerInst); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT id FROM calendarinstances WHERE access = 3`).Scan(&shareeInst); err != nil {
+		t.Fatal(err)
+	}
+	backend := &storage.CalDAV{DB: db}
+
+	// The sharee's PROPPATCH (UpdateCalendar), stopped after its first
+	// statement.
+	proppatch := beginTx(t, db)
+	mustTxExec(t, proppatch, `UPDATE calendarinstances SET displayname = 'Mine' WHERE id = $1`, shareeInst)
+
+	deleted := make(chan error, 1)
+	go func() {
+		deleted <- backend.DeleteCalendar(context.Background(), caldav.CalendarID{
+			Calendar: strconv.FormatInt(calID, 10), Instance: strconv.FormatInt(ownerInst, 10)})
+	}()
+	waitForBlockedLock(t, db)
+
+	// Its change record, which needs the calendar's row.
+	mustTxExec(t, proppatch, `UPDATE calendars SET synctoken = synctoken + 1 WHERE id = $1`, calID)
+	if err := proppatch.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+}
