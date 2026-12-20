@@ -885,6 +885,10 @@ func ProcessMessage(msg *Message, existing *goical.Calendar) (*goical.Calendar, 
 		if existing == nil {
 			return nil, nil
 		}
+		if rids := cancelledOccurrences(msg.Calendar); rids != nil {
+			cancelOccurrences(existing, rids)
+			return existing, nil
+		}
 		for _, comp := range existing.Children {
 			if comp.Name == goical.CompEvent {
 				setPlainProp(comp.Props, "STATUS", "CANCELLED")
@@ -982,6 +986,69 @@ func ProcessMessage(msg *Message, existing *goical.Calendar) (*goical.Calendar, 
 		return existing, nil
 	default:
 		return nil, fmt.Errorf("unsupported iTIP method %q", msg.Method)
+	}
+}
+
+// cancelledOccurrences returns the RECURRENCE-IDs of a CANCEL that names
+// occurrences only, every VEVENT of it carrying one, and nil for a CANCEL
+// of the whole event (RFC 5546 §3.2.5).
+func cancelledOccurrences(cal *goical.Calendar) []*goical.Prop {
+	var rids []*goical.Prop
+	for _, comp := range cal.Children {
+		if comp.Name != goical.CompEvent {
+			continue
+		}
+		rid := recurrenceIDOf(comp)
+		if rid == nil {
+			return nil
+		}
+		rids = append(rids, rid)
+	}
+	if len(rids) > maxReplyInstances {
+		rids = rids[:maxReplyInstances]
+	}
+	return rids
+}
+
+// CancelsOccurrences reports whether a CANCEL names occurrences only, and
+// leaves the rest of the event standing.
+func CancelsOccurrences(cal *goical.Calendar) bool {
+	return cancelledOccurrences(cal) != nil
+}
+
+// cancelOccurrences marks the occurrences rids name cancelled in a stored
+// copy, and only those: an override of one gets STATUS:CANCELLED, and an
+// occurrence of the series without one is cut out as an override that has
+// it. Marking every VEVENT cancelled, as for a CANCEL of the whole event,
+// showed the whole series as cancelled to an attendee told that one
+// occurrence was off, and took a room's whole booking away.
+func cancelOccurrences(cal *goical.Calendar, rids []*goical.Prop) {
+	var master *goical.Component
+	overrides := map[string]*goical.Component{}
+	for _, comp := range cal.Children {
+		if comp.Name != goical.CompEvent {
+			continue
+		}
+		if rid := recurrenceIDOf(comp); rid != nil {
+			overrides[recurrenceKey(rid)] = comp
+		} else if master == nil {
+			master = comp
+		}
+	}
+	var missing []*goical.Prop
+	for _, rid := range rids {
+		if ov := overrides[recurrenceKey(rid)]; ov != nil {
+			setPlainProp(ov.Props, "STATUS", "CANCELLED")
+		} else {
+			missing = append(missing, rid)
+		}
+	}
+	if master == nil || len(missing) == 0 {
+		return
+	}
+	for _, cut := range newOverrides(master, missing) {
+		setPlainProp(cut.comp.Props, "STATUS", "CANCELLED")
+		cal.Children = append(cal.Children, cut.comp)
 	}
 }
 
