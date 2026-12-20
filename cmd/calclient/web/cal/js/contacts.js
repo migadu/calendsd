@@ -808,12 +808,11 @@ function contactDialog(c) {
         fn, first, last, nRest: c?.nRest,
         org: q('#cd-org').value.trim(), title: q('#cd-title').value.trim(),
         emails: collectMulti(emailsBox), tels: collectMulti(telsBox),
-        adr: {
-          ...a, type: a.type || 'HOME',
+        adr: store.editedAdr(a, {
           street: q('#cd-street').value.trim(), city: q('#cd-city').value.trim(),
           region: q('#cd-region').value.trim(), postal: q('#cd-postal').value.trim(),
           country: q('#cd-country').value.trim(),
-        },
+        }),
         url: q('#cd-url').value.trim(), bday: q('#cd-bday').value.trim(),
         note: q('#cd-note').value.trim(),
       }, bookSel.value || undefined);

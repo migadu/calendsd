@@ -245,6 +245,7 @@ export function importFill(stored, imported) {
   if (!s('first') && !s('last') && ((imported.first || '').trim() || (imported.last || '').trim())) {
     out.first = imported.first || '';
     out.last = imported.last || '';
+    out.nRest = imported.nRest;
     adds = true;
   }
   if (!s('fn') && (imported.fn || '').trim()) { out.fn = imported.fn; adds = true; }

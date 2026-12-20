@@ -266,6 +266,16 @@ function parseContact(card, href, book, etag) {
 // contactFromCard is the editor model of a card that is not stored yet (one
 // read from an imported file), so putContact writes every property the card
 // has: the modeled ones (name, birthday, address, …) and the preserved rest.
+// editedAdr is the address the editor saves: its visible fields over the
+// stored address, which keeps the PO box and extended address the editor
+// doesn't show; with every visible field emptied, the address goes, those
+// two included.
+export function editedAdr(stored = {}, visible) {
+  const type = stored.type || 'HOME';
+  if (!Object.values(visible).some(Boolean)) return { type, ...visible };
+  return { ...stored, type, ...visible };
+}
+
 export function contactFromCard(card) {
   return parseContact(card);
 }

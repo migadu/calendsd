@@ -1235,9 +1235,10 @@ export function vcardValue(v) {
 export function vcardLine(prop) {
   // A '' value marks a valueless vCard 2.1 flag (BASE64, JPEG, HOME…) — re-emit
   // it bare (`;BASE64`) rather than as an empty-valued `;BASE64=`.
-  // The parser strips a value's quotes; one holding ; : or , needs them back.
+  // The parser strips a value's quotes; one holding ; or : needs them back.
+  // A comma stays bare: TYPE=HOME,PREF is a list, "HOME,PREF" one value.
   const params = Object.entries(prop.params)
-    .map(([k, v]) => (v === '' ? `;${k}` : `;${k}=${/[;:,]/.test(v) ? `"${v}"` : v}`)).join('');
+    .map(([k, v]) => (v === '' ? `;${k}` : `;${k}=${/[;:]/.test(v) ? `"${v}"` : v}`)).join('');
   return foldLong(`${prop.name}${params}:${prop.value}`);
 }
 

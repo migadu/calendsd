@@ -20,7 +20,7 @@ export { shareCalendar, loadSharees, unshareCalendar,
 export { loadInvites, answerInvite, answerEvent, dismissInvite, removeCancelled } from './store/invites.js';
 export { freeBusy } from './store/freebusy.js';
 export { loadContacts, initContacts, ensureFullContact, normalizeUID, saveContact, deleteContact, mergeContacts,
-  createBook, renameBook, deleteBook, createGroup, renameGroup, deleteGroup, searchDirectory } from './store/contacts.js';
+  createBook, renameBook, deleteBook, createGroup, renameGroup, deleteGroup, searchDirectory, editedAdr } from './store/contacts.js';
 export { findDuplicatesOf, findDuplicateClusters, mergePreview } from './store/dedup.js';
 export { startImport, cancelImport, importRunning } from './store/import.js';
 export { taskLists, writableTaskLists, loadTasks, dueBucket,
