@@ -739,3 +739,31 @@ test('cancelOccurrences removes only the cancelled occurrences', () => {
   const onlyOne = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\nRECURRENCE-ID:20270111T090000Z\r\nDTSTART:20270111T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
   assert.equal(ical.cancelOccurrences(onlyOne, ['RECURRENCE-ID;TZID=Europe/Zurich:20270111T100000']), '');
 });
+
+// A colon inside a quoted parameter value is not the start of the value
+// (review-2026-12 W9). Splitting there read the attendee as
+// 'EMEA":mailto:a@x', and the organizer's next save replaced them.
+test('a quoted parameter may hold a colon', () => {
+  const text = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:c\r\nATTENDEE;CN="Ops: EMEA";PARTSTAT=NEEDS-ACTION:mailto:a@x.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  const att = ical.prop(ical.components(ical.parse(text), 'VEVENT')[0], 'ATTENDEE');
+  assert.equal(att.value, 'mailto:a@x.example');
+  assert.equal(att.params.CN, 'Ops: EMEA');
+  assert.equal(ical.valueColon('X;A="b:c";D=e:f:g'), 13);
+  assert.equal(ical.valueColon('X;A="unterminated:'), -1);
+});
+
+// setPartstat changes the attendee whose address is the line's value, and
+// only their PARTSTAT parameter.
+test('setPartstat matches the attendee by value, not by substring', () => {
+  const text = [
+    'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:p',
+    'ATTENDEE;CN="mailto:bob@example.org: PARTSTAT=x";PARTSTAT=NEEDS-ACTION:mailto:carol@example.org',
+    'ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org.evil',
+    'ATTENDEE;CN="Bob: Ops":mailto:Bob@Example.org',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const out = ical.setPartstat(text, 'bob@example.org', 'ACCEPTED');
+  assert.match(out, /ATTENDEE;CN="mailto:bob@example.org: PARTSTAT=x";PARTSTAT=NEEDS-ACTION:mailto:carol@example.org/);
+  assert.match(out, /ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org.evil/);
+  assert.match(out, /ATTENDEE;PARTSTAT=ACCEPTED;CN="Bob: Ops":mailto:Bob@Example.org/);
+});

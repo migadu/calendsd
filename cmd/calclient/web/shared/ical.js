@@ -247,9 +247,22 @@ export function occurrenceLine(name, date, allDay, ds) {
   return `${name}:${utc(date)}`;
 }
 
+// valueColon is the index of the colon that starts a content line's value:
+// the first one outside a quoted parameter value (CN="Ops: EMEA" holds one),
+// or -1.
+export function valueColon(line) {
+  let inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') inQ = !inQ;
+    else if (ch === ':' && !inQ) return i;
+  }
+  return -1;
+}
+
 // parseLine splits one unfolded content line into {name, params, value}.
 function parseLine(line) {
-  const idx = line.indexOf(':');
+  const idx = valueColon(line);
   if (idx < 0) return null;
   const [name, ...paramParts] = splitParams(line.slice(0, idx));
   const params = {};
@@ -309,9 +322,16 @@ function masterComponentRange(lines, comp) {
 export function setPartstat(text, email, partstat) {
   const needle = 'mailto:' + email.toLowerCase();
   const lines = unfold(text).filter(l => !/^METHOD[:;]/i.test(l)).map(l => {
-    if (!/^ATTENDEE/i.test(l) || !l.toLowerCase().includes(needle)) return l;
-    if (/PARTSTAT=[^;:]*/i.test(l)) return l.replace(/PARTSTAT=[^;:]*/i, 'PARTSTAT=' + partstat);
-    return l.replace(/^ATTENDEE/i, 'ATTENDEE;PARTSTAT=' + partstat);
+    if (!/^ATTENDEE[;:]/i.test(l)) return l;
+    // The attendee is the value; a quoted CN may hold an address or a colon.
+    const idx = valueColon(l);
+    if (idx < 0 || l.slice(idx + 1).toLowerCase() !== needle) return l;
+    const head = l.slice(0, idx), value = l.slice(idx);
+    const params = splitParams(head);
+    const at = params.findIndex((p, i) => i > 0 && /^PARTSTAT=/i.test(p));
+    if (at > 0) params[at] = 'PARTSTAT=' + partstat;
+    else params.splice(1, 0, 'PARTSTAT=' + partstat);
+    return params.join(';') + value;
   });
   return fold(lines);
 }
@@ -1030,7 +1050,7 @@ export function parse(text) {
   const stack = [root];
   for (const line of lines) {
     if (!line) continue;
-    const idx = line.indexOf(':');
+    const idx = valueColon(line);
     if (idx < 0) continue;
     const left = line.slice(0, idx), value = line.slice(idx + 1);
     const [name, ...paramParts] = splitParams(left);
