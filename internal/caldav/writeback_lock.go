@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"hash/fnv"
 	"log/slog"
+	"sync"
 	"time"
 )
 
@@ -29,6 +30,15 @@ type AdvisoryLocker struct {
 	Wait  time.Duration
 	local objectLocks
 	Log   *slog.Logger
+
+	// held admits at most half the pool's connections to hold an advisory
+	// lock at once (sized on first use; nil for an unbounded pool). A
+	// holder keeps its connection while the locked work runs on others:
+	// with every connection held by a lock, the work waited for a
+	// connection that no holder would give back, and all database traffic
+	// stalled. Waiting here holds no connection.
+	heldOnce sync.Once
+	held     chan struct{}
 }
 
 // defaultAdvisoryWait is far longer than a write-back's read-modify-write, so
@@ -55,8 +65,24 @@ func (a *AdvisoryLocker) Lock(ctx context.Context, path string) func() {
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
+	a.heldOnce.Do(func() {
+		if n := a.DB.Stats().MaxOpenConnections; n > 0 {
+			a.held = make(chan struct{}, max(1, n/2))
+		}
+	})
+	release := func() {}
+	if a.held != nil {
+		select {
+		case a.held <- struct{}{}:
+			release = func() { <-a.held }
+		case <-ctx.Done():
+			a.logger().Warn("imip write-back: too many advisory locks held; single-node lock only", "err", ctx.Err())
+			return localUnlock
+		}
+	}
 	conn, err := a.DB.Conn(ctx)
 	if err != nil {
+		release()
 		a.logger().Warn("imip write-back: advisory-lock connection unavailable; single-node lock only", "err", err)
 		return localUnlock
 	}
@@ -65,11 +91,13 @@ func (a *AdvisoryLocker) Lock(ctx context.Context, path string) func() {
 		// A cancelled wait may still have been granted the lock server-side,
 		// so the session must not go back to the pool.
 		discardConn(conn)
+		release()
 		a.logger().Warn("imip write-back: pg_advisory_lock failed; single-node lock only", "err", err)
 		return localUnlock
 	}
 	return func() {
 		defer localUnlock()
+		defer release()
 		// Released on a fresh context: the lock must go even when the
 		// caller's context has ended.
 		ctx, cancel := context.WithTimeout(context.Background(), wait)

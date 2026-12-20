@@ -5,6 +5,7 @@ package caldav_test
 // write-back lock at once. Skips when the dev Postgres isn't reachable.
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"os/exec"
@@ -118,5 +119,33 @@ func TestAdvisoryLockerWaitIsBounded(t *testing.T) {
 			t.Fatalf("%d advisory locks still held after both nodes unlocked", held)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Locks held on different keys leave half the pool for the work they guard.
+// Each holder keeps a connection, and with every connection held the work
+// waited for one forever.
+func TestAdvisoryLockerLeavesConnectionsForTheWork(t *testing.T) {
+	db := openLockDB(t, "calserver_advlock_pool")
+	db.SetMaxOpenConns(2)
+	locker := &caldav.AdvisoryLocker{DB: db}
+
+	unlockA := locker.Lock(t.Context(), "deliver:principals/a")
+	second := make(chan func())
+	go func() { second <- locker.Lock(t.Context(), "deliver:principals/b") }()
+	time.Sleep(100 * time.Millisecond) // let the second holder take what it can
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var one int
+	if err := db.QueryRowContext(ctx, `SELECT 1`).Scan(&one); err != nil {
+		t.Fatalf("a query while two locks are held: %v", err)
+	}
+	unlockA()
+	select {
+	case unlockB := <-second:
+		unlockB()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second lock was never taken")
 	}
 }
