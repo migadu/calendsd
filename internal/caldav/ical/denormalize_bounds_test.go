@@ -112,3 +112,25 @@ func mustMatch(t *testing.T, comp *goical.Component, s, e time.Time) bool {
 	}
 	return ok
 }
+
+// An infinite series with an RDATE;VALUE=PERIOD, which the recurrence set
+// can't be built from, is stored with DTSTART as its first occurrence, as
+// before RDATEs were looked at; it was refused.
+func TestInfiniteSeriesWithPeriodRDATE(t *testing.T) {
+	first, last := boundsOf(t, vevent("DTSTART:20270111T100000Z", "DTEND:20270111T110000Z",
+		"RRULE:FREQ=WEEKLY", "RDATE;VALUE=PERIOD:20270113T100000Z/20270113T120000Z"))
+	if !first.Equal(time.Date(2027, 1, 11, 10, 0, 0, 0, time.UTC)) || !last.Equal(maxDate) {
+		t.Errorf("bounds %v – %v, want 2027-01-11 10:00 – the 2038 cap", first, last)
+	}
+}
+
+// The last occurrence ends when the latest-ending one does: an early
+// occurrence overridden to run for two weeks outlasts the later ones.
+func TestLastOccurrenceIsTheLatestEnd(t *testing.T) {
+	_, last := boundsOf(t,
+		vevent("DTSTART:20270101T100000Z", "DTEND:20270101T110000Z", "RRULE:FREQ=DAILY;COUNT=3"),
+		vevent("RECURRENCE-ID:20270101T100000Z", "DTSTART:20270101T100000Z", "DTEND:20270115T110000Z"))
+	if want := time.Date(2027, 1, 15, 11, 0, 0, 0, time.UTC); !last.Equal(want) {
+		t.Errorf("last occurrence ends %v, want %v", last, want)
+	}
+}

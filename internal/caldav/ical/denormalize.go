@@ -192,21 +192,20 @@ func eventOccurrenceBounds(comp *goical.Component, ovByRID map[int64]*goical.Com
 		return dtstart, end, nil
 	}
 
-	set, err := recurrenceSet(comp, time.UTC)
-	if err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("building recurrence set: %w", err)
-	}
-
 	// Recurring event. Infinite rules (no UNTIL, no COUNT) cap at maxDate.
 	// The first occurrence is not always DTSTART: an RDATE can come before
 	// it, and an override can move an occurrence earlier (review-2026-12 C4).
 	if roption != nil && roption.Until.IsZero() && roption.Count == 0 {
 		first = dtstart
 		// A rule's instances never start before DTSTART; only an RDATE can,
-		// so the set is iterated only then.
+		// so the set is built only then. One it can't be built from (an
+		// RDATE;VALUE=PERIOD) leaves DTSTART, as before that RDATE was looked
+		// at: an infinite series is stored either way.
 		if len(comp.Props[goical.PropRecurrenceDates]) > 0 {
-			if start, ok := set.Iterator()(); ok && start.Before(first) {
-				first = start
+			if set, err := recurrenceSet(comp, time.UTC); err == nil {
+				if start, ok := set.Iterator()(); ok && start.Before(first) {
+					first = start
+				}
 			}
 		}
 		for _, ov := range ovByRID {
@@ -222,6 +221,11 @@ func eventOccurrenceBounds(comp *goical.Component, ovByRID map[int64]*goical.Com
 	endOf, err := occurrenceEnd(comp, dtstartProp, dtstart)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
+	}
+
+	set, err := recurrenceSet(comp, time.UTC)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("building recurrence set: %w", err)
 	}
 
 	type occurrence struct{ start, end time.Time }
@@ -261,8 +265,10 @@ func eventOccurrenceBounds(comp *goical.Component, ovByRID map[int64]*goical.Com
 		return dtstart, endOf(dtstart), nil
 	}
 
-	// Walk occurrences in start order, taking each end until one reaches
-	// maxDate.
+	// Walk occurrences in start order, keeping the latest end until it
+	// reaches maxDate. The latest, not the last one's: an occurrence
+	// overridden to run longer can end after every later one starts and
+	// ends, and the object must be found until it does.
 	slices.SortFunc(occs, func(a, b occurrence) int { return a.start.Compare(b.start) })
 	first = dtstart
 	if occs[0].start.Before(first) {
@@ -270,7 +276,9 @@ func eventOccurrenceBounds(comp *goical.Component, ovByRID map[int64]*goical.Com
 	}
 	last = occs[0].end
 	for _, o := range occs {
-		last = o.end
+		if o.end.After(last) {
+			last = o.end
+		}
 		if !last.Before(maxDate) {
 			break
 		}
