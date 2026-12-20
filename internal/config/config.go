@@ -167,6 +167,7 @@ type Config struct {
 		ExpandGroups         bool
 		PrincipalsReadable   bool
 		AutoSchedulePrefixes []string
+		AdminPrincipals      []string
 	}
 	// Admin holds admin panel (`calctl panel`) settings. Only the panel reads them;
 	// calendsd ignores the section. Command-line flags override these.
@@ -408,6 +409,7 @@ func Load(path string) (*Config, error) {
 	cfg.CalendarServer.ExpandGroups = boolean("calendarserver.expand_groups")
 	cfg.CalendarServer.PrincipalsReadable = boolean("calendarserver.principals_readable")
 	cfg.CalendarServer.AutoSchedulePrefixes = list("calendarserver.auto_schedule_prefixes")
+	cfg.CalendarServer.AdminPrincipals = list("calendarserver.admin_principals")
 	cfg.Admin.AuthFile = str("admin.auth_file")
 	cfg.Admin.Addr = str("admin.addr")
 	cfg.Retention.DeletedDays = integer("retention.deleted_days")

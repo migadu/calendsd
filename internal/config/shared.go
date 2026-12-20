@@ -111,6 +111,7 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 	browser := flag.Bool("browser", false, "serve HTML indexes for GET on collections (default: GET on a collection is 501)")
 	tempFileFilter := flag.Bool("temp-file-filter", false, "intercept OS junk files (._*, .DS_Store, Thumbs.db, editor swap files) into a scratch directory instead of the backend")
 	tempFileDir := flag.String("temp-file-dir", "", "scratch directory for -temp-file-filter (default: a calserver-tempfiles subdir of the system temp dir)")
+	adminPrincipals := flag.String("admin-principals", "", "comma-separated principal URIs (e.g. principals/admin) granted every privilege on every node; empty grants none")
 	autoSchedule := flag.String("auto-schedule-prefixes", "", "comma-separated principal-name prefixes (e.g. resource,location) whose scheduling messages are auto-accepted Calendar-Server style; empty disables")
 	principalsReadable := flag.Bool("principals-readable", false, "grant authenticated users read access to principal resources (Calendar-Server behavior)")
 	autoProvision := flag.Bool("auto-provision", false, "recreate the default calendar/addressbook when a principal has none (Calendar-Server behavior)")
@@ -156,6 +157,14 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 			autoPrefixes = nil
 			if *autoSchedule != "" {
 				autoPrefixes = strings.Split(*autoSchedule, ",")
+			}
+		}
+
+		admins := m.File.CalendarServer.AdminPrincipals
+		if m.Set["admin-principals"] {
+			admins = nil
+			if *adminPrincipals != "" {
+				admins = strings.Split(*adminPrincipals, ",")
 			}
 		}
 
@@ -237,6 +246,7 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 			TempFileFilter:            m.Bool("temp-file-filter", *tempFileFilter, m.File.Server.TempFileFilter),
 			TempFileDir:               m.Str("temp-file-dir", *tempFileDir, m.File.Server.TempFileDir),
 			AutoSchedulePrefixes:      autoPrefixes,
+			AdminPrincipals:           admins,
 			PrincipalsReadable:        m.Bool("principals-readable", *principalsReadable, m.File.CalendarServer.PrincipalsReadable),
 			AutoProvision:             m.Bool("auto-provision", *autoProvision, m.File.CalendarServer.AutoProvision),
 			PerUserProps:              m.Bool("per-user-props", *perUserProps, m.File.CalendarServer.PerUserProps),

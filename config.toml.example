@@ -242,6 +242,11 @@ principals_readable = false # Let any authenticated user read principal
 # disables auto-scheduling.
 auto_schedule_prefixes = []  # e.g. ["resource", "location"]
 
+# Principals granted every privilege on every node: they read and write
+# everybody's calendars and contacts. Empty grants none; whoever logs in
+# under such a name gets it, so name only accounts nobody else can claim.
+admin_principals = []        # e.g. ["principals/admin"]
+
 
 # ADMIN PANEL
 # =============================================================================

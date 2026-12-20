@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/migadu/calendsd/internal/admin"
@@ -110,6 +111,13 @@ func handlePanel(args []string, configPath string) {
 		Quota:        &storage.Quota{DB: db},
 		Sharing:      &storage.DomainPolicy{DB: db},
 		NewSimulator: func(principal string) *dav.Server {
+			if principal == admin.ViewPrincipal {
+				// The panel's own view sees the whole tree, whether or not
+				// calendsd grants that principal anything.
+				viewCfg := simCfg
+				viewCfg.AdminPrincipals = append(slices.Clone(simCfg.AdminPrincipals), principal)
+				return server.NewLoggedIn(db, viewCfg, principal)
+			}
 			return server.NewLoggedIn(db, simCfg, principal)
 		},
 		NewProvisioner: func(principal string) *dav.Server {

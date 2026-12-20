@@ -22,10 +22,12 @@ import (
 	"github.com/migadu/calendsd/internal/server"
 )
 
-// davAs sends one request as principal to a server composed with limits.
+// davAs sends one request as principal to a server composed with limits,
+// in which principals/admin is an administrator.
 func davAs(t *testing.T, db *sql.DB, limits quota.Limits, principal, method, path, body string, header ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	srv := server.NewLoggedIn(db, server.Config{BaseURI: "/", Limits: &limits}, principal)
+	srv := server.NewLoggedIn(db, server.Config{BaseURI: "/", Limits: &limits,
+		AdminPrincipals: []string{"principals/admin"}}, principal)
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
