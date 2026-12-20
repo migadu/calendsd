@@ -2,6 +2,7 @@ package push
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -47,12 +48,14 @@ const (
 	sendsPerPrincipal = 2
 	// A subscription whose sends have failed maxSendFailures times in a row
 	// over at least failingFor is deleted; a client that is still around
-	// subscribes again. The time keeps a push service's outage from deleting
-	// everyone's subscriptions. After a send that timed out or was refused,
-	// the subscription is skipped for a pause that doubles from
-	// failureBackoffMin up to failureBackoffMax, and the housekeeping
-	// reconcile catches it up once the pause is over; after a 429 or 5xx the
-	// collection's own retries (retryDelays) pace it instead.
+	// subscribes again. The time keeps a push service's outage of hours
+	// from deleting everyone's subscriptions. After any failed send the
+	// subscription is skipped for a pause that doubles from
+	// failureBackoffMin up to failureBackoffMax: the collection's own
+	// retries (retryDelays) and the housekeeping reconcile catch it up once
+	// the pause is over. Without the pause on a 429 or 5xx too, an endpoint
+	// answering 503 just inside the send timeout held every dispatch of
+	// its collection.
 	maxSendFailures   = 10
 	failingFor        = 24 * time.Hour
 	failureBackoffMin = time.Minute
@@ -158,6 +161,13 @@ func (w *Worker) pruneHealth() {
 			delete(w.health, id)
 		}
 	}
+	// A principal's semaphore with nothing in flight is made again when
+	// needed; one held by a running send stays.
+	for principal, slot := range w.principalSlots {
+		if len(slot) == 0 {
+			delete(w.principalSlots, principal)
+		}
+	}
 }
 
 // sendSucceeded forgets subscription id's failures.
@@ -167,10 +177,9 @@ func (w *Worker) sendSucceeded(id int64) {
 	w.mu.Unlock()
 }
 
-// sendFailed counts a failed send to s: with pause, it skips the
-// subscription for a while, longer after each failure in a row; a long
-// enough run deletes it.
-func (w *Worker) sendFailed(s Subscription, pause bool) {
+// sendFailed counts a failed send to s: it skips the subscription for a
+// while, longer after each failure in a row; a long enough run deletes it.
+func (w *Worker) sendFailed(s Subscription) {
 	now := w.now()
 	w.mu.Lock()
 	h := w.health[s.ID]
@@ -184,7 +193,7 @@ func (w *Worker) sendFailed(s Subscription, pause bool) {
 	gone := failures >= maxSendFailures && now.Sub(h.since) >= failingFor
 	if gone {
 		delete(w.health, s.ID)
-	} else if pause {
+	} else {
 		h.until = now.Add(min(failureBackoffMin<<min(failures-1, 20), failureBackoffMax))
 	}
 	w.mu.Unlock()
@@ -561,7 +570,9 @@ func (w *Worker) send(ctx context.Context, s Subscription, topic string, token i
 	}
 	if err != nil {
 		w.log.Warn("webdav-push: send failed", "endpoint", s.PushResource, "err", err)
-		w.sendFailed(s, true)
+		if ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			w.sendFailed(s) // not a send cut short by shutdown
+		}
 		return false
 	}
 	switch {
@@ -578,11 +589,11 @@ func (w *Worker) send(ctx context.Context, s Subscription, topic string, token i
 		}
 	case status == http.StatusTooManyRequests || status >= 500:
 		w.log.Warn("webdav-push: push service unavailable; will retry", "status", status, "endpoint", s.PushResource)
-		w.sendFailed(s, false)
+		w.sendFailed(s)
 		return true
 	default:
 		w.log.Warn("webdav-push: unexpected push status", "status", status, "endpoint", s.PushResource)
-		w.sendFailed(s, true)
+		w.sendFailed(s)
 	}
 	return false
 }

@@ -15,12 +15,24 @@ import (
 	"strings"
 
 	"github.com/migadu/calendsd/internal/acl"
+	"github.com/migadu/calendsd/internal/dav"
 	davxml "github.com/migadu/calendsd/internal/dav/xml"
 )
 
-// adminViewPrincipal matches the AdminPrincipals list hardcoded in
-// server.compose; the ACL/owner view runs as it.
-const adminViewPrincipal = "principals/admin"
+// adminView is the stack the whole-tree views run in (App.NewAdminView).
+func (a *App) adminView() *dav.Server {
+	if a.NewAdminView != nil {
+		return a.NewAdminView()
+	}
+	return a.NewSimulator(ViewPrincipal)
+}
+
+// ViewPrincipal is the principal the panel's whole-tree views (effective
+// ACL, property edits) run as. The panel's admin view grants it every
+// privilege in its own composition (calctl panel); calendsd, and the
+// panel's simulations of what calendsd grants, do not, unless
+// [calendarserver] admin_principals names it.
+const ViewPrincipal = "principals/admin"
 
 const cupsBody = `<?xml version="1.0"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:current-user-privilege-set/><d:resourcetype/></d:prop></d:propfind>`
@@ -83,7 +95,7 @@ func (a *App) simulateData(r *http.Request) (any, error) {
 
 	// Effective ACL: resolve the node in the real tree and render the acl
 	// plugin's view of it (the plan's "walk the tree, render ACL()").
-	srv := a.NewSimulator(adminViewPrincipal)
+	srv := a.adminView()
 	node, err := srv.Tree.NodeForPath(r.Context(), strings.Trim(d.Path, "/"))
 	if err != nil {
 		d.ACLNote = "node not found: " + err.Error()

@@ -63,4 +63,15 @@ func TestDeadPropertiesAreCapped(t *testing.T) {
 	if n := stored(); n != 99 {
 		t.Errorf("%d properties stored, want 99", n)
 	}
+
+	// Past the count cap from before: a patch that adds no property goes
+	// through, one that adds one is refused.
+	mustExec(t, db, `INSERT INTO propertystorage (path, name, valuetype, value)
+SELECT 'calendars/a/x', '{urn:x}legacy' || g, 1, 'v' FROM generate_series(1, 10) g`)
+	if _, ok := patch(map[xml.Name]any{name(2): "w"}); !ok {
+		t.Error("changing a value without growing a resource past the cap was refused")
+	}
+	if res, ok := patch(map[xml.Name]any{name(200): "v"}); ok || res[name(200)] != 507 {
+		t.Errorf("a new property on a resource past the cap: %v, %v", res, ok)
+	}
 }

@@ -31,6 +31,6 @@ issues in it [upstream](https://github.com/sabre-io/dav).
 
 - Basic authentication (which the passwd-file and rcptd modes require) sends
   the password with every request: always serve calendsd over TLS.
-- The metrics/pprof listener (`metrics_addr`), the contacts API (`api_addr`)
+- The metrics listener (`metrics_addr`), the contacts API (`api_addr`)
   and the admin panel (`calctl panel`) are meant for loopback or a trusted
   network only. Never expose them publicly.

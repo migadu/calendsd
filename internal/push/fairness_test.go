@@ -112,9 +112,10 @@ func (f *failingSender) count() int {
 
 // A subscription whose sends keep failing is deleted after maxSendFailures
 // in a row over failingFor, and one refused or timed out is paused in
-// between, longer each time. Before, it was sent to on every change for
-// ever (review-2026-12 A1). A 429 or 5xx is paced by the collection's
-// retries instead, and a short outage of the push service deletes nothing.
+// between, longer each time; so is one answered 429 or 5xx, or an endpoint
+// answering 503 just inside the send timeout holds every dispatch of its
+// collection. Before, it was sent to on every change for ever
+// (review-2026-12 A1). An outage of a few hours deletes nothing.
 func TestFailingSubscriptionBacksOffAndIsDeleted(t *testing.T) {
 	for name, tc := range map[string]struct {
 		sender *failingSender
@@ -122,7 +123,7 @@ func TestFailingSubscriptionBacksOffAndIsDeleted(t *testing.T) {
 	}{
 		"refused":     {&failingSender{status: 403}, true},
 		"unreachable": {&failingSender{err: context.DeadlineExceeded}, true},
-		"unavailable": {&failingSender{status: 503}, false},
+		"unavailable": {&failingSender{status: 503}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := openScratchDB(t, "calserver_push_backoff_"+name)
@@ -166,5 +167,23 @@ func TestFailingSubscriptionBacksOffAndIsDeleted(t *testing.T) {
 				t.Errorf("the subscription is left after failing for %v", clock.Sub(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)))
 			}
 		})
+	}
+}
+
+// A send cut short by shutdown is not the endpoint's failure.
+func TestShutdownIsNotASendFailure(t *testing.T) {
+	db := openScratchDB(t, "calserver_push_shutdown")
+	store := &Store{DB: db}
+	key := subscribeTo(t, &storage.CalDAV{DB: db}, store, "principals/alice", "cal", 1, "https://slow.example/")
+	sender := &prefixStaller{stall: "https://slow.example/", done: map[string]time.Time{}}
+	w := &Worker{cfg: Config{TopicSecret: "s"}, store: store, sender: sender,
+		checker: okChecker{}, log: slog.Default(), sendTimeout: time.Minute}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	w.dispatch(ctx, key)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.health) != 0 {
+		t.Errorf("a send cancelled by shutdown was counted as a failure: %v", w.health)
 	}
 }

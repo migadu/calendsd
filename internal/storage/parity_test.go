@@ -585,7 +585,7 @@ func TestParity(t *testing.T) {
 
 		// An admin PROPPATCH (panel path: production plugin chain as the
 		// admin principal) must be visible through sabre.
-		adm := server.NewLoggedIn(db, server.Config{BaseURI: "/"}, "principals/admin")
+		adm := server.NewLoggedIn(db, server.Config{BaseURI: "/", AdminPrincipals: []string{"principals/admin"}}, "principals/admin")
 		patch := `<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:"><d:set><d:prop><d:displayname>Renamed by admin</d:displayname></d:prop></d:set></d:propertyupdate>`
 		req = httptest.NewRequest("PROPPATCH", "/calendars/adminmade/calendar/", strings.NewReader(patch))
 		req.Header.Set("Content-Type", "application/xml")

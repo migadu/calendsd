@@ -58,7 +58,7 @@ type Result struct {
 // Options says what to probe. Empty URLs skip their component, except
 // ServerURL: the DAV listener is the service, so it is always reported.
 type Options struct {
-	ServerURL  string // DAV listener (OPTIONS probe)
+	ServerURL  string // DAV listener: /health on its origin, else an OPTIONS probe
 	APIURL     string // webmail contacts API base, from [server] api_addr
 	MetricsURL string // the daemon's /metrics, from [server] metrics_addr
 	DSN        string // [database] dsn; empty is reported as degraded
@@ -338,11 +338,35 @@ func checkServer(ctx context.Context, o Options) Result {
 	if o.ServerName != "" {
 		o.HTTP = withServerName(o.HTTP, o.ServerName)
 	}
+	// /health pings calendsd's own database pool, so it tells a daemon that
+	// answers but cannot serve from one that can. The OPTIONS probe alone
+	// graded any answer healthy, a 5xx included (review-2026-12 O4).
+	if u, err := url.Parse(o.ServerURL); err == nil && u.Host != "" {
+		healthURL := u.Scheme + "://" + u.Host + "/health"
+		resp, err := o.get(ctx, http.MethodGet, healthURL, nil)
+		if err != nil {
+			return t.result("calendsd", Unhealthy, healthURL, err.Error())
+		}
+		resp.Body.Close()
+		switch {
+		case resp.StatusCode == http.StatusOK:
+			return t.result("calendsd", Healthy, healthURL, "responding (/health ok)")
+		case resp.StatusCode == http.StatusServiceUnavailable:
+			return t.result("calendsd", Unhealthy, healthURL, "responding, but its database is unreachable")
+		case resp.StatusCode >= 500:
+			return t.result("calendsd", Unhealthy, healthURL, fmt.Sprintf("HTTP %d", resp.StatusCode))
+		}
+		// Anything else (a proxy in front that does not forward /health):
+		// fall back to the DAV probe.
+	}
 	resp, err := o.get(ctx, http.MethodOptions, o.ServerURL, nil)
 	if err != nil {
 		return t.result("calendsd", Unhealthy, o.ServerURL, err.Error())
 	}
 	resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return t.result("calendsd", Unhealthy, o.ServerURL, fmt.Sprintf("HTTP %d", resp.StatusCode))
+	}
 	msg := fmt.Sprintf("responding (HTTP %d)", resp.StatusCode)
 	switch {
 	case resp.Header.Get("DAV") != "":

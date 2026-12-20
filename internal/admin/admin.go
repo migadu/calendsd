@@ -66,6 +66,11 @@ type App struct {
 	// principal forced (server.NewLoggedIn); nil disables the privilege
 	// simulator (§3.5).
 	NewSimulator func(principal string) *dav.Server
+	// NewAdminView builds the stack the panel's whole-tree views (effective
+	// ACL, property edits) run in: as ViewPrincipal, granted every
+	// privilege there and nowhere else. nil falls back to
+	// NewSimulator(ViewPrincipal).
+	NewAdminView func() *dav.Server
 	// NewProvisioner is NewSimulator with AutoProvision forced on; the
 	// provision action triggers the production auto-provision code by
 	// visiting the principal's homes through it (§3.8).

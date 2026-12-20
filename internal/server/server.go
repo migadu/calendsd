@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,6 +90,10 @@ type Config struct {
 	// PrincipalsReadable grants authenticated users read on principal
 	// resources (Calendar-Server behavior); off by default.
 	PrincipalsReadable bool
+	// AdminPrincipals hold every privilege on every node. Empty by default:
+	// it used to be a hard-coded principals/admin, which a passwd-file or
+	// users-table login named admin became (review-2026-12 O3).
+	AdminPrincipals []string
 	// AutoSchedulePrefixes lists principal-name prefixes (e.g.
 	// "resource,location" split on commas by the caller) whose scheduling
 	// messages are auto-processed Calendar-Server style: accept into the
@@ -213,9 +218,9 @@ func (c Config) Canonical() string {
 	if realm == "" {
 		realm = DefaultRealm
 	}
-	return fmt.Sprintf("base-uri=%s realm=%s imip=%t imip-as-organizer=%t imip-submission=%t imip-durable=%t auto-provision=%t per-user-props=%t expand-groups=%t principals-readable=%t auto-schedule=%s browser=%t tempfilter=%t rcptd=%t passwdfile=%t reqlog=%t accesslog=%t push=%t limits=%s",
+	return fmt.Sprintf("base-uri=%s realm=%s imip=%t imip-as-organizer=%t imip-submission=%t imip-durable=%t auto-provision=%t per-user-props=%t expand-groups=%t principals-readable=%t admins=%s auto-schedule=%s browser=%t tempfilter=%t rcptd=%t passwdfile=%t reqlog=%t accesslog=%t push=%t limits=%s",
 		base, realm, c.IMipSMTP != "" || c.IMipSubmission != "", c.IMipSendAsOrganizer, c.IMipSubmission != "", len(c.IMipQueue.CredentialKey) > 0, c.AutoProvision, c.PerUserProps,
-		c.ExpandGroups, c.PrincipalsReadable,
+		c.ExpandGroups, c.PrincipalsReadable, strings.Join(c.AdminPrincipals, ","),
 		strings.Join(c.AutoSchedulePrefixes, ","), c.Browser, c.TempFileFilter, c.RcptdURL != "", c.PasswdFile != "", c.RequestLogDir != "", c.AccessLog, c.Push.Enabled,
 		c.StorageLimits())
 }
@@ -229,6 +234,11 @@ func (c Config) Validate() error {
 	}
 	if c.RcptdURL != "" && c.PasswdFile != "" {
 		return errors.New("[server] rcptd.url and passwd_file are mutually exclusive")
+	}
+	for _, p := range c.AdminPrincipals {
+		if name, ok := strings.CutPrefix(p, "principals/"); !ok || name == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("[calendarserver] admin_principals: %q is not a principal URI like principals/admin", p)
+		}
 	}
 	return c.StorageLimits().Validate()
 }
@@ -534,7 +544,7 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 		srv.AddPlugin(&dav.TempFileFilterPlugin{DataDir: dir})
 	}
 	aclPlugin := &acl.Plugin{
-		AdminPrincipals:                   []string{"principals/admin"},
+		AdminPrincipals:                   slices.Clone(cfg.AdminPrincipals),
 		PrincipalsReadableByAuthenticated: cfg.PrincipalsReadable,
 		// Each owner's free-busy visibility decides who passes calendars'
 		// read-free-busy (docs/design/VAVAILABILITY-PLAN.md §10).
@@ -638,7 +648,7 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 				{Space: "http://apple.com/ns/ical/", Local: "calendar-color"},
 				{Space: "http://apple.com/ns/ical/", Local: "calendar-order"},
 			},
-			Exempt: []string{"principals/admin"},
+			Exempt: slices.Clone(cfg.AdminPrincipals),
 			// Without this the plugin fails closed and refuses a read-write
 			// delegate's shared property writes along with a read-only one's.
 			MayWriteShared: func(ctx context.Context, path string) bool {

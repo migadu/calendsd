@@ -122,6 +122,16 @@ func (p *PropertyStorage) PropPatch(ctx context.Context, path string, pp *dav.Pr
 			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('propertystorage:' || $1, 0))`, path); err != nil {
 				return err
 			}
+			usage := func() (count, size int64, err error) {
+				err = tx.QueryRowContext(ctx, `
+SELECT count(*), coalesce(sum(octet_length(name) + octet_length(value)), 0)
+  FROM propertystorage WHERE path = $1`, path).Scan(&count, &size)
+				return count, size, err
+			}
+			countBefore, sizeBefore, err := usage()
+			if err != nil {
+				return err
+			}
 			for name, value := range values {
 				clark := davxml.Clark(name)
 				if value == nil {
@@ -150,23 +160,14 @@ ON CONFLICT (path, name) DO UPDATE SET valuetype = $3, value = $4`,
 					return err
 				}
 			}
-			// Only a write that stores something is held to the caps: one that
-			// removes properties from a resource already past them must go
-			// through.
-			stores := false
-			for _, value := range values {
-				stores = stores || value != nil
-			}
-			if !stores {
-				return nil
-			}
-			var count, size int64
-			if err := tx.QueryRowContext(ctx, `
-SELECT count(*), coalesce(sum(octet_length(name) + octet_length(value)), 0)
-  FROM propertystorage WHERE path = $1`, path).Scan(&count, &size); err != nil {
+			// A patch is refused only for taking a resource past a cap, or
+			// further past it: one already past the caps from before can be
+			// trimmed, and change what does not grow it.
+			count, size, err := usage()
+			if err != nil {
 				return err
 			}
-			if count > maxDeadProps || size > maxDeadPropBytes {
+			if (count > maxDeadProps && count > countBefore) || (size > maxDeadPropBytes && size > sizeBefore) {
 				return errDeadPropsFull
 			}
 			return nil

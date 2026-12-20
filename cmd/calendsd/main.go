@@ -4,10 +4,13 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -31,12 +34,14 @@ import (
 )
 
 func main() {
-	resolve := config.SharedServerFlags("Postgres DSN of the calendsd database (e.g. postgres://localhost/calserver); empty runs an in-memory server")
+	resolve := config.SharedServerFlags("Postgres DSN of the calendsd database (e.g. postgres://localhost/calserver); required unless -in-memory")
 	addr := flag.String("addr", ":8080", "listen address")
-	metricsAddr := flag.String("metrics-addr", "", "listen address for Prometheus /metrics and /debug/pprof (plain HTTP, no auth — bind loopback or a firewalled interface, e.g. 127.0.0.1:9464); empty disables")
+	metricsAddr := flag.String("metrics-addr", "", "listen address for Prometheus /metrics (plain HTTP, no auth — bind loopback or a firewalled interface, e.g. 127.0.0.1:9464); empty disables")
+	pprofAddr := flag.String("pprof-addr", "", "loopback listen address for Go's /debug/pprof profiles (e.g. 127.0.0.1:6060); empty disables")
 	apiAddr := flag.String("api-addr", "", "listen address for the webmail contacts JSON API (plain HTTP, Basic auth with mailbox credentials via the same backend as DAV; loopback only, e.g. 127.0.0.1:8081); empty disables. Needs -db")
 	tlsCert := flag.String("tls-cert", "", "path to a TLS certificate; enables HTTPS (Basic/Digest send credentials, so terminate TLS here or in front)")
 	tlsKey := flag.String("tls-key", "", "path to the TLS private key (required with -tls-cert)")
+	inMemory := flag.Bool("in-memory", false, "with no -db, serve a bare in-memory WebDAV tree with no authentication, for protocol test suites such as litmus; never for real use")
 	showVersion := version.Flags()
 	flag.Parse()
 
@@ -57,8 +62,17 @@ func main() {
 	if m.ConfigPath != "" {
 		slog.Info("loaded config", "path", m.ConfigPath)
 	}
+	if err := checkStorageMode(m.DSN, *inMemory); err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
+	}
 	addrV := m.Str("addr", *addr, m.File.Server.Addr)
 	metricsAddrV := m.Str("metrics-addr", *metricsAddr, m.File.Server.MetricsAddr)
+	pprofAddrV := m.Str("pprof-addr", *pprofAddr, m.File.Server.PprofAddr)
+	if err := checkLoopback(pprofAddrV); err != nil {
+		slog.Error("pprof_addr", "err", err)
+		os.Exit(1)
+	}
 	apiAddrV := m.Str("api-addr", *apiAddr, m.File.Server.APIAddr)
 	tlsCertV := m.Str("tls-cert", *tlsCert, m.File.Server.TLS.Cert)
 	tlsKeyV := m.Str("tls-key", *tlsKey, m.File.Server.TLS.Key)
@@ -141,17 +155,49 @@ func main() {
 		// (litmus props class) can exercise PROPPATCH.
 		davSrv := dav.NewServer(m.Server.BaseURI, mock.NewPropCollection("root", nil))
 		davSrv.Metrics = set
-		srv = server.WrapMetrics(server.WrapHealth(server.WrapRecover(davSrv), nil), set, davSrv.BaseURI)
+		slog.Warn("serving an in-memory WebDAV tree without authentication (-in-memory); for protocol test suites only", "addr", addrV)
+		srv = server.WrapMetrics(server.WrapHealth(server.WrapRecover(serialize(davSrv)), nil), set, davSrv.BaseURI)
 	}
 
+	// Every listener is bound before any background work starts: a taken
+	// port or a bad TLS key used to exit after the job queue had claimed
+	// sends, which then sat until reclaim and could go out twice
+	// (review-2026-12 O7).
+	tlsOn := tlsCertV != "" || tlsKeyV != ""
+	if tlsOn && (tlsCertV == "" || tlsKeyV == "") {
+		slog.Error("TLS requires both a certificate and a key (tls-cert/tls-key)")
+		os.Exit(1)
+	}
+	httpSrv := &http.Server{
+		Addr:              addrV,
+		Handler:           srv,
+		ReadHeaderTimeout: 15 * time.Second,
+		// 300 s rather than 60: a whole-calendar export or a large import
+		// PUT over a slow link was cut off mid-body. The per-request
+		// deadline the server installs (server.RequestDeadline) is what
+		// bounds the work behind a connection; these only bound the bytes.
+		ReadTimeout:    server.RequestDeadline,
+		WriteTimeout:   server.RequestDeadline,
+		IdleTimeout:    120 * time.Second,
+		MaxHeaderBytes: 1 << 20, // 1 MiB of request headers
+	}
+	if tlsOn {
+		cert, err := tls.LoadX509KeyPair(tlsCertV, tlsKeyV)
+		if err != nil {
+			slog.Error("loading the TLS certificate", "err", err)
+			os.Exit(1)
+		}
+		httpSrv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	}
+	listeners := []*listener{{name: "dav", srv: httpSrv, tls: tlsOn}}
 	if metricsAddrV != "" {
-		go serveMetrics(metricsAddrV, set)
+		listeners = append(listeners, &listener{name: "metrics", srv: &http.Server{
+			Addr: metricsAddrV, Handler: metricsMux(set), ReadHeaderTimeout: 15 * time.Second}})
 	}
-
-	// background tracks what must finish before the process exits once ctx
-	// is cancelled: the contacts API's drain, the push worker, the job queue.
-	var background sync.WaitGroup
-
+	if pprofAddrV != "" {
+		listeners = append(listeners, &listener{name: "pprof", srv: &http.Server{
+			Addr: pprofAddrV, Handler: pprofMux(), ReadHeaderTimeout: 15 * time.Second}})
+	}
 	// The webmail contacts API: its own loopback listener, sharing the DAV
 	// server's database and credential backend, never mounted on the DAV
 	// port. Needs the database — there is nothing to serve in-memory.
@@ -159,24 +205,23 @@ func main() {
 	case apiAddrV != "" && contactsAPI == nil:
 		slog.Warn("api-addr set but no database configured; the contacts API is not started", "addr", apiAddrV)
 	case contactsAPI != nil:
-		background.Add(1)
-		go func() {
-			defer background.Done()
-			serveAPI(ctx, "contacts api", apiAddrV, contactsAPI)
-		}()
+		listeners = append(listeners, &listener{name: "contacts api", srv: apiServer(apiAddrV, contactsAPI)})
 	}
-
 	// The account API: its own listener too, on the private network.
 	switch {
 	case adminAPI.Addr != "" && accountAPI == nil:
 		slog.Warn("[server.admin_api] addr set but no database configured; the account API is not started", "addr", adminAPI.Addr)
 	case accountAPI != nil:
-		background.Add(1)
-		go func() {
-			defer background.Done()
-			serveAPI(ctx, "account api", adminAPI.Addr, accountAPI)
-		}()
+		listeners = append(listeners, &listener{name: "account api", srv: apiServer(adminAPI.Addr, accountAPI)})
 	}
+	if err := bindAll(listeners); err != nil {
+		slog.Error("binding listeners", "err", err)
+		os.Exit(1)
+	}
+
+	// background tracks what must finish before the process exits once ctx
+	// is cancelled: the push worker, the pruners, the job queue.
+	var background sync.WaitGroup
 
 	// Deliver WebDAV-Push notifications in the background (advertisement and
 	// registration already work through the plugin; this drives delivery).
@@ -222,57 +267,27 @@ func main() {
 		}()
 	}
 
-	httpSrv := &http.Server{
-		Addr:              addrV,
-		Handler:           srv,
-		ReadHeaderTimeout: 15 * time.Second,
-		// 300 s rather than 60: a whole-calendar export or a large import
-		// PUT over a slow link was cut off mid-body. The per-request
-		// deadline the server installs (server.RequestDeadline) is what
-		// bounds the work behind a connection; these only bound the bytes.
-		ReadTimeout:    server.RequestDeadline,
-		WriteTimeout:   server.RequestDeadline,
-		IdleTimeout:    120 * time.Second,
-		MaxHeaderBytes: 1 << 20, // 1 MiB of request headers
-	}
-
-	tls := tlsCertV != "" || tlsKeyV != ""
-	if tls && (tlsCertV == "" || tlsKeyV == "") {
-		slog.Error("TLS requires both a certificate and a key (tls-cert/tls-key)")
-		os.Exit(1)
-	}
-
-	// Shut the HTTP server down when a termination signal cancels ctx, so the
-	// listener stops and the push worker's ctx (shared) unwinds its LISTEN
-	// connection cleanly. ListenAndServe returns as soon as Shutdown starts;
-	// shutDone closes once in-flight requests have drained.
-	shutDone := make(chan struct{})
-	go func() {
-		defer close(shutDone)
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := httpSrv.Shutdown(shutCtx); err != nil {
-			slog.Warn("graceful shutdown", "err", err)
-		}
-	}()
-
 	ver, commit, built := version.Info()
-	slog.Info("listening", "addr", addrV, "base_uri", m.Server.BaseURI, "db", m.DSN != "", "tls", tls,
+	slog.Info("listening", "addr", addrV, "base_uri", m.Server.BaseURI, "db", m.DSN != "", "tls", tlsOn,
 		"version", ver, "commit", commit, "built", built)
-	if tls {
-		err = httpSrv.ListenAndServeTLS(tlsCertV, tlsKeyV)
-	} else {
-		err = httpSrv.ListenAndServe()
+	// A listener failing while serving stops the process through ctx, like
+	// a signal, so the others drain and the background work settles, and
+	// then exits non-zero; side listeners used to os.Exit from their
+	// goroutines.
+	failed := serveAll(ctx, listeners)
+	exitCode := 0
+	select {
+	case <-ctx.Done():
+	case err := <-failed:
+		slog.Error("listener failed; shutting down", "err", err)
+		exitCode = 1
+		stop()
 	}
-	// A clean Shutdown returns ErrServerClosed from ListenAndServe; that is the
-	// expected exit on SIGINT/SIGTERM, not a failure.
-	if err != nil && err != http.ErrServerClosed {
-		slog.Error("server exited", "err", err)
-		os.Exit(1)
-	}
-	<-shutDone
+	shutdownAll(listeners, 10*time.Second)
 	waitBackground(&background, 30*time.Second)
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 }
 
 // waitBackground waits for the background services to finish after ctx is
@@ -291,13 +306,85 @@ func waitBackground(wg *sync.WaitGroup, limit time.Duration) {
 	}
 }
 
-// serveAPI runs one of the side listeners (the contacts API, the account
-// API) until ctx is cancelled, then shuts it down gracefully, returning once
-// in-flight requests have drained. It exits the process on a bind failure,
-// the same posture as the metrics listener: a configured listener that
-// silently is not there is worse than a crash at startup.
-func serveAPI(ctx context.Context, name, addr string, h http.Handler) {
-	asrv := &http.Server{
+// metricsMux serves /metrics, and nothing else.
+func metricsMux(set *metrics.Set) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", set.Handler())
+	return mux
+}
+
+// pprofMux serves Go's profiles. pprof used to share the metrics listener,
+// which deployments open to a monitoring host, and served
+// /debug/pprof/cmdline, the process's argv with any DSN or token passed
+// as a flag; now it has a loopback listener of its own, off by default,
+// and no cmdline (review-2026-12 O2).
+func pprofMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return mux
+}
+
+// checkLoopback refuses a listen address that is not on a loopback
+// interface; empty (disabled) passes.
+func checkLoopback(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("%q is not a loopback address", addr)
+	}
+	return nil
+}
+
+// checkStorageMode refuses to start without a database unless the
+// in-memory test server was asked for by name. An empty DSN used to start
+// it silently: no authentication, writable, on every interface, and
+// /health answering ok (review-2026-12 O1).
+func checkStorageMode(dsn string, inMemory bool) error {
+	switch {
+	case dsn == "" && !inMemory:
+		return errors.New("no database configured: set -db (or dsn in the config file); -in-memory starts an unauthenticated test server instead")
+	case dsn != "" && inMemory:
+		return errors.New("-in-memory and a database DSN are both set; pick one")
+	}
+	return nil
+}
+
+// serialize runs one request at a time: the in-memory tree (dav/mock) has
+// no locks, and concurrent writes to it can crash the process.
+func serialize(next http.Handler) http.Handler {
+	var mu sync.Mutex
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// listener is one of calendsd's HTTP listeners, bound by bindAll before it
+// serves.
+type listener struct {
+	name string
+	srv  *http.Server
+	tls  bool // serve TLS with srv.TLSConfig
+	ln   net.Listener
+	done chan struct{} // closed once Serve has returned
+}
+
+// apiServer is the HTTP server of a side listener (the contacts API, the
+// account API).
+func apiServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
 		Addr:              addr,
 		Handler:           h,
 		ReadHeaderTimeout: 15 * time.Second,
@@ -306,45 +393,67 @@ func serveAPI(ctx context.Context, name, addr string, h http.Handler) {
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
-	shutDone := make(chan struct{})
-	go func() {
-		defer close(shutDone)
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := asrv.Shutdown(shutCtx); err != nil {
-			slog.Warn(name+" shutdown", "err", err)
-		}
-	}()
-	slog.Info(name+" listening", "addr", addr)
-	if err := asrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		slog.Error(name+" server exited", "err", err)
-		os.Exit(1)
-	}
-	<-shutDone
 }
 
-// serveMetrics runs the metrics/pprof listener. It exits the process on
-// failure rather than log-and-continue: a monitoring endpoint that silently
-// fails to come up is the one failure monitoring must not have.
-func serveMetrics(addr string, set *metrics.Set) {
-	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", set.Handler())
-	// pprof answers the CPU questions a histogram can't; same privacy
-	// posture as /metrics, zero series cardinality.
-	mux.HandleFunc("/debug/pprof/", pprof.Index)
-	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
-	msrv := &http.Server{
-		Addr:              addr,
-		Handler:           mux,
-		ReadHeaderTimeout: 15 * time.Second,
+// bindAll binds every listener's address, or none: on a failure it closes
+// those it bound and names the one that failed.
+func bindAll(ls []*listener) error {
+	for i, l := range ls {
+		ln, err := net.Listen("tcp", l.srv.Addr)
+		if err != nil {
+			for _, bound := range ls[:i] {
+				bound.ln.Close()
+				bound.ln = nil
+			}
+			return fmt.Errorf("%s listener on %s: %w", l.name, l.srv.Addr, err)
+		}
+		l.ln = ln
 	}
-	slog.Info("metrics listening", "addr", addr)
-	if err := msrv.ListenAndServe(); err != nil {
-		slog.Error("metrics server exited", "err", err)
-		os.Exit(1)
+	return nil
+}
+
+// serveAll serves every bound listener on its own goroutine. The channel
+// receives the first error a listener stops with other than a shutdown.
+func serveAll(ctx context.Context, ls []*listener) <-chan error {
+	failed := make(chan error, len(ls))
+	for _, l := range ls {
+		l.done = make(chan struct{})
+		if l.name != "dav" {
+			slog.Info(l.name+" listening", "addr", l.ln.Addr().String())
+		}
+		go func() {
+			defer close(l.done)
+			var err error
+			if l.tls {
+				err = l.srv.ServeTLS(l.ln, "", "")
+			} else {
+				err = l.srv.Serve(l.ln)
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
+				failed <- fmt.Errorf("%s listener: %w", l.name, err)
+			}
+		}()
 	}
+	return failed
+}
+
+// shutdownAll stops every listener gracefully, together, waiting up to
+// limit for in-flight requests to drain.
+func shutdownAll(ls []*listener, limit time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, l := range ls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := l.srv.Shutdown(ctx); err != nil {
+				slog.Warn(l.name+" shutdown", "err", err)
+			}
+			if l.done != nil {
+				<-l.done
+			}
+		}()
+	}
+	wg.Wait()
 }

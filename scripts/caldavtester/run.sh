@@ -62,7 +62,7 @@ echo "==> building calendsd"
 go build -o "$WORK/calendsd" ./cmd/calendsd
 
 "$WORK/calendsd" -addr "127.0.0.1:$PORT" -db "$DSN" -realm SabreDAV \
-    -browser -auto-schedule-prefixes resource,location -principals-readable -auto-provision -per-user-props -expand-groups \
+    -browser -auto-schedule-prefixes resource,location -principals-readable -auto-provision -per-user-props -expand-groups -admin-principals principals/admin \
     >"$WORK/server.log" 2>&1 &
 SRV=$!
 trap 'kill $SRV 2>/dev/null || true' EXIT

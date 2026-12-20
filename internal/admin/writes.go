@@ -355,7 +355,7 @@ func (a *App) propPatch(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	res := davRequest(a.NewSimulator(adminViewPrincipal), "PROPPATCH", path, body, "0")
+	res := davRequest(a.adminView(), "PROPPATCH", path, body, "0")
 	audit(r, "proppatch", "path", path, "name", name, "remove", remove, "status", res.Code)
 	if res.Code != http.StatusMultiStatus || !propstatsOK(res.Body.Bytes()) {
 		http.Error(w, fmt.Sprintf("PROPPATCH not accepted (status %d): %s", res.Code, res.Body.String()),
