@@ -217,9 +217,11 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 	// to reach the window, which would leave a long-running series (a daily
 	// event from 2010) with no instances at all; the walk itself is bounded
 	// by end, with maxTimeRangeScan as the backstop (see EventInTimeRange).
+	walked := false // the walk reached the window's end or the series' end
 	for i := 0; i < maxTimeRangeScan && len(out) < maxRecurrences; i++ {
 		occStart, more := next()
 		if !more || !occStart.Before(end) {
+			walked = true
 			break
 		}
 		occEnd := endOf(occStart)
@@ -262,6 +264,14 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 		}
 		out = append(out, inst)
 	}
+	if !walked && len(out) < maxRecurrences {
+		// The scan budget ran out before the window did: an hourly series
+		// over about eleven years old. It expanded to nothing, while
+		// EventInTimeRange calls it a match (review-2026-12 C9). Like that
+		// answer, this one errs towards showing the event: the series as
+		// stored, unexpanded.
+		return storedSeries(master, overrides, charge)
+	}
 	// Emit overrides whose recurrence slot lay outside the iterated window but
 	// whose (moved) DTSTART falls inside [start, end).
 	var movedKeys []int64
@@ -279,6 +289,27 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 		if ok {
 			out = append(out, inst)
 		}
+	}
+	return out, nil
+}
+
+// storedSeries is a series as stored: its master and overrides, cloned, in
+// RECURRENCE-ID order.
+func storedSeries(master *goical.Component, overrides map[int64]*goical.Component, charge func(size int) error) ([]*goical.Component, error) {
+	if err := charge(componentSize(master)); err != nil {
+		return nil, err
+	}
+	out := []*goical.Component{cloneComponent(master)}
+	keys := make([]int64, 0, len(overrides))
+	for k := range overrides {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if err := charge(componentSize(overrides[k])); err != nil {
+			return nil, err
+		}
+		out = append(out, cloneComponent(overrides[k]))
 	}
 	return out, nil
 }
