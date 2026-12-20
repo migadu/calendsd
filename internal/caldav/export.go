@@ -338,6 +338,20 @@ func mergeCalendars(info CalendarInfo, blobs [][]byte) (*goical.Calendar, error)
 				if p := child.Props.Get("TZID"); p != nil {
 					tzid = p.Value
 				}
+				// An IANA name means one zone whatever rules the writer put
+				// under it (each client, and the server's own generated
+				// VTIMEZONEs, differ in start year and names), and importers
+				// resolve it by name; so does a zone without a TZID, which
+				// no property can point at. Those keep their name, the first
+				// copy exported as before.
+				if tzid == "" || isIANAZone(tzid) {
+					if len(zones[tzid]) == 0 {
+						zones[tzid] = []variant{{"", tzid}}
+						taken[tzid] = true
+						timezones = append(timezones, child)
+					}
+					continue
+				}
 				key := zoneKey(child)
 				name := ""
 				for _, v := range zones[tzid] {
@@ -371,6 +385,15 @@ func mergeCalendars(info CalendarInfo, blobs [][]byte) (*goical.Calendar, error)
 	merged.Children = append(merged.Children, timezones...)
 	merged.Children = append(merged.Children, objects...)
 	return merged, nil
+}
+
+// isIANAZone reports whether tzid names a zone in the time zone database.
+func isIANAZone(tzid string) bool {
+	if tzid == "" || tzid == "Local" { // LoadLocation's UTC and local zone
+		return false
+	}
+	_, err := time.LoadLocation(tzid)
+	return err == nil
 }
 
 // zoneKey identifies a VTIMEZONE by its rules: every property but the

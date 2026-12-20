@@ -57,3 +57,47 @@ func TestExportKeepsClashingTimezonesApart(t *testing.T) {
 		t.Errorf("DTEND not renamed:\n%s", out)
 	}
 }
+
+// An IANA TZID keeps its name whatever rules each object carries under it:
+// clients and the server's own generated VTIMEZONEs differ in start year and
+// names, and importers resolve the zone by name. A zone without a TZID is
+// kept once and never renamed (it used to panic the export).
+func TestExportKeepsIANAZoneNames(t *testing.T) {
+	object := func(uid, tzid, start string) []byte {
+		tzprop := ""
+		if tzid != "" {
+			tzprop = "TZID:" + tzid + "\r\n"
+		}
+		return []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" +
+			"BEGIN:VTIMEZONE\r\n" + tzprop + "BEGIN:STANDARD\r\n" +
+			"DTSTART:" + start + "\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n" +
+			"END:STANDARD\r\nEND:VTIMEZONE\r\n" +
+			"BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20260101T000000Z\r\n" +
+			"DTSTART;TZID=Europe/Zurich:20260601T100000\r\n" +
+			"END:VEVENT\r\nEND:VCALENDAR\r\n")
+	}
+	merged, err := mergeCalendars(CalendarInfo{}, [][]byte{
+		object("a", "Europe/Zurich", "19701025T030000"), object("b", "Europe/Zurich", "19811025T030000"),
+		object("c", "", "19700101T000000"), object("d", "", "19800101T000000"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zones := 0
+	for _, c := range merged.Children {
+		switch c.Name {
+		case goical.CompTimezone:
+			zones++
+			if p := c.Props.Get("TZID"); p != nil && p.Value != "Europe/Zurich" {
+				t.Errorf("zone exported as %q", p.Value)
+			}
+		case goical.CompEvent:
+			if tz := c.Props.Get("DTSTART").Params.Get("TZID"); tz != "Europe/Zurich" {
+				t.Errorf("event %s points at %q", c.Props.Get("UID").Value, tz)
+			}
+		}
+	}
+	if zones != 2 {
+		t.Errorf("%d VTIMEZONEs exported, want 2 (one Europe/Zurich, one without TZID)", zones)
+	}
+}
