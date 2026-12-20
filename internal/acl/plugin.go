@@ -749,9 +749,15 @@ func (p *Plugin) aclPrincipalPropSetReport(body []byte, path string, w http.Resp
 	}
 	var principals []string
 	seen := map[string]bool{}
+	// The administrators' ACEs are on every node; listing them told any user
+	// who the administrators are (review-2026-12 D7).
+	showAdmins := slices.Contains(p.AdminPrincipals, dav.Principal(r.Context()))
 	for _, ace := range p.nodeACL(node) {
 		// Pseudo-principals like {DAV:}owner carry no href.
 		if strings.HasPrefix(ace.Principal, "{") || seen[ace.Principal] {
+			continue
+		}
+		if !showAdmins && slices.Contains(p.AdminPrincipals, ace.Principal) {
 			continue
 		}
 		seen[ace.Principal] = true
