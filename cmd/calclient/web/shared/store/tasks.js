@@ -155,8 +155,10 @@ export async function setTaskDone(task, done) {
   await loadTasks(true);
 }
 
+// deleteTask is conditional on the ETag the task was loaded with, like
+// deleteEvent.
 export async function deleteTask(task) {
-  await deleteObject(task.href);
+  await deleteObject(task.href, task.etag);
   await loadTasks(true);
 }
 
