@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadInvites, removeCancelled } from '../web/shared/store/invites.js';
+import { loadInvites, removeCancelled, answerInvite } from '../web/shared/store/invites.js';
 import { state } from '../web/shared/store/core.js';
 import { installDOMParser } from './xml-stub.js';
 
@@ -28,11 +28,19 @@ function serve(objects) {
       return new Response(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${rows.join('')}</d:multistatus>`,
         { status: 207, headers: { 'Content-Type': 'application/xml' } });
     }
+    if (method === 'REPORT') {
+      // A calendar-query by UID: every stored object in the calendar asked.
+      const rows = Object.entries(objects).filter(([h]) => h.startsWith(url) && !h.startsWith('/calendars/bob/inbox/'))
+        .map(([h, t]) => `<d:response><d:href>${h}</d:href><d:propstat><d:prop><d:getetag>"e1"</d:getetag>` +
+          `<c:calendar-data>${t}</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`);
+      return new Response(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">${rows.join('')}</d:multistatus>`,
+        { status: 207, headers: { 'Content-Type': 'application/xml' } });
+    }
     if (method === 'GET') {
       return objects[url] == null ? new Response('', { status: 404 })
         : new Response(objects[url], { status: 200, headers: { ETag: '"e1"', 'Content-Type': 'text/calendar' } });
     }
-    writes.push({ method, url, body: opts.body, ifMatch: opts.headers?.['If-Match'], scheduleReply: opts.headers?.['Schedule-Reply'] });
+    writes.push({ method, url, body: opts.body, ifMatch: opts.headers?.['If-Match'], ifNoneMatch: opts.headers?.['If-None-Match'], scheduleReply: opts.headers?.['Schedule-Reply'] });
     if (method === 'DELETE') delete objects[url];
     else objects[url] = opts.body;
     return new Response(null, { status: 204 });
@@ -111,4 +119,31 @@ test('a CANCEL superseded by a newer REQUEST keeps the older ones it moots', asy
   assert.deepEqual(state.invites.map(i => i.method), ['REQUEST']);
   assert.deepEqual([...state.invites[0].superseded].sort(),
     ['/calendars/bob/inbox/b.ics', '/calendars/bob/inbox/c.ics']);
+});
+
+// review-2026-12 W10: with no copy in the loaded range, accepting PUT the inbox
+// text to the UID-derived href unconditionally, duplicating a copy the server
+// had filed under another name and overwriting one stored at that href.
+test('accepting answers a stored copy outside the loaded range in place', async () => {
+  const stored = series(0).replace('METHOD:REQUEST\r\n', '').replace('SUMMARY:Weekly', 'SUMMARY:Weekly\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nEND:VALARM');
+  const objects = {
+    '/calendars/bob/inbox/a.ics': series(0),
+    '/calendars/bob/work/delivered-by-server.ics': stored,
+  };
+  const writes = serve(objects);
+  await loadInvites();
+  await answerInvite(state.invites[0], 'ACCEPTED');
+  const puts = writes.filter(w => w.method === 'PUT');
+  assert.deepEqual(puts.map(w => [w.url, w.ifMatch]), [['/calendars/bob/work/delivered-by-server.ics', '"e1"']]);
+  assert.match(puts[0].body, /TRIGGER:-PT5M/);
+  assert.match(puts[0].body, /PARTSTAT=ACCEPTED/);
+  assert.equal(objects['/calendars/bob/work/w.ics'], undefined);
+});
+
+test('accepting with no stored copy creates one, create-only', async () => {
+  const writes = serve({ '/calendars/bob/inbox/a.ics': series(0) });
+  await loadInvites();
+  await answerInvite(state.invites[0], 'ACCEPTED');
+  const puts = writes.filter(w => w.method === 'PUT');
+  assert.deepEqual(puts.map(w => [w.url, w.ifNoneMatch]), [['/calendars/bob/work/w.ics', '*']]);
 });

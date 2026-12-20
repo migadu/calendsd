@@ -193,7 +193,7 @@ export async function resolveEvent(uid, occ) {
   // rather than a server-expanded instance — acceptable given the cache covers
   // the on-screen window.
   const cals = state.calendars.filter(c => !state.hidden.has(c.href));
-  const found = (await Promise.all(cals.map(cal => fetchByUid(cal, uid)))).find(Boolean);
+  const found = await findByUid(uid, cals);
   if (!found) return null;
   if (at != null && found.recurring && +found.start !== at) {
     const dur = +found.end - +found.start;
@@ -201,6 +201,12 @@ export async function resolveEvent(uid, occ) {
     return { ...found, start, end: new Date(at + dur) };
   }
   return found;
+}
+
+// findByUid looks up the stored object with a UID in the given calendars,
+// outside the loaded range too: the first match in calendar order, or null.
+export async function findByUid(uid, cals) {
+  return (await Promise.all(cals.map(cal => fetchByUid(cal, uid)))).find(Boolean) || null;
 }
 
 async function fetchByUid(cal, uid) {
