@@ -22,6 +22,16 @@ function copiesOf(uid) {
   return out;
 }
 
+// occurrencesOf reads which occurrences an iTIP message is about: the
+// RECURRENCE-ID lines of its VEVENTs, or none when it is about the whole
+// series (any VEVENT without one, as a series REQUEST or CANCEL has).
+function occurrencesOf(text) {
+  const lines = ical.unfold(text);
+  const events = lines.filter(l => /^BEGIN:VEVENT$/i.test(l)).length;
+  const rids = lines.filter(l => /^RECURRENCE-ID/i.test(l));
+  return rids.length && rids.length === events ? rids : [];
+}
+
 export async function loadInvites() {
   const r = await dav.propfind(state.inbox, ['d:getetag'], '1');
   if (r.status !== 207) { state.invitesLoaded = true; emit('invites'); return; }
@@ -36,8 +46,12 @@ export async function loadInvites() {
       const method = (tree.children[0] ? ical.propValue(tree.children[0], 'METHOD') : '') || 'REQUEST';
       const inst = ev ? instanceFrom(ev, href, '', etag) : null;
       const dtstart = ev && ical.prop(ev, 'DTSTART');
+      const rids = occurrencesOf(text);
       items.push({
-        href, etag, text, method,
+        href, etag, text, method, rids,
+        // Which part of the event the message is about: '' for the series,
+        // else its occurrences, by instant.
+        part: rids.map(ical.lineInstant).sort((a, b) => a - b).join(','),
         seq: ev ? +ical.propValue(ev, 'SEQUENCE') || 0 : 0,
         // The zone the organizer wrote the times in; the panel hints when it
         // differs from the zone the times are displayed in.
@@ -47,34 +61,38 @@ export async function loadInvites() {
     } catch { /* skip unreadable items */ }
   }
 
-  // Collapse re-sent REQUESTs: one card per UID, newest SEQUENCE wins; the
-  // superseded inbox copies are deleted together with the answered one. A
-  // CANCEL for the same UID moots any pending REQUEST entirely — only the
-  // cancellation card remains, and acting on it cleans up both.
-  const byUid = new Map(), out = [];
+  // Collapse re-sent REQUESTs: one card per UID and part (the series, or the
+  // occurrences a message is about), newest SEQUENCE wins; the superseded
+  // inbox copies are deleted together with the answered one. A CANCEL moots
+  // the pending REQUESTs it covers — a series CANCEL all of the UID's, an
+  // occurrence CANCEL those for the same occurrences — and acting on it
+  // cleans them up too.
+  const byKey = new Map(), out = [];
   for (const it of items) {
     if (it.method !== 'REQUEST' || !it.uid) { out.push(it); continue; }
-    const prev = byUid.get(it.uid);
-    if (!prev) { byUid.set(it.uid, it); continue; }
+    const key = `${it.uid}\n${it.part}`;
+    const prev = byKey.get(key);
+    if (!prev) { byKey.set(key, it); continue; }
     const [win, lose] = it.seq >= prev.seq ? [it, prev] : [prev, it];
     win.superseded = [...(win.superseded ?? []), ...(lose.superseded ?? []), lose.href];
-    byUid.set(it.uid, win);
+    byKey.set(key, win);
   }
   for (const it of [...out]) { // copy: stale CANCELs are spliced out of `out`
     if (it.method !== 'CANCEL' || !it.uid) continue;
-    const req = byUid.get(it.uid);
-    if (!req) continue;
-    if (it.seq >= req.seq) {
-      it.superseded = [...(it.superseded ?? []), ...(req.superseded ?? []), req.href];
-      byUid.delete(it.uid);
-    } else {
-      // A re-invitation after a cancellation: the newer REQUEST wins and the
-      // stale CANCEL is cleaned up alongside it.
-      req.superseded = [...(req.superseded ?? []), ...(it.superseded ?? []), it.href];
-      out.splice(out.indexOf(it), 1);
+    for (const [key, req] of [...byKey]) {
+      if (req.uid !== it.uid || (it.part && req.part !== it.part)) continue;
+      if (it.seq >= req.seq) {
+        it.superseded = [...(it.superseded ?? []), ...(req.superseded ?? []), req.href];
+        byKey.delete(key);
+      } else if (out.includes(it)) {
+        // A re-invitation after a cancellation: the newer REQUEST wins and the
+        // stale CANCEL is cleaned up alongside it.
+        req.superseded = [...(req.superseded ?? []), ...(it.superseded ?? []), it.href];
+        out.splice(out.indexOf(it), 1);
+      }
     }
   }
-  for (const it of byUid.values()) {
+  for (const it of byKey.values()) {
     it.existingHref = copiesOf(it.uid)[0];
     it.updated = !!it.existingHref || (it.superseded ?? []).length > 0;
     out.push(it);
@@ -147,10 +165,13 @@ export async function answerEvent(inst, partstat) {
   await refreshEvents();
 }
 
-// removeCancelled acts on a CANCEL: delete every stored copy of the event
-// (the server's auto-delivered copy and an accepted one can coexist on
-// different calendars; for copies outside the loaded range the fallback derives
-// the UID href on every writable calendar), then the inbox item.
+// removeCancelled acts on a CANCEL for every stored copy of the event (the
+// server's auto-delivered copy and an accepted one can coexist on different
+// calendars; for copies outside the loaded range the fallback derives the UID
+// href on every writable calendar), then removes the inbox item. A CANCEL for
+// the whole series deletes the copies; one for some occurrences removes just
+// those from each copy (ical.cancelOccurrences) and leaves the rest of the
+// series.
 export async function removeCancelled(invite) {
   dropLocal(invite);
   try {
@@ -162,7 +183,15 @@ export async function removeCancelled(invite) {
       // copy fall away.
       targets = writableCalendars().map(c => eventHref(c.href, invite.uid));
     }
-    for (const t of targets) await deleteObject(t).catch(() => {});
+    const rids = invite.rids ?? [];
+    for (const t of targets) {
+      if (!rids.length) { await deleteObject(t).catch(() => {}); continue; }
+      let copy;
+      try { copy = await getObject(t); } catch { continue; } // no copy there
+      const left = ical.cancelOccurrences(copy.text, rids);
+      if (!left) await deleteObject(t);
+      else if (left !== copy.text) await putObject(t, left, copy.etag);
+    }
     for (const href of [invite.href, ...(invite.superseded ?? [])]) {
       await deleteObject(href).catch(() => {});
     }

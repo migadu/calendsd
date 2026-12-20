@@ -262,7 +262,7 @@ function parseLine(line) {
 
 // lineInstant is the instant (or all-day date) a date-valued content line
 // names, as a number for comparison; NaN when it doesn't parse.
-function lineInstant(line) {
+export function lineInstant(line) {
   const p = parseLine(line);
   const d = p && parseICalDate(p.value.split(',')[0], p.params);
   return d ? +d.date : NaN;
@@ -371,6 +371,45 @@ export function addOverride(text, overrideEventLines) {
   }
   const at = lines.findIndex(l => /^END:VCALENDAR/i.test(l));
   lines.splice(at < 0 ? lines.length : at, 0, 'BEGIN:VEVENT', ...overrideEventLines, 'END:VEVENT');
+  return fold(lines);
+}
+
+// cancelOccurrences applies a CANCEL for some occurrences of a series to a
+// stored copy: each occurrence named by one of ridLines (the CANCEL's
+// RECURRENCE-ID lines) loses its override, and the master gets an EXDATE in
+// the form of its DTSTART. Returns the new text, or '' when no VEVENT is left
+// (a copy that held only those occurrences), which the caller deletes.
+export function cancelOccurrences(text, ridLines) {
+  const cancelled = ridLines.map(l => ({ at: lineInstant(l), allDay: /VALUE=DATE(?!-)/i.test(l) || /:\d{8}$/.test(l) }))
+    .filter(c => !Number.isNaN(c.at));
+  if (!cancelled.length) return text;
+  let lines = unfold(text);
+  // Drop the overrides of the cancelled occurrences, compared by instant.
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (/^BEGIN:VEVENT$/i.test(lines[i])) {
+      const end = lines.findIndex((l, j) => j > i && /^END:VEVENT$/i.test(l));
+      const rid = end > i && lines.slice(i, end).find(l => /^RECURRENCE-ID/i.test(l));
+      if (rid && cancelled.some(c => c.at === lineInstant(rid))) { i = end; continue; }
+    }
+    out.push(lines[i]);
+  }
+  lines = out;
+  if (!lines.some(l => /^BEGIN:VEVENT$/i.test(l))) return '';
+  const range = masterComponentRange(lines, 'VEVENT');
+  if (!range) return fold(lines);
+  const block = lines.slice(range[0], range[1]);
+  const dsLine = block.find(l => /^DTSTART/i.test(l));
+  const ds = dsLine && parseLine(dsLine);
+  // Only a recurring master has occurrences to exclude.
+  if (!block.some(l => /^(RRULE|RDATE)/i.test(l))) return fold(lines);
+  const excluded = new Set(block.filter(l => /^EXDATE/i.test(l)).flatMap(l => {
+    const p = parseLine(l);
+    return p ? p.value.split(',').map(v => +(parseICalDate(v.trim(), p.params)?.date ?? NaN)) : [];
+  }));
+  const add = cancelled.filter(c => !excluded.has(c.at))
+    .map(c => occurrenceLine('EXDATE', new Date(c.at), c.allDay, ds));
+  lines.splice(range[1], 0, ...add);
   return fold(lines);
 }
 

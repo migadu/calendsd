@@ -704,3 +704,38 @@ test('parseRRulePreset reads INTERVAL and weekly BYDAY, rejects positional', () 
   assert.equal(ical.parseRRulePreset('FREQ=DAILY;BYDAY=MO'), null);    // BYDAY only for weekly
   assert.equal(ical.parseRRulePreset('FREQ=DAILY;INTERVAL=3').interval, 3);
 });
+
+// A CANCEL for one occurrence takes just that occurrence out of a stored copy
+// (review-2026-12 W2): its override goes, the master gets an EXDATE in the
+// form of its DTSTART, and the rest of the series stays.
+test('cancelOccurrences removes only the cancelled occurrences', () => {
+  const series = [
+    'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:w', 'DTSTART;TZID=Europe/Zurich:20270104T100000',
+    'DTEND;TZID=Europe/Zurich:20270104T110000', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Weekly', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:w', 'RECURRENCE-ID;TZID=Europe/Zurich:20270111T100000',
+    'DTSTART;TZID=Europe/Zurich:20270111T140000', 'DTEND;TZID=Europe/Zurich:20270111T150000',
+    'SUMMARY:Moved', 'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  // The override's occurrence, named in UTC: compared by instant.
+  const out = ical.cancelOccurrences(series, ['RECURRENCE-ID:20270111T090000Z']);
+  assert.doesNotMatch(out, /SUMMARY:Moved/);
+  assert.match(out, /RRULE:FREQ=WEEKLY/);
+  assert.match(out, /EXDATE;TZID=Europe\/Zurich:20270111T100000\r\nEND:VEVENT/);
+  assert.equal(ical.components(ical.parse(out), 'VEVENT').length, 1);
+
+  // An occurrence without an override; cancelling it twice adds one EXDATE.
+  const again = ical.cancelOccurrences(ical.cancelOccurrences(series, ['RECURRENCE-ID;TZID=Europe/Zurich:20270118T100000']),
+    ['RECURRENCE-ID;TZID=Europe/Zurich:20270118T100000']);
+  assert.equal(again.match(/EXDATE/g).length, 1);
+  assert.match(again, /SUMMARY:Moved/);
+
+  // All-day series.
+  const allDay = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:d\r\nDTSTART;VALUE=DATE:20270104\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  assert.match(ical.cancelOccurrences(allDay, ['RECURRENCE-ID;VALUE=DATE:20270106']), /EXDATE;VALUE=DATE:20270106/);
+
+  // A copy that holds only the cancelled occurrence (an attendee invited to
+  // that one) is left empty, for the caller to delete.
+  const onlyOne = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\nRECURRENCE-ID:20270111T090000Z\r\nDTSTART:20270111T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  assert.equal(ical.cancelOccurrences(onlyOne, ['RECURRENCE-ID;TZID=Europe/Zurich:20270111T100000']), '');
+});
