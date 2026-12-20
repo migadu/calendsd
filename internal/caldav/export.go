@@ -230,7 +230,7 @@ func (p *Plugin) exportBlobs(ctx context.Context, calNode *Calendar, path string
 			return errTooManyToExport()
 		}
 		if !exportAll {
-			cal, err := ical.Decode(data)
+			cal, err := ical.DecodeStored(data)
 			if err != nil {
 				return nil
 			}
@@ -298,7 +298,7 @@ func mergeCalendars(info CalendarInfo, blobs [][]byte) (*goical.Calendar, error)
 	seenTZ := map[string]bool{}
 	var timezones, objects []*goical.Component
 	for _, blob := range blobs {
-		cal, err := ical.Decode(blob)
+		cal, err := ical.DecodeStored(blob)
 		if err != nil {
 			return nil, dav.ErrBadRequest("could not parse calendar object: %s", err)
 		}

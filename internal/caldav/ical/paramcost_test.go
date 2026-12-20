@@ -130,3 +130,23 @@ func TestDecodeRefusesCostlyParamValues(t *testing.T) {
 		t.Errorf("value decoded to %d bytes", len(v))
 	}
 }
+
+// An object stored before the cap, over it, is refused as a write but still
+// read: Denormalize (a refresh, a server-side update) and DecodeStored (lists,
+// export, scheduling, redaction) parse it. Behind the cap in Decode itself it
+// dropped out of all of them as unparseable.
+func TestStoredObjectOverTheCapIsStillRead(t *testing.T) {
+	data := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VEVENT\r\nUID:old\r\n" +
+		"DTSTAMP:20270101T000000Z\r\nDTSTART:20270111T100000Z\r\nDTEND:20270111T110000Z\r\n" +
+		"LOCATION;X-APPLE-MAPKIT-HANDLE=\"" + strings.Repeat("Q", 20<<10) + "\":Office\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n")
+	if _, err := Decode(data); err == nil {
+		t.Fatal("a 20 KiB value was accepted for writing")
+	}
+	if _, err := DecodeStored(data); err != nil {
+		t.Errorf("DecodeStored: %v", err)
+	}
+	if d, err := Denormalize(data); err != nil || d.UID != "old" {
+		t.Errorf("Denormalize = %+v, %v", d, err)
+	}
+}

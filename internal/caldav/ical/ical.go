@@ -26,11 +26,25 @@ import (
 // go-ical also builds each parameter value one byte at a time with string
 // concatenation, so a value of n bytes costs O(n²): one 1 MiB value took
 // about 100 s (review-2026-12 C2). Decode refuses data whose parameter
-// values would cost more than maxParamValueCost before go-ical sees it.
+// values would cost more than maxParamValueCost before go-ical sees it;
+// data the server already stores is read with DecodeStored.
 func Decode(data []byte) (cal *goical.Calendar, err error) {
 	if paramValueCost(data) > maxParamValueCost {
 		return nil, errParamValuesTooLong
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			cal, err = nil, fmt.Errorf("malformed iCalendar: %v", r)
+		}
+	}()
+	return goical.NewDecoder(bytes.NewReader(data)).Decode()
+}
+
+// DecodeStored is Decode for data the server already holds, without the
+// cap on parameter values: an object stored before the cap must still be
+// listed, exported, scheduled and redacted, not drop out as unparseable.
+// The cap keeps such objects from being written, so only those remain.
+func DecodeStored(data []byte) (cal *goical.Calendar, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			cal, err = nil, fmt.Errorf("malformed iCalendar: %v", r)

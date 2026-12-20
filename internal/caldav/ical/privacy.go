@@ -59,7 +59,7 @@ func RedactRestricted(data []byte) []byte {
 	if !mentionsRestrictedClass(data) {
 		return data
 	}
-	cal, err := Decode(data)
+	cal, err := DecodeStored(data)
 	if err != nil {
 		return data
 	}

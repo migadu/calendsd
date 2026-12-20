@@ -91,7 +91,7 @@ func generateFreeBusy(objects [][]byte, extra []busyPeriod, start, end time.Time
 func collectBusy(objects [][]byte, start, end time.Time, loc *time.Location) ([]busyPeriod, error) {
 	var periods []busyPeriod
 	for _, data := range objects {
-		cal, err := Decode(data)
+		cal, err := DecodeStored(data)
 		if err != nil {
 			logSkippedObject("decode", err)
 			continue
