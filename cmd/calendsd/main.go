@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -31,12 +32,13 @@ import (
 )
 
 func main() {
-	resolve := config.SharedServerFlags("Postgres DSN of the calendsd database (e.g. postgres://localhost/calserver); empty runs an in-memory server")
+	resolve := config.SharedServerFlags("Postgres DSN of the calendsd database (e.g. postgres://localhost/calserver); required unless -in-memory")
 	addr := flag.String("addr", ":8080", "listen address")
 	metricsAddr := flag.String("metrics-addr", "", "listen address for Prometheus /metrics and /debug/pprof (plain HTTP, no auth — bind loopback or a firewalled interface, e.g. 127.0.0.1:9464); empty disables")
 	apiAddr := flag.String("api-addr", "", "listen address for the webmail contacts JSON API (plain HTTP, Basic auth with mailbox credentials via the same backend as DAV; loopback only, e.g. 127.0.0.1:8081); empty disables. Needs -db")
 	tlsCert := flag.String("tls-cert", "", "path to a TLS certificate; enables HTTPS (Basic/Digest send credentials, so terminate TLS here or in front)")
 	tlsKey := flag.String("tls-key", "", "path to the TLS private key (required with -tls-cert)")
+	inMemory := flag.Bool("in-memory", false, "with no -db, serve a bare in-memory WebDAV tree with no authentication, for protocol test suites such as litmus; never for real use")
 	showVersion := version.Flags()
 	flag.Parse()
 
@@ -56,6 +58,10 @@ func main() {
 	}
 	if m.ConfigPath != "" {
 		slog.Info("loaded config", "path", m.ConfigPath)
+	}
+	if err := checkStorageMode(m.DSN, *inMemory); err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
 	}
 	addrV := m.Str("addr", *addr, m.File.Server.Addr)
 	metricsAddrV := m.Str("metrics-addr", *metricsAddr, m.File.Server.MetricsAddr)
@@ -141,7 +147,8 @@ func main() {
 		// (litmus props class) can exercise PROPPATCH.
 		davSrv := dav.NewServer(m.Server.BaseURI, mock.NewPropCollection("root", nil))
 		davSrv.Metrics = set
-		srv = server.WrapMetrics(server.WrapHealth(server.WrapRecover(davSrv), nil), set, davSrv.BaseURI)
+		slog.Warn("serving an in-memory WebDAV tree without authentication (-in-memory); for protocol test suites only", "addr", addrV)
+		srv = server.WrapMetrics(server.WrapHealth(server.WrapRecover(serialize(davSrv)), nil), set, davSrv.BaseURI)
 	}
 
 	if metricsAddrV != "" {
@@ -347,4 +354,29 @@ func serveMetrics(addr string, set *metrics.Set) {
 		slog.Error("metrics server exited", "err", err)
 		os.Exit(1)
 	}
+}
+
+// checkStorageMode refuses to start without a database unless the
+// in-memory test server was asked for by name. An empty DSN used to start
+// it silently: no authentication, writable, on every interface, and
+// /health answering ok (review-2026-12 O1).
+func checkStorageMode(dsn string, inMemory bool) error {
+	switch {
+	case dsn == "" && !inMemory:
+		return errors.New("no database configured: set -db (or dsn in the config file); -in-memory starts an unauthenticated test server instead")
+	case dsn != "" && inMemory:
+		return errors.New("-in-memory and a database DSN are both set; pick one")
+	}
+	return nil
+}
+
+// serialize runs one request at a time: the in-memory tree (dav/mock) has
+// no locks, and concurrent writes to it can crash the process.
+func serialize(next http.Handler) http.Handler {
+	var mu sync.Mutex
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		next.ServeHTTP(w, r)
+	})
 }
