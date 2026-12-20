@@ -53,6 +53,22 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
   }
   const isRecurring = !!(inst && (inst.rrule || inst.rid));
   const guests = (inst?.attendees ?? []).map(a => ({ ...a }));
+  // Whose event this is. ORGANIZER names who runs a meeting, and only that
+  // person's client may change it: an edit keeps a stored organizer as it is,
+  // and adds the user only to an event that has none yet. On my own calendars
+  // an event someone else organizes is an invitation, and an invitee changes
+  // only their reminders and which calendar it sits on (RFC 6638 §3.2.2) —
+  // writing anything else would make the copy disagree with the organizer's,
+  // or, with ORGANIZER rewritten, send their meeting out again in the user's
+  // name. On a delegated calendar the organizer may be the delegator, whose
+  // address calweb doesn't know, so there it stays editable.
+  const storedOrganizer = inst?.organizer || '';
+  // Any of the user's addresses (calendar-user-address-set): they may have
+  // organized from one that isn't the first.
+  const iOrganize = !storedOrganizer || store.state.addresses
+    .some(a => /^mailto:/i.test(a) && a.slice(7).toLowerCase() === storedOrganizer.toLowerCase());
+  const onDelegated = !!inst && !!store.state.calendars.find(c => c.href === inst.calHref)?.delegatedFrom;
+  const invitee = !!inst && !iOrganize && !onDelegated;
 
   // The master VEVENT (no RECURRENCE-ID) carries the real RRULE — the expanded
   // instance we were opened on had it stripped. Reused for the reminder read
@@ -116,8 +132,9 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
         ${canFuture && frag`<option value="future">this and all following events</option>`}
         <option value="all">all events in the series</option>
       </select></label>`}
-    ${canConvert && utcSeries.calweb && tzMoves && frag`<p class="note" id="ev-tzfix">This series was stored in UTC; saving fixes its times across daylight-saving changes.</p>`}
-    ${canConvert && !utcSeries.calweb && tzMoves && frag`<div id="ev-tzopt">
+    ${invitee && frag`<p class="note" id="ev-invitee">${storedOrganizer} organizes this event, so only your reminders${isRecurring ? ' (for the whole series)' : ''} and its calendar can be changed here.</p>`}
+    ${!invitee && canConvert && utcSeries.calweb && tzMoves && frag`<p class="note" id="ev-tzfix">This series was stored in UTC; saving fixes its times across daylight-saving changes.</p>`}
+    ${!invitee && canConvert && !utcSeries.calweb && tzMoves && frag`<div id="ev-tzopt">
       <label class="row"><input type="checkbox" id="ev-tzfix-opt"> Keep this series at a fixed local time</label>
       <div class="note" id="ev-tzpreview" hidden></div>
     </div>`}
@@ -483,7 +500,7 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
       location: q('#ev-loc').value.trim(),
       url: q('#ev-url').value.trim(),
       description: q('#ev-desc').value.trim(),
-      organizer: guests.length ? store.myEmail() : '',
+      organizer: iOrganize ? (guests.length ? store.myEmail() : '') : storedOrganizer,
       attendees: guests,
       rrule,
       confidential: q('#ev-private').checked,
@@ -494,17 +511,27 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
     };
     // Property lines shared by the in-place edit paths. null removes the
     // property; the attendee list is rewritten wholesale when guests change.
+    // Someone else's ORGANIZER line is left out, so it stays as stored.
     const commonProps = {
       SUMMARY: `SUMMARY:${ical.icalEscape(fields.summary)}`,
       LOCATION: fields.location ? `LOCATION:${ical.icalEscape(fields.location)}` : null,
       DESCRIPTION: fields.description ? `DESCRIPTION:${ical.icalEscape(fields.description)}` : null,
-      ORGANIZER: fields.organizer
-        ? `ORGANIZER;CN=${ical.icalEscape(fields.organizer)}:mailto:${fields.organizer}` : null,
+      ...(iOrganize && {
+        ORGANIZER: fields.organizer
+          ? `ORGANIZER;CN=${ical.icalEscape(fields.organizer)}:mailto:${fields.organizer}` : null,
+      }),
       ATTENDEE: guests.length
         ? guests.map(g => `ATTENDEE;PARTSTAT=${g.partstat || 'NEEDS-ACTION'}${g.room ? ';CUTYPE=ROOM' : ''};RSVP=TRUE:mailto:${g.email}`)
         : null,
       // null removes CLASS, restoring the PUBLIC default.
       CLASS: fields.confidential ? 'CLASS:CONFIDENTIAL' : null,
+      // The meeting link, only when it was changed: a link shown from a
+      // CONFERENCE property (RFC 7986) is left there unless the field is
+      // cleared, which then has to remove it too, or it would show again.
+      ...(fields.url !== (inst?.url ?? '') && {
+        URL: fields.url ? `URL:${fields.url}` : null,
+        ...(!fields.url && { CONFERENCE: null }),
+      }),
     };
     // applyReminder rewrites the alarms on an in-place master edit, but only once
     // the user has edited the reminder list — a "kept as is" selection (null)
@@ -534,6 +561,10 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
       if (!inst) {
         await store.putObject(store.eventHref(calSel.value, fields.uid),
           ical.buildEvent({ ...fields, tz: zone }), null);
+      } else if (invitee) {
+        // An invitation: the stored copy keeps everything the organizer sent;
+        // only changed reminders are written (on the series' master).
+        if (fields.alarms != null) await store.putObject(inst.href, applyReminder(master.text), master.etag);
       } else if (isRecurring && scope === 'one') {
         // An override names its occurrence, and is written, in the series'
         // own form (its zone, or UTC for a UTC series). Converting the series
@@ -636,7 +667,7 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
         await store.moveObject(inst.href, calSel.value + inst.href.slice(inst.href.lastIndexOf('/') + 1));
       }
       close();
-      toast(guests.length ? 'Saved — invitations are on their way.' : 'Saved.');
+      toast(guests.length && !invitee ? 'Saved — invitations are on their way.' : 'Saved.');
       await store.refreshEvents();
     } catch (e) {
       if (e.conflict) { q('#ev-error').textContent = e.message; store.refreshEvents().catch(() => {}); }
@@ -658,6 +689,15 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
       await store.refreshEvents();
     } catch (e) { showError(e); }
   });
+
+  // An invitation: everything but the reminders, the calendar and the
+  // actions is read-only (see invitee above).
+  if (invitee) {
+    for (const el of q('.grid').querySelectorAll('input, select, textarea, button')) {
+      if (el.closest('#ev-remind-field') || el.id === 'ev-cal' || el.id === 'ev-more') continue;
+      el.disabled = true;
+    }
+  }
 
   // A read-only share can be viewed but not written — disable the write
   // actions and say why, rather than let the save 403.

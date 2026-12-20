@@ -99,9 +99,18 @@ export function openEventDetail(inst, onClose) {
   for (const b of dlg.querySelectorAll('.rsvp button[data-ps]')) {
     b.addEventListener('click', async () => {
       if (b.dataset.ps === inst.myPartstat) return;
+      // An occurrence of a series is answered for itself or for the series.
+      let scope = 'all';
+      if (inst.recurring) {
+        scope = await choiceDialog('This event repeats. Answer for which events?', [
+          { label: 'This event', value: 'one' },
+          { label: 'All events', value: 'all', primary: true },
+        ]);
+        if (!scope) return;
+      }
       for (const x of dlg.querySelectorAll('.rsvp button')) x.disabled = true;
       try {
-        await store.answerEvent(inst, b.dataset.ps);
+        await store.answerEvent(inst, b.dataset.ps, scope);
         close();
         toast(b.dataset.ps === 'DECLINED' ? 'Declined.' :
           b.dataset.ps === 'TENTATIVE' ? 'Marked as maybe.' : 'Accepted.');

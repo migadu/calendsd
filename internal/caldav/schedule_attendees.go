@@ -107,6 +107,31 @@ func checkSameOrganizer(cal *goical.Calendar) error {
 	return nil
 }
 
+// allowedAttendeeChangePrecondition is RFC 6638's name for the rule that an
+// attendee may change only their own part of a scheduling object.
+var allowedAttendeeChangePrecondition = xml.Name{Space: davxml.NSCalDAV, Local: "allowed-attendee-scheduling-object-change"}
+
+// checkOrganizerKept refuses a write that turns an attendee's copy of
+// somebody else's meeting into the writer's own: the stored ORGANIZER is
+// another person and the new one is one of addresses (the calendar owner's).
+// Stored that way, the copy would make its owner the organizer, and the PUT
+// would send the meeting to every attendee again in their name
+// (review-2026-12 W1, which calweb did on any edit). Keeping the organizer,
+// or removing it (a private copy), stays allowed.
+func checkOrganizerKept(oldCal, newCal *goical.Calendar, addresses []string) error {
+	if oldCal == nil || isOrganizerOf(oldCal, addresses) {
+		return nil
+	}
+	org := organizerAddress(newCal)
+	if org == "" || org == organizerAddress(oldCal) || !isOrganizerOf(newCal, addresses) {
+		return nil
+	}
+	e := dav.ErrForbidden("This is an invitation from %s; its organizer cannot be changed (CALDAV:allowed-attendee-scheduling-object-change)",
+		strings.TrimPrefix(organizerAddress(oldCal), "mailto:"))
+	e.Precondition = []xml.Name{allowedAttendeeChangePrecondition}
+	return e
+}
+
 // attendeesOverCap returns the attendee addresses (lower-cased) beyond the
 // first limit distinct ones, in document order. When mark is set, each such
 // ATTENDEE property gets SCHEDULE-STATUS=5.3, the same way the group

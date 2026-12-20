@@ -704,3 +704,109 @@ test('parseRRulePreset reads INTERVAL and weekly BYDAY, rejects positional', () 
   assert.equal(ical.parseRRulePreset('FREQ=DAILY;BYDAY=MO'), null);    // BYDAY only for weekly
   assert.equal(ical.parseRRulePreset('FREQ=DAILY;INTERVAL=3').interval, 3);
 });
+
+// A CANCEL for one occurrence takes just that occurrence out of a stored copy
+// (review-2026-12 W2): its override goes, the master gets an EXDATE in the
+// form of its DTSTART, and the rest of the series stays.
+test('cancelOccurrences removes only the cancelled occurrences', () => {
+  const series = [
+    'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:w', 'DTSTART;TZID=Europe/Zurich:20270104T100000',
+    'DTEND;TZID=Europe/Zurich:20270104T110000', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Weekly', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:w', 'RECURRENCE-ID;TZID=Europe/Zurich:20270111T100000',
+    'DTSTART;TZID=Europe/Zurich:20270111T140000', 'DTEND;TZID=Europe/Zurich:20270111T150000',
+    'SUMMARY:Moved', 'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+
+  // The override's occurrence, named in UTC: compared by instant.
+  const out = ical.cancelOccurrences(series, ['RECURRENCE-ID:20270111T090000Z']);
+  assert.doesNotMatch(out, /SUMMARY:Moved/);
+  assert.match(out, /RRULE:FREQ=WEEKLY/);
+  assert.match(out, /EXDATE;TZID=Europe\/Zurich:20270111T100000\r\nEND:VEVENT/);
+  assert.equal(ical.components(ical.parse(out), 'VEVENT').length, 1);
+
+  // An occurrence without an override; cancelling it twice adds one EXDATE.
+  const again = ical.cancelOccurrences(ical.cancelOccurrences(series, ['RECURRENCE-ID;TZID=Europe/Zurich:20270118T100000']),
+    ['RECURRENCE-ID;TZID=Europe/Zurich:20270118T100000']);
+  assert.equal(again.match(/EXDATE/g).length, 1);
+  assert.match(again, /SUMMARY:Moved/);
+
+  // All-day series.
+  const allDay = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:d\r\nDTSTART;VALUE=DATE:20270104\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  assert.match(ical.cancelOccurrences(allDay, ['RECURRENCE-ID;VALUE=DATE:20270106']), /EXDATE;VALUE=DATE:20270106/);
+  // Named by a date-time, it is still excluded by its date.
+  assert.match(ical.cancelOccurrences(allDay, ['RECURRENCE-ID:20270106T000000Z']), /EXDATE;VALUE=DATE:20270106\r\n/);
+
+  // A copy that holds only the cancelled occurrence (an attendee invited to
+  // that one) is left empty, for the caller to delete.
+  const onlyOne = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\nRECURRENCE-ID:20270111T090000Z\r\nDTSTART:20270111T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  assert.equal(ical.cancelOccurrences(onlyOne, ['RECURRENCE-ID;TZID=Europe/Zurich:20270111T100000']), '');
+});
+
+// A colon inside a quoted parameter value is not the start of the value
+// (review-2026-12 W9). Splitting there read the attendee as
+// 'EMEA":mailto:a@x', and the organizer's next save replaced them.
+test('a quoted parameter may hold a colon', () => {
+  const text = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:c\r\nATTENDEE;CN="Ops: EMEA";PARTSTAT=NEEDS-ACTION:mailto:a@x.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  const att = ical.prop(ical.components(ical.parse(text), 'VEVENT')[0], 'ATTENDEE');
+  assert.equal(att.value, 'mailto:a@x.example');
+  assert.equal(att.params.CN, 'Ops: EMEA');
+  assert.equal(ical.valueColon('X;A="b:c";D=e:f:g'), 13);
+  assert.equal(ical.valueColon('X;A="unterminated:'), -1);
+});
+
+// setPartstat changes the attendee whose address is the line's value, and
+// only their PARTSTAT parameter.
+test('setPartstat matches the attendee by value, not by substring', () => {
+  const text = [
+    'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:p',
+    'ATTENDEE;CN="mailto:bob@example.org: PARTSTAT=x";PARTSTAT=NEEDS-ACTION:mailto:carol@example.org',
+    'ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org.evil',
+    'ATTENDEE;CN="Bob: Ops":mailto:Bob@Example.org',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const out = ical.setPartstat(text, 'bob@example.org', 'ACCEPTED');
+  assert.match(out, /ATTENDEE;CN="mailto:bob@example.org: PARTSTAT=x";PARTSTAT=NEEDS-ACTION:mailto:carol@example.org/);
+  assert.match(out, /ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org.evil/);
+  assert.match(out, /ATTENDEE;PARTSTAT=ACCEPTED;CN="Bob: Ops":mailto:Bob@Example.org/);
+});
+
+// Answering for one occurrence writes an override for it and leaves the
+// series' answer alone (review-2026-12 W3: Decline on one Tuesday used to
+// decline every occurrence).
+test('setOccurrencePartstat answers for one occurrence', () => {
+  const series = [
+    'BEGIN:VCALENDAR', 'METHOD:REQUEST', 'BEGIN:VEVENT', 'UID:w', 'DTSTART;TZID=Europe/Zurich:20270104T100000',
+    'DTEND;TZID=Europe/Zurich:20270104T110000', 'RRULE:FREQ=WEEKLY', 'EXDATE;TZID=Europe/Zurich:20270125T100000',
+    'SUMMARY:Weekly', 'ORGANIZER:mailto:o@x.example', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.org',
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT10M', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const at = {
+    ridLine: 'RECURRENCE-ID;TZID=Europe/Zurich:20270111T100000',
+    dtstartLine: 'DTSTART;TZID=Europe/Zurich:20270111T100000',
+    dtendLine: 'DTEND;TZID=Europe/Zurich:20270111T110000',
+  };
+  const out = ical.setOccurrencePartstat(series, 'bob@example.org', 'DECLINED', at);
+  const events = ical.components(ical.parse(out), 'VEVENT');
+  assert.equal(events.length, 2);
+  const [master, override] = events;
+  assert.equal(ical.prop(master, 'ATTENDEE').params.PARTSTAT, 'ACCEPTED');
+  assert.equal(ical.prop(override, 'ATTENDEE').params.PARTSTAT, 'DECLINED');
+  assert.equal(ical.propValue(override, 'RECURRENCE-ID'), '20270111T100000');
+  assert.equal(ical.propValue(override, 'DTSTART'), '20270111T100000');
+  assert.equal(ical.propValue(override, 'DTEND'), '20270111T110000');
+  assert.equal(ical.prop(override, 'RRULE'), null);
+  assert.equal(ical.prop(override, 'EXDATE'), null);
+  assert.equal(ical.propValue(override, 'SUMMARY'), 'Weekly');
+  assert.equal(ical.components(override, 'VALARM').length, 1);
+  assert.doesNotMatch(out, /METHOD:/);
+
+  // An occurrence that already has an override is answered there, named in
+  // another form (UTC) than the override's own.
+  const again = ical.setOccurrencePartstat(out, 'bob@example.org', 'TENTATIVE',
+    { ...at, ridLine: 'RECURRENCE-ID:20270111T090000Z' });
+  const evs = ical.components(ical.parse(again), 'VEVENT');
+  assert.equal(evs.length, 2);
+  assert.equal(ical.prop(evs[1], 'ATTENDEE').params.PARTSTAT, 'TENTATIVE');
+  assert.equal(ical.prop(evs[0], 'ATTENDEE').params.PARTSTAT, 'ACCEPTED');
+});

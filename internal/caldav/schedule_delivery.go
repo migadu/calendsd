@@ -415,7 +415,8 @@ func (p *SchedulePlugin) replyApplies(ctx context.Context, stored *goical.Calend
 // (Calendar-Server resource/location semantics): no inbox drop; REQUESTs are
 // stored with PARTSTAT=ACCEPTED — or DECLINED when the booking window
 // conflicts with existing events — and a REPLY is sent to the organizer;
-// CANCELs remove the copy.
+// a CANCEL of the event removes the copy, and one of some occurrences
+// marks them cancelled in it.
 //
 // The update of an existing copy is conditional on expected, the ETag the
 // caller read it at. When the copy changed in between, autoProcess does
@@ -424,6 +425,20 @@ func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, princip
 	// A delivery, like the one scheduleLocalDelivery makes: not refused
 	// for the resource's quota.
 	ctx := quota.Exempt(r.Context())
+	if msg.Method == "CANCEL" && existingObj != nil && newObject != nil && ical.CancelsOccurrences(msg.Calendar) {
+		// Some occurrences are off and the rest of the booking stands:
+		// the copy keeps them, marked cancelled, which frees their time.
+		_, err := existingObj.PutIfMatch(ctx, ical.EncodeLenient(newObject), expected)
+		if errors.Is(err, ErrETagMismatch) {
+			return true
+		}
+		if err != nil {
+			msg.ScheduleStatus = "5.2;Could not update the recipient calendar"
+			return false
+		}
+		msg.ScheduleStatus = "1.2;Message delivered locally"
+		return false
+	}
 	if msg.Method == "CANCEL" {
 		if existingObj != nil {
 			if err := existingObj.Delete(r.Context()); err != nil {

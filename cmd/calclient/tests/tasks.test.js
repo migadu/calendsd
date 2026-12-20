@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as ical from '../web/shared/ical.js';
-import { taskFrom, dueBucket } from '../web/shared/store/tasks.js';
+import { taskFrom, dueBucket, dueProp } from '../web/shared/store/tasks.js';
+import { localDate } from '../web/shared/time.js';
 
 function todoFrom(lines) {
   const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO',
@@ -84,4 +85,27 @@ test('setMasterProps with VTODO edits the todo, spares siblings and alarms', () 
   const evOut = ical.setMasterProps(text, { SUMMARY: 'SUMMARY:renamed event' });
   assert.match(evOut, /SUMMARY:renamed event/);
   assert.match(evOut, /SUMMARY:old title/);
+});
+
+// The task editor shows only a date. Saving any change used to remove a
+// due date that had a time (review-2026-12 W5); now an unchanged date
+// leaves DUE alone, and a changed one keeps its time of day.
+test('dueProp keeps a due date the editor did not change', () => {
+  const timed = taskFrom(todoFrom(['UID:t', 'SUMMARY:x', 'DUE:20261220T170000Z']), '/c/t.ics', '/c/', '');
+  const shown = localDate(timed.due.date);
+  assert.equal(dueProp(timed, shown), undefined);
+  assert.equal(dueProp(timed, ''), null);
+  const moved = dueProp(timed, '2026-12-22');
+  const at = ical.parseICalDate(moved.slice(4), {}).date;
+  assert.equal(localDate(at), '2026-12-22');
+  assert.equal(at.getHours(), timed.due.date.getHours());
+  assert.equal(at.getMinutes(), timed.due.date.getMinutes());
+
+  const dated = taskFrom(todoFrom(['UID:d', 'SUMMARY:x', 'DUE;VALUE=DATE:20261220']), '/c/d.ics', '/c/', '');
+  assert.equal(dueProp(dated, '2026-12-20'), undefined);
+  assert.equal(dueProp(dated, '2026-12-21'), 'DUE;VALUE=DATE:20261221');
+
+  const undated = taskFrom(todoFrom(['UID:u', 'SUMMARY:x']), '/c/u.ics', '/c/', '');
+  assert.equal(dueProp(undated, ''), undefined);
+  assert.equal(dueProp(undated, '2026-12-21'), 'DUE;VALUE=DATE:20261221');
 });

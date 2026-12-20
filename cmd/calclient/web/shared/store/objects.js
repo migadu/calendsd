@@ -19,8 +19,8 @@ export async function exportCollection(href) {
   return { text: r.text, type: (r.headers.get('Content-Type') || 'text/plain').split(';')[0] };
 }
 
-export async function putObject(href, text, etag, contentType = 'text/calendar; charset=utf-8') {
-  const headers = { 'Content-Type': contentType };
+export async function putObject(href, text, etag, contentType = 'text/calendar; charset=utf-8', extraHeaders = {}) {
+  const headers = { ...extraHeaders, 'Content-Type': contentType };
   if (etag) headers['If-Match'] = etag;
   else if (etag === null) headers['If-None-Match'] = '*';
   return check(await dav.req('PUT', href, { headers, body: text }), [201, 204]);

@@ -247,9 +247,22 @@ export function occurrenceLine(name, date, allDay, ds) {
   return `${name}:${utc(date)}`;
 }
 
+// valueColon is the index of the colon that starts a content line's value:
+// the first one outside a quoted parameter value (CN="Ops: EMEA" holds one),
+// or -1.
+export function valueColon(line) {
+  let inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') inQ = !inQ;
+    else if (ch === ':' && !inQ) return i;
+  }
+  return -1;
+}
+
 // parseLine splits one unfolded content line into {name, params, value}.
 function parseLine(line) {
-  const idx = line.indexOf(':');
+  const idx = valueColon(line);
   if (idx < 0) return null;
   const [name, ...paramParts] = splitParams(line.slice(0, idx));
   const params = {};
@@ -262,7 +275,7 @@ function parseLine(line) {
 
 // lineInstant is the instant (or all-day date) a date-valued content line
 // names, as a number for comparison; NaN when it doesn't parse.
-function lineInstant(line) {
+export function lineInstant(line) {
   const p = parseLine(line);
   const d = p && parseICalDate(p.value.split(',')[0], p.params);
   return d ? +d.date : NaN;
@@ -307,12 +320,55 @@ function masterComponentRange(lines, comp) {
 // VEVENT in the stream) and strips any iTIP METHOD line, so an inbox
 // REQUEST becomes storable calendar data.
 export function setPartstat(text, email, partstat) {
-  const needle = 'mailto:' + email.toLowerCase();
-  const lines = unfold(text).filter(l => !/^METHOD[:;]/i.test(l)).map(l => {
-    if (!/^ATTENDEE/i.test(l) || !l.toLowerCase().includes(needle)) return l;
-    if (/PARTSTAT=[^;:]*/i.test(l)) return l.replace(/PARTSTAT=[^;:]*/i, 'PARTSTAT=' + partstat);
-    return l.replace(/^ATTENDEE/i, 'ATTENDEE;PARTSTAT=' + partstat);
-  });
+  const lines = unfold(text).filter(l => !/^METHOD[:;]/i.test(l)).map(l => partstatLine(l, email, partstat));
+  return fold(lines);
+}
+
+// partstatLine sets PARTSTAT on l when it is the ATTENDEE line of email, and
+// returns any other line unchanged. The attendee is the line's value; a
+// quoted CN may hold an address or a colon.
+function partstatLine(l, email, partstat) {
+  if (!/^ATTENDEE[;:]/i.test(l)) return l;
+  const idx = valueColon(l);
+  if (idx < 0 || l.slice(idx + 1).toLowerCase() !== 'mailto:' + email.toLowerCase()) return l;
+  const params = splitParams(l.slice(0, idx));
+  const at = params.findIndex((p, i) => i > 0 && /^PARTSTAT=/i.test(p));
+  if (at > 0) params[at] = 'PARTSTAT=' + partstat;
+  else params.splice(1, 0, 'PARTSTAT=' + partstat);
+  return params.join(';') + l.slice(idx);
+}
+
+// setOccurrencePartstat answers for one occurrence of a series (RFC 5546
+// §3.2.3): the user's PARTSTAT is set in that occurrence's override, which is
+// created from the master when there is none — the master's properties, with
+// DTSTART/DTEND (dtstartLine, dtendLine or null) moved to the occurrence and
+// no RRULE, RDATE or EXDATE. ridLine names the occurrence. METHOD is removed,
+// as setPartstat does.
+export function setOccurrencePartstat(text, email, partstat, { ridLine, dtstartLine, dtendLine }) {
+  const lines = unfold(text).filter(l => !/^METHOD[:;]/i.test(l));
+  const at = lineInstant(ridLine);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^BEGIN:VEVENT$/i.test(lines[i])) continue;
+    const end = lines.findIndex((l, j) => j > i && /^END:VEVENT$/i.test(l));
+    const rid = end > i && lines.slice(i, end).find(l => /^RECURRENCE-ID/i.test(l));
+    if (rid && lineInstant(rid) === at) {
+      for (let j = i; j < end; j++) lines[j] = partstatLine(lines[j], email, partstat);
+      return fold(lines);
+    }
+  }
+  const range = masterComponentRange(lines, 'VEVENT');
+  if (!range) return fold(lines);
+  const override = [];
+  let depth = 0;
+  for (const l of lines.slice(range[0], range[1] + 1)) {
+    if (/^BEGIN:/i.test(l)) depth++;
+    if (depth === 1 && /^(RRULE|RDATE|EXDATE|DTSTART|DTEND|RECURRENCE-ID)[;:]/i.test(l)) continue;
+    override.push(depth === 1 ? partstatLine(l, email, partstat) : l);
+    if (/^BEGIN:VEVENT$/i.test(l)) override.push(ridLine, dtstartLine, ...(dtendLine ? [dtendLine] : []));
+    if (/^END:/i.test(l)) depth--;
+  }
+  const close = lines.findIndex(l => /^END:VCALENDAR$/i.test(l));
+  lines.splice(close < 0 ? lines.length : close, 0, ...override);
   return fold(lines);
 }
 
@@ -371,6 +427,53 @@ export function addOverride(text, overrideEventLines) {
   }
   const at = lines.findIndex(l => /^END:VCALENDAR/i.test(l));
   lines.splice(at < 0 ? lines.length : at, 0, 'BEGIN:VEVENT', ...overrideEventLines, 'END:VEVENT');
+  return fold(lines);
+}
+
+// cancelOccurrences applies a CANCEL for some occurrences of a series to a
+// stored copy: each occurrence named by one of ridLines (the CANCEL's
+// RECURRENCE-ID lines) loses its override, and the master gets an EXDATE in
+// the form of its DTSTART. Returns the new text, or '' when no VEVENT is left
+// (a copy that held only those occurrences), which the caller deletes.
+export function cancelOccurrences(text, ridLines) {
+  const cancelled = ridLines.map(l => ({ at: lineInstant(l), day: (parseLine(l)?.value ?? '').slice(0, 8) }))
+    .filter(c => !Number.isNaN(c.at));
+  if (!cancelled.length) return text;
+  let lines = unfold(text);
+  // Drop the overrides of the cancelled occurrences, compared by instant.
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (/^BEGIN:VEVENT$/i.test(lines[i])) {
+      const end = lines.findIndex((l, j) => j > i && /^END:VEVENT$/i.test(l));
+      const rid = end > i && lines.slice(i, end).find(l => /^RECURRENCE-ID/i.test(l));
+      if (rid && cancelled.some(c => c.at === lineInstant(rid))) { i = end; continue; }
+    }
+    out.push(lines[i]);
+  }
+  lines = out;
+  if (!lines.some(l => /^BEGIN:VEVENT$/i.test(l))) return '';
+  const range = masterComponentRange(lines, 'VEVENT');
+  if (!range) return fold(lines);
+  const block = lines.slice(range[0], range[1]);
+  const dsLine = block.find(l => /^DTSTART/i.test(l));
+  const ds = dsLine && parseLine(dsLine);
+  // Only a recurring master has occurrences to exclude.
+  if (!block.some(l => /^(RRULE|RDATE)/i.test(l))) return fold(lines);
+  const excluded = new Set(block.filter(l => /^EXDATE/i.test(l)).flatMap(l => {
+    const p = parseLine(l);
+    return p ? p.value.split(',').map(v => +(parseICalDate(v.trim(), p.params)?.date ?? NaN)) : [];
+  }));
+  // The EXDATE takes the master's form, not the RECURRENCE-ID's: an all-day
+  // series is excluded by the occurrence's date (a date-time EXDATE excludes
+  // nothing from it), read from the RECURRENCE-ID's own digits rather than
+  // its instant, which west of UTC falls on the day before.
+  const allDay = !!ds && (/^DATE$/i.test(ds.params?.VALUE ?? '') || /^\d{8}$/.test(ds.value));
+  const add = cancelled
+    .map(c => allDay && /^\d{8}$/.test(c.day)
+      ? { at: +new Date(+c.day.slice(0, 4), +c.day.slice(4, 6) - 1, +c.day.slice(6, 8)) } : c)
+    .filter(c => !excluded.has(c.at))
+    .map(c => occurrenceLine('EXDATE', new Date(c.at), allDay, ds));
+  lines.splice(range[1], 0, ...add);
   return fold(lines);
 }
 
@@ -991,7 +1094,7 @@ export function parse(text) {
   const stack = [root];
   for (const line of lines) {
     if (!line) continue;
-    const idx = line.indexOf(':');
+    const idx = valueColon(line);
     if (idx < 0) continue;
     const left = line.slice(0, idx), value = line.slice(idx + 1);
     const [name, ...paramParts] = splitParams(left);

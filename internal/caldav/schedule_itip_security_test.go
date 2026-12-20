@@ -680,3 +680,44 @@ func TestOrganizerIsMatchedAcrossAddressForms(t *testing.T) {
 		t.Errorf("SCHEDULE-STATUS = %q, want 1.2:\n%s", got, stored)
 	}
 }
+
+// An attendee's copy of somebody else's meeting cannot be made the
+// attendee's own: storing it with their address as ORGANIZER would send the
+// meeting to every attendee again in their name (review-2026-12 W1).
+// Changing their own part, or the copy keeping or dropping the organizer,
+// stays allowed.
+func TestInvitationOrganizerCannotBeTakenOver(t *testing.T) {
+	srv, backend := deliveryServer("principals/user1")
+	invitation := func(organizer, summary string) string {
+		lines := []string{oneHour, "SUMMARY:" + summary,
+			"ATTENDEE;PARTSTAT=ACCEPTED:mailto:olga@elsewhere.example",
+			"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:user1@example.org",
+			"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:user2@example.org"}
+		if organizer != "" {
+			lines = append(lines, "ORGANIZER:mailto:"+organizer)
+		}
+		return vcalendar(vevent("invited", lines...))
+	}
+	const path = "/calendars/user1/default/invited.ics"
+	if w := putICS(t, srv, path, invitation("olga@elsewhere.example", "Planning")); w.Code != http.StatusCreated {
+		t.Fatalf("storing the invitation = %d:\n%s", w.Code, w.Body.String())
+	}
+	before := len(backend.Scheduling["principals/user2"])
+
+	w := putICS(t, srv, path, invitation("user1@example.org", "Planning"))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "allowed-attendee-scheduling-object-change") {
+		t.Fatalf("taking over the organizer = %d, want 403 with CALDAV:allowed-attendee-scheduling-object-change:\n%s", w.Code, w.Body.String())
+	}
+	if n := len(backend.Scheduling["principals/user2"]); n != before {
+		t.Errorf("user2 got %d messages from the refused PUT", n-before)
+	}
+
+	for name, body := range map[string]string{
+		"organizer kept":    invitation("olga@elsewhere.example", "Planning (my notes)"),
+		"organizer dropped": invitation("", "Planning"),
+	} {
+		if w := putICS(t, srv, path, body); w.Code >= 300 {
+			t.Errorf("%s = %d:\n%s", name, w.Code, w.Body.String())
+		}
+	}
+}

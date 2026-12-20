@@ -5,7 +5,7 @@
 
 import * as dav from '../dav.js';
 import * as ical from '../ical.js';
-import { DAY, startOfDay } from '../time.js';
+import { DAY, startOfDay, localDate } from '../time.js';
 import { state, emit, check } from './core.js';
 import { getObject, putObject, deleteObject } from './objects.js';
 import { loadCalendars, updateCalendar } from './calendars.js';
@@ -103,15 +103,33 @@ export async function createTask(calHref, { summary, due, notes, reminders }) {
   await loadTasks(true);
 }
 
+// dueProp is the DUE line for a task whose date field reads value
+// (YYYY-MM-DD, or '' for none): undefined to leave the stored DUE as it is
+// (the date wasn't changed), null to remove it. The field shows only the
+// date, so a due date with a time keeps that time of day when its date is
+// changed (review-2026-12 W5: saving any change used to drop a timed DUE).
+export function dueProp(task, value) {
+  const was = task.due ? localDate(task.due.date) : '';
+  if (value === was) return undefined;
+  if (!value) return null;
+  if (!task.due || task.due.allDay) return `DUE;VALUE=DATE:${ical.dateOnly(value)}`;
+  const old = task.due.date;
+  const at = new Date(`${value}T00:00`);
+  at.setHours(old.getHours(), old.getMinutes(), old.getSeconds());
+  return `DUE:${ical.utc(at.toISOString())}`;
+}
+
 // updateTask rewrites the modeled fields on the stored VTODO in place,
-// preserving alarms and properties the editor doesn't model. reminders is a
-// list of trigger durations to write (anchored to DUE), or null/undefined to
-// leave the stored alarms untouched (the editor's "kept as is" state).
+// preserving alarms and properties the editor doesn't model. due is the
+// date field's value (see dueProp). reminders is a list of trigger durations
+// to write (anchored to DUE), or null/undefined to leave the stored alarms
+// untouched (the editor's "kept as is" state).
 export async function updateTask(task, { summary, due, notes, reminders }) {
   const { text, etag } = await getObject(task.href);
+  const dueLine = dueProp(task, due ?? '');
   const props = {
     SUMMARY: `SUMMARY:${ical.icalEscape(summary)}`,
-    DUE: due ? `DUE;VALUE=DATE:${ical.dateOnly(due)}` : null,
+    ...(dueLine !== undefined && { DUE: dueLine }),
     DESCRIPTION: notes ? `DESCRIPTION:${ical.icalEscape(notes)}` : null,
   };
   let out = ical.setMasterProps(text, props, 'VTODO');
