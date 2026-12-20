@@ -33,6 +33,9 @@ func TestVTimezoneParsingIsBounded(t *testing.T) {
 		"secondly observances": objectWithZone(9000, "FREQ=SECONDLY"),
 		"yearly observances":   objectWithZone(9000, "FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU"),
 		"plain observances":    objectWithZone(20000, ""),
+		// No instance ever: rrule-go looked for one up to 9999, 12 s for
+		// these thousand, none of it charged to the budget.
+		"never-matching observances": objectWithZone(1000, "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30"),
 	} {
 		var before, after runtime.MemStats
 		runtime.GC()
@@ -84,6 +87,30 @@ func TestVTimezoneBudgetAndFrequency(t *testing.T) {
 	}
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("refusing an hourly observance took %v", took)
+	}
+
+	// A rule with no instance leaves its observance's onset; one with an
+	// instance every few years (29 February) keeps them.
+	for rule, want := range map[string]bool{
+		"FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30":          false,
+		"FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;BYDAY=SU": true,
+	} {
+		cal, _ = Decode([]byte(zone(rule)))
+		start := time.Now()
+		z := parseVTimezone(cal.Children[0], newTZBudget())
+		if took := time.Since(start); took > 100*time.Millisecond {
+			t.Errorf("%s took %v", rule, took)
+		}
+		if z == nil {
+			t.Fatalf("%s: the zone did not parse", rule)
+		}
+		found := false
+		for _, tr := range z.transitions {
+			found = found || (tr.offset == 3600 && tr.at.Year() > 2000)
+		}
+		if found != want {
+			t.Errorf("%s: onsets after 2000 = %v, want %v", rule, found, want)
+		}
 	}
 
 	spent := &tzBudget{}

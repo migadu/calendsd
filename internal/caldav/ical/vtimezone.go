@@ -250,10 +250,45 @@ func (z *vtimezone) offsetAtInstant(t time.Time) int {
 // rules allocated gigabytes (review-2026-12 C1).
 const maxTZTransitions = 5000
 
-// tzBudget is what is left of maxTZTransitions for one calendar object.
-type tzBudget struct{ left int }
+// maxTZRules bounds the onset rules of one calendar object's VTIMEZONEs. A
+// rule costs time to expand even when it yields few transitions, which the
+// transition budget doesn't see; a real zone with its full history has a
+// few dozen, and an object rarely carries more than a handful of zones.
+const maxTZRules = 100
 
-func newTZBudget() *tzBudget { return &tzBudget{left: maxTZTransitions} }
+// tzBudget is what is left of maxTZTransitions and maxTZRules for one
+// calendar object.
+type tzBudget struct{ left, rules int }
+
+func newTZBudget() *tzBudget { return &tzBudget{left: maxTZTransitions, rules: maxTZRules} }
+
+// takeRule charges one onset rule, and reports false once they are spent.
+func (b *tzBudget) takeRule() bool {
+	b.rules--
+	return b.rules >= 0
+}
+
+// ruleEverMatches reports whether a yearly onset rule has any instance at
+// all. rrule-go looks for the next instance of one that has none (February
+// 30th) year by year up to 9999, some 12 ms a rule, without producing a
+// transition the budget could count: a thousand of them in one PUT cost
+// twelve seconds. The Gregorian calendar, weekdays included, repeats every
+// 400 years, so a rule that matches at all matches in any 400 of them: it
+// is asked from an anchor in the last 400 years before 9999, moved there by
+// whole cycles so the day of the year and of the week are kept.
+func ruleEverMatches(opt rrule.ROption, onset time.Time) bool {
+	opt.Until, opt.Count = time.Time{}, 0
+	opt.Dtstart = onset
+	if cycles := (rrule.MAXYEAR - 400 - onset.Year()) / 400; cycles > 0 {
+		opt.Dtstart = onset.AddDate(cycles*400, 0, 0)
+	}
+	r, err := rrule.NewRRule(opt)
+	if err != nil {
+		return false
+	}
+	_, ok := r.Iterator()()
+	return ok
+}
 
 // take charges one transition, and reports false once the budget is spent.
 func (b *tzBudget) take() bool {
@@ -327,8 +362,12 @@ func parseVTimezone(comp *goical.Component, budget *tzBudget) *vtimezone {
 		// Observances change once a year. A more frequent rule is no real
 		// zone, and rrule-go can walk one that never matches to the year
 		// 9999 before it returns (docs/improvements.md §6).
-		if roption.Freq != rrule.YEARLY {
+		if roption.Freq != rrule.YEARLY || roption.Interval > 1 || !budget.takeRule() {
 			return nil
+		}
+		if !ruleEverMatches(*roption, onset) {
+			raw = append(raw, tzTransition{at: toUTC(onset), offset: offTo})
+			continue
 		}
 		// Expand the yearly onset rule across a wide window. rrule-go stops a
 		// series about 292 years (the range of a time.Duration) after its
