@@ -124,3 +124,28 @@ func TestCopyDepthIsZeroOrInfinity(t *testing.T) {
 		}
 	}
 }
+
+// A tagged If URI outside the server is refused instead of being re-pointed
+// at the request path, and If ETags compare as If-Match's do
+// (review-2026-12 D6).
+func TestIfTaggedURIAndETagComparison(t *testing.T) {
+	put := func(ifHeader string) int {
+		file := &memFile{name: "file.txt", contents: []byte("old"), etag: `"tag1"`}
+		s := NewServer("/dav/", newMemColl("root", file))
+		req := httptest.NewRequest("PUT", "/dav/file.txt", strings.NewReader("new"))
+		req.Header.Set("If", ifHeader)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// Names the request path's ETag, but for a resource out of the base.
+	if code := put(`</elsewhere/file.txt> (["tag1"])`); code < 400 {
+		t.Errorf("If on a URI outside the base = %d, want a refusal", code)
+	}
+	if code := put(`</dav/file.txt> (["tag1"])`); code >= 400 {
+		t.Errorf("If on the resource itself = %d", code)
+	}
+	if code := put(`</dav/file.txt> ([W/"tag1"])`); code >= 400 {
+		t.Errorf("If with the weak form of the ETag = %d, want a match as If-Match gives", code)
+	}
+}

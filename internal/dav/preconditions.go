@@ -290,7 +290,8 @@ nextCondition:
 			tokenValid := token.Valid || token.Token == ""
 			etagValid := token.ETag == ""
 			if token.ETag != "" && tokenValid {
-				if etag := etagOf(cond.URI); etag != "" && etag == token.ETag {
+				// Compared as If-Match compares (weak prefix, \" escapes).
+				if etagMatches(token.ETag, etagOf(cond.URI)) {
 					etagValid = true
 				}
 			}
@@ -343,9 +344,14 @@ func (s *Server) parseIfConditions(r *http.Request, requestPath string) ([]IfCon
 		}
 		realURI := requestPath
 		if uri != "" {
-			if stripped, err := s.stripBase(uri); err == nil {
-				realURI = stripped
+			// A tagged URI outside this server is refused, as sabre/dav
+			// refuses it. It used to be re-pointed at the request path,
+			// which also skipped the tagged-URI gate (review-2026-12 D6).
+			stripped, err := s.stripBase(uri)
+			if err != nil {
+				return nil, err
 			}
+			realURI = stripped
 		}
 		conditions = append(conditions, IfCondition{URI: realURI, Tokens: []IfToken{ifToken}})
 	}
