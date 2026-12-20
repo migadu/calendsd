@@ -376,3 +376,25 @@ func TestThrottlePruneKeepsSpentBuckets(t *testing.T) {
 		t.Error("a flood of fresh keys reset the exhausted bucket")
 	}
 }
+
+// review-2026-12 A2: a master login was throttled on the whole login string,
+// so guesses at one master credential spread over a fresh bucket per mailbox.
+func TestLimiterThrottlesMasterLoginsOnTheMasterPart(t *testing.T) {
+	p, _ := newLimitedPlugin()
+	for i := range 20 {
+		user := fmt.Sprintf("user%d@example.org@support", i)
+		remote := fmt.Sprintf("198.51.100.%d:1", i)
+		if code, _ := attempt(t, p, user, "wrong", remote, ""); code != 401 {
+			t.Fatalf("attempt %d: %d, want 401", i, code)
+		}
+	}
+	if code, _ := attempt(t, p, "fresh@example.org@support", "right", "192.0.2.77:1", ""); code != http.StatusTooManyRequests {
+		t.Errorf("21st guess at one master credential, new mailbox and address: %d, want 429", code)
+	}
+	if code, _ := attempt(t, p, "fresh@example.org@other", "right", "192.0.2.77:1", ""); code != 200 {
+		t.Errorf("another master credential: %d, want 200", code)
+	}
+	if code, _ := attempt(t, p, "fresh@example.org", "right", "192.0.2.77:1", ""); code != 200 {
+		t.Errorf("the mailbox's own login: %d, want 200", code)
+	}
+}

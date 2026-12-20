@@ -349,7 +349,7 @@ func addressKey(host string) string {
 // Check implements Backend.
 func (l *Limiter) Check(r *http.Request) (string, error) {
 	user, presented := attemptedLogin(r)
-	var addrKey, userKey, pair, pairKey string
+	var addrKey, userKey, pair, pairKey, masterKey string
 	if presented {
 		if a, ok := ClientAddress(r); ok {
 			addrKey = a
@@ -377,9 +377,12 @@ func (l *Limiter) Check(r *http.Request) (string, error) {
 				pairKey = pair
 			}
 		}
+		masterKey = masterThrottleKey(userKey)
 		gate := l.ByUser.RetryAfter(userKey)
 		if pairKey != "" {
 			gate = l.ByPair.RetryAfter(pairKey)
+		} else if masterKey != "" {
+			gate = max(gate, l.ByUser.RetryAfter(masterKey))
 		}
 		if gate > wait {
 			wait = gate
@@ -406,11 +409,30 @@ func (l *Limiter) Check(r *http.Request) (string, error) {
 		l.ByAddress.Fail(addrKey)
 		l.ByUser.Fail(userKey)
 		l.ByPair.Fail(pairKey)
+		if masterKey != "" {
+			l.ByUser.Fail(masterKey)
+		}
 	}
 	if len(errs) == 1 {
 		return "", errs[0]
 	}
 	return "", err
+}
+
+// masterThrottleKey is the ByUser key shared by every master login through
+// one master credential, "" for a login that isn't one. A master login,
+// "mailbox@domain@suffix", is checked against the credential behind suffix
+// (rcptd splits at the second "@", see isMasterLogin), so keyed on the whole
+// login each guess with another mailbox got a fresh budget: unlimited guesses
+// at a password that opens every mailbox (review-2026-12 A2). No username
+// contains a NUL, so the key cannot be a username's.
+func masterThrottleKey(login string) string {
+	if !isMasterLogin(login) {
+		return ""
+	}
+	first := strings.IndexByte(login, '@')
+	second := first + 1 + strings.IndexByte(login[first+1:], '@')
+	return "\x00master\x00" + login[second+1:]
 }
 
 // Challenge implements Backend.
