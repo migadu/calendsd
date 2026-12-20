@@ -110,16 +110,24 @@ func (b *CalDAV) Availability(ctx context.Context, principalURI string) ([]byte,
 }
 
 func (b *CalDAV) SetAvailability(ctx context.Context, principalURI string, data []byte) error {
-	_, err := b.DB.ExecContext(ctx, `
+	// Through withTx, so a PROPPATCH applies it with its other
+	// properties or not at all (Transact; review-2026-12 D4).
+	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
 INSERT INTO calendar_availability (principal, data) VALUES ($1, $2)
 ON CONFLICT (principal) DO UPDATE SET data = $2, updated_at = now()`,
-		principalURI, string(data))
-	return err
+			principalURI, string(data))
+		return err
+	})
 }
 
 func (b *CalDAV) DeleteAvailability(ctx context.Context, principalURI string) error {
-	_, err := b.DB.ExecContext(ctx, `DELETE FROM calendar_availability WHERE principal = $1`, principalURI)
-	return err
+	// Through withTx, so a PROPPATCH applies it with its other
+	// properties or not at all (Transact; review-2026-12 D4).
+	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM calendar_availability WHERE principal = $1`, principalURI)
+		return err
+	})
 }
 
 var _ caldav.FreeBusyVisibilityBackend = (*CalDAV)(nil)
@@ -151,17 +159,25 @@ func (b *CalDAV) SetFreeBusyVisibility(ctx context.Context, principalURI string,
 	}
 	// Non-nil, so an empty list is '{}' rather than NULL in the NOT NULL column.
 	allowed := append([]string{}, v.Allowed...)
-	_, err := b.DB.ExecContext(ctx, `
+	// Through withTx, so a PROPPATCH applies it with its other
+	// properties or not at all (Transact; review-2026-12 D4).
+	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
 INSERT INTO free_busy_visibility (principal, audience, allowed)
 VALUES ($1, $2, $3::text[])
 ON CONFLICT (principal) DO UPDATE SET audience = $2, allowed = EXCLUDED.allowed, updated_at = now()`,
-		principalURI, audience, allowed)
-	return err
+			principalURI, audience, allowed)
+		return err
+	})
 }
 
 func (b *CalDAV) DeleteFreeBusyVisibility(ctx context.Context, principalURI string) error {
-	_, err := b.DB.ExecContext(ctx, `DELETE FROM free_busy_visibility WHERE principal = $1`, principalURI)
-	return err
+	// Through withTx, so a PROPPATCH applies it with its other
+	// properties or not at all (Transact; review-2026-12 D4).
+	return withTx(ctx, b.DB, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM free_busy_visibility WHERE principal = $1`, principalURI)
+		return err
+	})
 }
 
 // textArray scans a TEXT[] column into dst with pgx's own array codec;

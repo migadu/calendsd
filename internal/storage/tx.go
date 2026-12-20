@@ -39,7 +39,11 @@ func affectedOne(res sql.Result, err error) error {
 // instead: it commits or rolls back with the whole request.
 func withTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error {
 	if a, ok := ctx.Value(ambientTxKey{}).(*ambientTx); ok && a.db == db {
-		return fn(a.tx)
+		tx, err := a.begin(ctx)
+		if err != nil {
+			return err
+		}
+		return fn(tx)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -54,10 +58,23 @@ func withTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error {
 
 type ambientTxKey struct{}
 
-// ambientTx is the transaction Transact runs a request's writes in.
+// ambientTx is the transaction Transact runs a request's writes in. It
+// begins at the first write, so the reads a request makes before one hold
+// no connection beside it.
 type ambientTx struct {
 	db *sql.DB
 	tx *sql.Tx
+}
+
+func (a *ambientTx) begin(ctx context.Context) (*sql.Tx, error) {
+	if a.tx == nil {
+		tx, err := a.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		a.tx = tx
+	}
+	return a.tx, nil
 }
 
 // Transact returns a dav.Server Transact for db: it runs apply with one
@@ -67,15 +84,16 @@ type ambientTx struct {
 // together or not at all (review-2026-12 D4).
 func Transact(db *sql.DB) func(ctx context.Context, apply func(ctx context.Context) (bool, error)) error {
 	return func(ctx context.Context, apply func(ctx context.Context) (bool, error)) error {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
+		a := &ambientTx{db: db}
+		defer func() {
+			if a.tx != nil {
+				a.tx.Rollback()
+			}
+		}()
+		ok, err := apply(context.WithValue(ctx, ambientTxKey{}, a))
+		if err != nil || !ok || a.tx == nil {
 			return err
 		}
-		defer tx.Rollback()
-		ok, err := apply(context.WithValue(ctx, ambientTxKey{}, &ambientTx{db: db, tx: tx}))
-		if err != nil || !ok {
-			return err
-		}
-		return tx.Commit()
+		return a.tx.Commit()
 	}
 }

@@ -183,7 +183,16 @@ ON CONFLICT (path, name) DO UPDATE SET valuetype = $3, value = $4`,
 			}
 			return statuses, false
 		}
-		return nil, err == nil
+		if err != nil {
+			// A storage failure, not a refusal: 500, where nil, false
+			// answered 403 (review-2026-12 D4).
+			statuses := make(map[xmlName]int, len(values))
+			for name := range values {
+				statuses[name] = http.StatusInternalServerError
+			}
+			return statuses, false
+		}
+		return nil, true
 	})
 	return nil
 }

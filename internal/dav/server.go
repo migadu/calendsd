@@ -551,6 +551,15 @@ func (s *Server) UpdateProperties(ctx context.Context, path string, update *davx
 		}
 		var ok bool
 		result, ok = pp.Commit()
+		if !ok && s.Transact != nil {
+			// Rolled back with the rest: what had succeeded did not take
+			// effect, so it fails with 424 too (RFC 4918 §9.2).
+			for n, status := range result {
+				if status < 300 {
+					result[n] = http.StatusFailedDependency
+				}
+			}
+		}
 		return ok, nil
 	}
 	if s.Transact == nil {

@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/migadu/calendsd/internal/dav"
 	"github.com/migadu/calendsd/internal/acl"
+	"github.com/migadu/calendsd/internal/dav"
 	"github.com/migadu/calendsd/internal/storage"
 	"github.com/migadu/calendsd/internal/storage/storagetest"
 )
