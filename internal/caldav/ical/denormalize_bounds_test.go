@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	goical "github.com/emersion/go-ical"
 )
 
 func boundsOf(t *testing.T, components ...string) (first, last time.Time) {
@@ -73,4 +75,40 @@ func TestFirstOccurrenceBeforeDTSTART(t *testing.T) {
 			t.Errorf("%s: first occurrence %v, want 2027-01-08 10:00", name, first)
 		}
 	}
+}
+
+// An occurrence an override moves to another day matches its new day only,
+// not the one it was moved from.
+func TestMovedOccurrenceMatchesOnlyItsNewDay(t *testing.T) {
+	cal, err := Decode([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" +
+		vevent("DTSTART:20270111T100000Z", "DTEND:20270111T110000Z", "RRULE:FREQ=WEEKLY;COUNT=4") +
+		vevent("RECURRENCE-ID:20270118T100000Z", "DTSTART:20270120T100000Z", "DTEND:20270120T110000Z") +
+		"END:VCALENDAR\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	master := masterComponent(cal)
+	day := func(d int) (time.Time, time.Time) {
+		s := time.Date(2027, 1, d, 0, 0, 0, 0, time.UTC)
+		return s, s.AddDate(0, 0, 1)
+	}
+	for d, want := range map[int]bool{11: true, 18: false, 25: true} {
+		s, e := day(d)
+		if got, err := EventInTimeRangeIn(cal, master, s, e, time.UTC); err != nil || got != want {
+			t.Errorf("master on the %dth = %v, %v; want %v", d, got, err, want)
+		}
+	}
+	// Without the calendar the master still matches every rule occurrence.
+	if s, e := day(18); !mustMatch(t, master, s, e) {
+		t.Error("EventInTimeRange without the calendar should match the 18th")
+	}
+}
+
+func mustMatch(t *testing.T, comp *goical.Component, s, e time.Time) bool {
+	t.Helper()
+	ok, err := EventInTimeRange(comp, s, e, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
 }
