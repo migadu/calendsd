@@ -7,6 +7,7 @@ package storage_test
 // skips when the dev DB is absent.
 
 import (
+	"bytes"
 	"slices"
 	"strconv"
 	"testing"
@@ -131,7 +132,9 @@ func TestRefreshOccurrences(t *testing.T) {
 		"BEGIN:VEVENT\r\nUID:of\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270111T100000Z\r\n" +
 		"DTEND:20270111T110000Z\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
 	for _, name := range []string{"a.ics", "b.ics", "c.ics"} {
-		if _, err := backend.CreateCalendarObject(t.Context(), id, name, data); err != nil {
+		// One UID per object: a calendar holds one object per UID.
+		one := bytes.ReplaceAll(data, []byte("UID:of"), []byte("UID:"+name))
+		if _, err := backend.CreateCalendarObject(t.Context(), id, name, one); err != nil {
 			t.Fatal(err)
 		}
 	}
