@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -185,5 +186,35 @@ func TestShutdownIsNotASendFailure(t *testing.T) {
 	defer w.mu.Unlock()
 	if len(w.health) != 0 {
 		t.Errorf("a send cancelled by shutdown was counted as a failure: %v", w.health)
+	}
+}
+
+// A subscription whose path now names another collection, as when a sharee
+// who lost the share makes a calendar of their own at the same URI, is not
+// sent to and is deleted. The path's read check alone passed it, and the
+// sharee kept being told of the owner's calendar (review-2026-12 A5).
+func TestSubscriptionToAReplacedCollectionIsDropped(t *testing.T) {
+	db := openScratchDB(t, "calserver_push_replaced")
+	store := &Store{DB: db}
+	key := subscribeTo(t, &storage.CalDAV{DB: db}, store, "principals/alice", "cal", 1, "https://push.example/")
+	sender := &failingSender{status: 201}
+	w := &Worker{cfg: Config{TopicSecret: "s"}, store: store, sender: sender,
+		checker: okChecker{}, log: slog.Default(),
+		collectionAt: func(context.Context, string) (string, string, bool) { return "calendar", "999999", true }}
+	w.dispatch(context.Background(), key)
+	if n := sender.count(); n != 0 {
+		t.Errorf("%d notifications sent for a collection the path no longer names", n)
+	}
+	if subs, _ := store.AllLive(); len(subs) != 0 {
+		t.Errorf("%d subscriptions left", len(subs))
+	}
+
+	// One whose path names its collection still is sent to.
+	key = subscribeTo(t, &storage.CalDAV{DB: db}, store, "principals/alice", "cal2", 1, "https://push.example/b")
+	_, id, _ := strings.Cut(key, ":")
+	w.collectionAt = func(context.Context, string) (string, string, bool) { return "calendar", id, true }
+	w.dispatch(context.Background(), key)
+	if n := sender.count(); n != 1 {
+		t.Errorf("%d notifications for an unchanged collection, want 1", n)
 	}
 }
