@@ -349,7 +349,7 @@ func addressKey(host string) string {
 // Check implements Backend.
 func (l *Limiter) Check(r *http.Request) (string, error) {
 	user, presented := attemptedLogin(r)
-	var addrKey, userKey, pair, pairKey, masterKey string
+	var addrKey, userKey, pair, pairKey, masterKey, masterPair string
 	if presented {
 		if a, ok := ClientAddress(r); ok {
 			addrKey = a
@@ -377,12 +377,20 @@ func (l *Limiter) Check(r *http.Request) (string, error) {
 				pairKey = pair
 			}
 		}
-		masterKey = masterThrottleKey(userKey)
 		gate := l.ByUser.RetryAfter(userKey)
 		if pairKey != "" {
 			gate = l.ByPair.RetryAfter(pairKey)
-		} else if masterKey != "" {
-			gate = max(gate, l.ByUser.RetryAfter(masterKey))
+		}
+		// A master login also waits on its credential's bucket, unless the
+		// credential logged in from this address lately (any mailbox behind
+		// it): support staff keep working while it is being sprayed.
+		if masterKey = masterThrottleKey(userKey); masterKey != "" {
+			if addrKey != "" {
+				masterPair = masterKey + "\x00" + addrKey
+			}
+			if !l.isTrusted(masterPair) {
+				gate = max(gate, l.ByUser.RetryAfter(masterKey))
+			}
 		}
 		if gate > wait {
 			wait = gate
@@ -396,6 +404,7 @@ func (l *Limiter) Check(r *http.Request) (string, error) {
 		principal, err := b.Check(r)
 		if err == nil {
 			l.trust(pair)
+			l.trust(masterPair)
 			return principal, nil
 		}
 		errs = append(errs, err)

@@ -398,3 +398,22 @@ func TestLimiterThrottlesMasterLoginsOnTheMasterPart(t *testing.T) {
 		t.Errorf("the mailbox's own login: %d, want 200", code)
 	}
 }
+
+// A master credential that logged in from an address lately keeps working
+// there for any mailbox while it is being sprayed from elsewhere; a loopback
+// caller with no address is gated like everyone else.
+func TestLimiterMasterLoginTrustAndLoopback(t *testing.T) {
+	p, _ := newLimitedPlugin()
+	if code, _ := attempt(t, p, "alice@example.org@support", "right", "192.0.2.10:1", ""); code != 200 {
+		t.Fatalf("first master login: %d", code)
+	}
+	for i := range 20 {
+		attempt(t, p, fmt.Sprintf("user%d@example.org@support", i), "wrong", fmt.Sprintf("198.51.100.%d:1", i), "")
+	}
+	if code, _ := attempt(t, p, "bob@example.org@support", "right", "192.0.2.10:1", ""); code != 200 {
+		t.Errorf("another mailbox from the staff's address: %d, want 200", code)
+	}
+	if code, _ := attempt(t, p, "carol@example.org@support", "right", "127.0.0.1:1", ""); code != http.StatusTooManyRequests {
+		t.Errorf("a loopback master login while the credential is sprayed: %d, want 429", code)
+	}
+}
