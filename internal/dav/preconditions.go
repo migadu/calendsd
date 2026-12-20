@@ -268,16 +268,30 @@ func (s *Server) checkIfConditions(r *http.Request, path string) error {
 		tv.ValidateTokens(r.Context(), conditions)
 	}
 
+	// Each URI's ETag is read once, however many clauses name it
+	// (review-2026-12 D3).
+	etags := map[string]string{}
+	etagOf := func(uri string) string {
+		etag, known := etags[uri]
+		if !known {
+			if node, err := s.Tree.NodeForPath(r.Context(), uri); err == nil {
+				if file, isFile := node.(File); isFile {
+					etag = file.ETag()
+				}
+			}
+			etags[uri] = etag
+		}
+		return etag
+	}
+
 nextCondition:
 	for _, cond := range conditions {
 		for _, token := range cond.Tokens {
 			tokenValid := token.Valid || token.Token == ""
 			etagValid := token.ETag == ""
 			if token.ETag != "" && tokenValid {
-				if node, err := s.Tree.NodeForPath(r.Context(), cond.URI); err == nil {
-					if file, isFile := node.(File); isFile && file.ETag() == token.ETag {
-						etagValid = true
-					}
+				if etag := etagOf(cond.URI); etag != "" && etag == token.ETag {
+					etagValid = true
 				}
 			}
 			if (tokenValid && etagValid) != token.Negate {
