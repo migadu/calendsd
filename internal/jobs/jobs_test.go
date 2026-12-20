@@ -568,3 +568,42 @@ func TestUnhandledJobsAreDiscardedLate(t *testing.T) {
 		t.Errorf("after 7 hours: %v, %v; want gone_worker's job only", dropped, err)
 	}
 }
+
+// The same revision enqueued again takes the later body but keeps the
+// pending job's retry accounting: re-PUTting an unchanged event must not
+// keep a failing send from its backoff (review of review-2026-12 S5).
+func TestSameRevisionKeepsRetryAccounting(t *testing.T) {
+	db := openScratchDB(t, "calserver_jobs_same_rev_retries")
+	q := newTestQueue(t, db)
+	ctx := context.Background()
+	enq := func(seq, outcome string) {
+		args := imipArgs("ur", "mailto:o@x.test", "REQUEST", seq, "20270111T100000Z")
+		args["outcome"] = outcome
+		if err := q.Enqueue(ctx, "imip_send", args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enq("1", "first")
+	id := lastJobID(t, db)
+	later := time.Now().Add(time.Hour)
+	if _, err := db.Exec(`UPDATE jobs SET attempt = 3, scheduled_at = $2 WHERE id = $1`, id, later); err != nil {
+		t.Fatal(err)
+	}
+	enq("1", "again")
+	var attempt int
+	var due time.Time
+	var outcome string
+	if err := db.QueryRow(`SELECT attempt, scheduled_at, args->>'outcome' FROM jobs WHERE id = $1`, id).Scan(&attempt, &due, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if attempt != 3 || due.Before(later.Add(-time.Second)) || outcome != "again" {
+		t.Errorf("after the same revision again: attempt %d, due %v, body %q; want 3, %v, again", attempt, due, outcome, later)
+	}
+	enq("2", "newer")
+	if err := db.QueryRow(`SELECT attempt, args->>'outcome' FROM jobs WHERE id = $1`, id).Scan(&attempt, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if attempt != 0 || outcome != "newer" {
+		t.Errorf("after a newer revision: attempt %d, body %q; want 0, newer", attempt, outcome)
+	}
+}

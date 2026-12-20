@@ -61,12 +61,17 @@ DO UPDATE SET
     enc_nonce      = EXCLUDED.enc_nonce,
     key_id         = EXCLUDED.key_id,
     max_attempts   = EXCLUDED.max_attempts,
-    attempt        = 0,
-    scheduled_at   = EXCLUDED.scheduled_at,
+    -- A newer revision starts its retries afresh. The same revision again
+    -- (equal SEQUENCE and DTSTAMP, later only by enqueued) takes the later
+    -- body but keeps the retry accounting, so a client re-PUTting an
+    -- unchanged event cannot keep a failing send from its backoff and its
+    -- max_attempts.
+    attempt        = CASE WHEN `+newerRevision+` THEN 0 ELSE jobs.attempt END,
+    scheduled_at   = CASE WHEN `+newerRevision+` THEN EXCLUDED.scheduled_at ELSE jobs.scheduled_at END,
     -- Restart the credential TTL clock: the supersede wrote a fresh credential,
     -- so its purge window runs from now, not from the original insert.
     inserted_at    = now(),
-    last_error     = NULL
+    last_error     = CASE WHEN `+newerRevision+` THEN NULL ELSE jobs.last_error END
 WHERE `+revisionOf("EXCLUDED")+` > `+revisionOf("jobs"),
 		queue, worker, []byte(args), maxAttempts, scheduledAt, ct, nonce, keyID)
 	return err
@@ -82,6 +87,12 @@ WHERE `+revisionOf("EXCLUDED")+` > `+revisionOf("jobs"),
 func revisionOf(row string) string {
 	return "(COALESCE((" + row + ".args->>'sequence')::bigint, 0), COALESCE(" + row + ".args->>'dtstamp', ''), COALESCE(" + row + ".args->>'enqueued', ''))"
 }
+
+// newerRevision compares an upsert's incoming row with the pending one by
+// (SEQUENCE, DTSTAMP) alone: true for a newer revision, false for the same
+// one enqueued again.
+var newerRevision = "(COALESCE((EXCLUDED.args->>'sequence')::bigint, 0), COALESCE(EXCLUDED.args->>'dtstamp', '')) > " +
+	"(COALESCE((jobs.args->>'sequence')::bigint, 0), COALESCE(jobs.args->>'dtstamp', ''))"
 
 // enqueuedStamp is the database clock as a string that sorts as it ticks,
 // to the microsecond.
