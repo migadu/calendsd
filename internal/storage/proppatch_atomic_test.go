@@ -25,7 +25,7 @@ func TestPropPatchIsAllOrNothing(t *testing.T) {
 	patch := func(deadValue string) int {
 		body := `<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:x="urn:x"><d:set><d:prop>` +
 			`<d:displayname>Renamed</d:displayname><x:note>` + deadValue + `</x:note></d:prop></d:set></d:propertyupdate>`
-		w := davAs(t, db, quota.Limits{}, "principals/admin", "PROPPATCH", "/calendars/admin/work/", body,
+		w := davAs(t, db, quota.Limits{MaxDeadPropertyBytes: 64 << 10}, "principals/admin", "PROPPATCH", "/calendars/admin/work/", body,
 			"Content-Type", "application/xml")
 		lastBody = w.Body.String()
 		return w.Code
@@ -78,7 +78,7 @@ func TestInboxPropPatchIsAllOrNothing(t *testing.T) {
 	body := `<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:x="urn:x"><d:set><d:prop>` +
 		`<c:calendar-availability>` + avail + `</c:calendar-availability><x:note>` + strings.Repeat("v", 70<<10) + `</x:note>` +
 		`</d:prop></d:set></d:propertyupdate>`
-	w := davAs(t, db, quota.Limits{}, "principals/admin", "PROPPATCH", "/calendars/admin/inbox/", body, "Content-Type", "application/xml")
+	w := davAs(t, db, quota.Limits{MaxDeadPropertyBytes: 64 << 10}, "principals/admin", "PROPPATCH", "/calendars/admin/inbox/", body, "Content-Type", "application/xml")
 	if w.Code != http.StatusMultiStatus {
 		t.Fatalf("PROPPATCH = %d: %s", w.Code, w.Body.String())
 	}

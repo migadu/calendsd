@@ -67,12 +67,14 @@ max_inbox_items = 0
 	m, err = resolveArgs(t, "[limits]\nmax_user_bytes = 1000\nmax_calendars = 7\nmax_contact_bytes = 5000\n",
 		"-max-user-bytes", "2000", "-max-calendars", "0", "-max-collection-objects", "9",
 		"-max-event-bytes", "3", "-max-address-books", "4", "-max-inbox-items", "5",
-		"-max-contact-suggestions", "6")
+		"-max-contact-suggestions", "6", "-max-dead-properties", "7", "-max-dead-property-bytes", "8",
+		"-max-export-objects", "10", "-max-export-bytes", "11")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want = quota.Limits{MaxUserBytes: 2000, MaxEventBytes: 3, MaxContactBytes: 5000, MaxCalendars: 0,
-		MaxAddressBooks: 4, MaxCollectionObjects: 9, MaxInboxItems: 5, MaxContactSuggestions: 6}
+		MaxAddressBooks: 4, MaxCollectionObjects: 9, MaxInboxItems: 5, MaxContactSuggestions: 6,
+		MaxDeadProperties: 7, MaxDeadPropertyBytes: 8, MaxExportObjects: 10, MaxExportBytes: 11}
 	if *m.Server.Limits != want {
 		t.Errorf("limits with flags = %+v, want %+v", *m.Server.Limits, want)
 	}
@@ -86,7 +88,8 @@ max_inbox_items = 0
 
 	// Negative values are refused, naming the setting, from either source.
 	for _, key := range []string{"max_user_bytes", "max_event_bytes", "max_contact_bytes", "max_calendars",
-		"max_address_books", "max_collection_objects", "max_inbox_items", "max_contact_suggestions"} {
+		"max_address_books", "max_collection_objects", "max_inbox_items", "max_contact_suggestions",
+		"max_dead_properties", "max_dead_property_bytes", "max_export_objects", "max_export_bytes"} {
 		if _, err := resolveArgs(t, "[limits]\n"+key+" = -1\n"); err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("%s = -1 in the file: err = %v, want a config error naming it", key, err)
 		}
@@ -118,6 +121,8 @@ func TestSampleConfigLimitsAreTheDefaults(t *testing.T) {
 		"max_contact_bytes": cfg.Limits.MaxContactBytes, "max_calendars": cfg.Limits.MaxCalendars,
 		"max_address_books": cfg.Limits.MaxAddressBooks, "max_collection_objects": cfg.Limits.MaxCollectionObjects,
 		"max_inbox_items": cfg.Limits.MaxInboxItems, "max_contact_suggestions": cfg.Limits.MaxContactSuggestions,
+		"max_dead_properties": cfg.Limits.MaxDeadProperties, "max_dead_property_bytes": cfg.Limits.MaxDeadPropertyBytes,
+		"max_export_objects": cfg.Limits.MaxExportObjects, "max_export_bytes": cfg.Limits.MaxExportBytes,
 	} {
 		if v == nil {
 			t.Errorf("config.toml.example does not set [limits] %s", name)

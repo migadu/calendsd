@@ -28,6 +28,10 @@ const (
 // table, limited to the value types 1 (string) and 2 (XML).
 type PropertyStorage struct {
 	DB *sql.DB
+	// MaxProps and MaxBytes bound one resource's dead properties ([limits]
+	// max_dead_properties, max_dead_property_bytes); zero leaves that
+	// bound off.
+	MaxProps, MaxBytes int
 }
 
 var _ dav.PropStorageBackend = (*PropertyStorage)(nil)
@@ -99,13 +103,10 @@ func storedProp(name string, value []byte, valuetype int64) (dav.StoredProp, boo
 }
 
 // Dead properties are not charged to the quota, so what one resource may
-// hold is capped: a number of properties and their bytes, name and value
-// (review-2026-12 P1). Clients store a handful of short values (a colour, an
-// order, calweb's preferences); the caps are far above that.
-const (
-	maxDeadProps     = 100
-	maxDeadPropBytes = 64 << 10
-)
+// hold is capped (PropertyStorage.MaxProps, MaxBytes): a number of
+// properties and their bytes, name and value (review-2026-12 P1). Clients
+// store a handful of short values (a colour, an order, calweb's
+// preferences); the default caps are far above that.
 
 // errDeadPropsFull refuses a PROPPATCH that would take a resource past the
 // dead-property caps.
@@ -167,7 +168,8 @@ ON CONFLICT (path, name) DO UPDATE SET valuetype = $3, value = $4`,
 			if err != nil {
 				return err
 			}
-			if (count > maxDeadProps && count > countBefore) || (size > maxDeadPropBytes && size > sizeBefore) {
+			if (p.MaxProps > 0 && count > int64(p.MaxProps) && count > countBefore) ||
+				(p.MaxBytes > 0 && size > int64(p.MaxBytes) && size > sizeBefore) {
 				return errDeadPropsFull
 			}
 			return nil

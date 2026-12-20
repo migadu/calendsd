@@ -206,6 +206,10 @@ type Config struct {
 		MaxCollectionObjects  *int
 		MaxInboxItems         *int
 		MaxContactSuggestions *int
+		MaxDeadProperties     *int
+		MaxDeadPropertyBytes  *int
+		MaxExportObjects      *int
+		MaxExportBytes        *int
 	}
 	// Push holds WebDAV-Push settings (docs/design/PUSH-PLAN.md). Off by default; when
 	// Enabled, the VAPID keys and TopicSecret must be set or the server fails
@@ -256,6 +260,10 @@ func (c *Config) FileLimits() quota.Limits {
 	set(&l.MaxCollectionObjects, c.Limits.MaxCollectionObjects)
 	set(&l.MaxInboxItems, c.Limits.MaxInboxItems)
 	set(&l.MaxContactSuggestions, c.Limits.MaxContactSuggestions)
+	set(&l.MaxDeadProperties, c.Limits.MaxDeadProperties)
+	set(&l.MaxDeadPropertyBytes, c.Limits.MaxDeadPropertyBytes)
+	set(&l.MaxExportObjects, c.Limits.MaxExportObjects)
+	set(&l.MaxExportBytes, c.Limits.MaxExportBytes)
 	return l
 }
 
@@ -424,6 +432,10 @@ func Load(path string) (*Config, error) {
 	cfg.Limits.MaxCollectionObjects = optInteger("limits.max_collection_objects")
 	cfg.Limits.MaxInboxItems = optInteger("limits.max_inbox_items")
 	cfg.Limits.MaxContactSuggestions = optInteger("limits.max_contact_suggestions")
+	cfg.Limits.MaxDeadProperties = optInteger("limits.max_dead_properties")
+	cfg.Limits.MaxDeadPropertyBytes = optInteger("limits.max_dead_property_bytes")
+	cfg.Limits.MaxExportObjects = optInteger("limits.max_export_objects")
+	cfg.Limits.MaxExportBytes = optInteger("limits.max_export_bytes")
 	cfg.Push.Enabled = boolean("push.enabled")
 	cfg.Push.VAPIDSubject = str("push.vapid_subject")
 	cfg.Push.VAPIDPublicKey = str("push.vapid_public_key")

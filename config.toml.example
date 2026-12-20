@@ -335,6 +335,14 @@ max_contact_suggestions = 20000
                             # (the webmail's autocomplete). Past it the least
                             # recently used go, addresses imported and never
                             # used here first.
+max_dead_properties = 100   # Dead properties (PROPPATCH) one calendar,
+                            # address book or object may hold. They are not
+                            # counted in max_user_bytes.
+max_dead_property_bytes = 65536
+                            # Their bytes, names and values together.
+max_export_objects = 50000  # Objects one calendar export may merge.
+max_export_bytes = 16777216 # What an expanded export (expand=1) may build in
+                            # memory, in bytes.
 
 
 # WEBDAV-PUSH

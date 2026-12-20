@@ -29,6 +29,11 @@ type Plugin struct {
 	// §5). Off by default, storing such bodies as sent;
 	// the calendsd composition turns it on.
 	AddVTimezones bool
+	// MaxExportObjects and MaxExportBytes bound one calendar export ([limits]
+	// max_export_objects, max_export_bytes); zero means the defaults
+	// (50,000 objects, 16 MiB).
+	MaxExportObjects int
+	MaxExportBytes   int
 	// MaxAttendees caps the distinct ATTENDEEs an object may carry on PUT
 	// (403 max-attendees-per-instance); zero means DefaultMaxAttendees. The
 	// scheduling plugin applies the same cap as a backstop (audit 4.4).

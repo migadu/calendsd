@@ -131,6 +131,10 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 	maxAddressBooks := flag.Int("max-address-books", defaults.MaxAddressBooks, "address books one user may own (0: no limit); overrides [limits].max_address_books")
 	maxCollectionObjects := flag.Int("max-collection-objects", defaults.MaxCollectionObjects, "objects one calendar or address book may hold (0: no limit); overrides [limits].max_collection_objects")
 	maxInboxItems := flag.Int("max-inbox-items", defaults.MaxInboxItems, "items kept in a user's scheduling inbox, the oldest dropped past it (0: no limit); overrides [limits].max_inbox_items")
+	maxDeadProperties := flag.Int("max-dead-properties", defaults.MaxDeadProperties, "dead properties one resource may hold (0: no limit); overrides [limits].max_dead_properties")
+	maxDeadPropertyBytes := flag.Int("max-dead-property-bytes", defaults.MaxDeadPropertyBytes, "bytes of dead properties one resource may hold, names and values (0: no limit); overrides [limits].max_dead_property_bytes")
+	maxExportObjects := flag.Int("max-export-objects", defaults.MaxExportObjects, "objects one calendar export may merge (0: no limit); overrides [limits].max_export_objects")
+	maxExportBytes := flag.Int("max-export-bytes", defaults.MaxExportBytes, "bytes an expanded calendar export may build (0: no limit); overrides [limits].max_export_bytes")
 	maxContactSuggestions := flag.Int("max-contact-suggestions", defaults.MaxContactSuggestions, "addresses a user's contact suggestions keep, the least recently used dropped past it (0: no limit); overrides [limits].max_contact_suggestions")
 	logLevel := flag.String("log-level", "", "log verbosity: debug, info, warn, or error (default info). Overrides [logging].level; when neither is set, $CALSERVER_LOG_LEVEL applies")
 
@@ -234,6 +238,10 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 			MaxCollectionObjects:  int(limit("max-collection-objects", int64(*maxCollectionObjects), fl.MaxCollectionObjects)),
 			MaxInboxItems:         int(limit("max-inbox-items", int64(*maxInboxItems), fl.MaxInboxItems)),
 			MaxContactSuggestions: int(limit("max-contact-suggestions", int64(*maxContactSuggestions), fl.MaxContactSuggestions)),
+			MaxDeadProperties:     int(limit("max-dead-properties", int64(*maxDeadProperties), fl.MaxDeadProperties)),
+			MaxDeadPropertyBytes:  int(limit("max-dead-property-bytes", int64(*maxDeadPropertyBytes), fl.MaxDeadPropertyBytes)),
+			MaxExportObjects:      int(limit("max-export-objects", int64(*maxExportObjects), fl.MaxExportObjects)),
+			MaxExportBytes:        int(limit("max-export-bytes", int64(*maxExportBytes), fl.MaxExportBytes)),
 		}
 
 		m.Server = server.Config{

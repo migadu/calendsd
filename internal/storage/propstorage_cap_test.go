@@ -16,7 +16,7 @@ import (
 // of any size (review-2026-12 P1).
 func TestDeadPropertiesAreCapped(t *testing.T) {
 	db := storagetest.NewDB(t, "calserver_b_propstorage_cap")
-	store := &storage.PropertyStorage{DB: db}
+	store := &storage.PropertyStorage{DB: db, MaxProps: 100, MaxBytes: 64 << 10}
 	const path = "calendars/a/x"
 	patch := func(values map[xml.Name]any) (map[xml.Name]int, bool) {
 		pp := dav.NewPropPatch(values)

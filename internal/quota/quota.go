@@ -47,6 +47,14 @@ type Limits struct {
 	// suggestions (the webmail's autocomplete) keep; past it the least
 	// recently used go.
 	MaxContactSuggestions int
+	// MaxDeadProperties and MaxDeadPropertyBytes bound the dead properties
+	// one resource holds (PROPPATCH), which are outside MaxUserBytes.
+	MaxDeadProperties    int
+	MaxDeadPropertyBytes int
+	// MaxExportObjects and MaxExportBytes bound one calendar export: the
+	// objects it merges, and what an expanded export may build in memory.
+	MaxExportObjects int
+	MaxExportBytes   int
 }
 
 // The defaults, from what the largest real accounts hold: every limit is
@@ -62,6 +70,10 @@ const (
 	// Above the largest imported suggestion tables in production (15,000
 	// rows, nearly all seeded from the old webmail); about 100 bytes a row.
 	DefaultMaxContactSuggestions = 20000
+	DefaultMaxDeadProperties     = 100
+	DefaultMaxDeadPropertyBytes  = 64 << 10
+	DefaultMaxExportObjects      = 50000
+	DefaultMaxExportBytes        = 16 << 20
 )
 
 // DefaultLimits returns the limits a server applies when none are
@@ -76,6 +88,10 @@ func DefaultLimits() Limits {
 		MaxCollectionObjects:  DefaultMaxCollectionObjects,
 		MaxInboxItems:         DefaultMaxInboxItems,
 		MaxContactSuggestions: DefaultMaxContactSuggestions,
+		MaxDeadProperties:     DefaultMaxDeadProperties,
+		MaxDeadPropertyBytes:  DefaultMaxDeadPropertyBytes,
+		MaxExportObjects:      DefaultMaxExportObjects,
+		MaxExportBytes:        DefaultMaxExportBytes,
 	}
 }
 
@@ -94,6 +110,10 @@ func (l Limits) Validate() error {
 		{"max_collection_objects", int64(l.MaxCollectionObjects)},
 		{"max_inbox_items", int64(l.MaxInboxItems)},
 		{"max_contact_suggestions", int64(l.MaxContactSuggestions)},
+		{"max_dead_properties", int64(l.MaxDeadProperties)},
+		{"max_dead_property_bytes", int64(l.MaxDeadPropertyBytes)},
+		{"max_export_objects", int64(l.MaxExportObjects)},
+		{"max_export_bytes", int64(l.MaxExportBytes)},
 	} {
 		if f.value < 0 {
 			return fmt.Errorf("[limits] %s must not be negative (0 means no limit), got %d", f.name, f.value)
@@ -104,9 +124,10 @@ func (l Limits) Validate() error {
 
 // String renders the limits on one line, for the configuration echo.
 func (l Limits) String() string {
-	return fmt.Sprintf("user=%d,event=%d,contact=%d,calendars=%d,addressbooks=%d,objects=%d,inbox=%d,suggestions=%d",
+	return fmt.Sprintf("user=%d,event=%d,contact=%d,calendars=%d,addressbooks=%d,objects=%d,inbox=%d,suggestions=%d,deadprops=%d,deadpropbytes=%d,exportobjects=%d,exportbytes=%d",
 		l.MaxUserBytes, l.MaxEventBytes, l.MaxContactBytes, l.MaxCalendars, l.MaxAddressBooks,
-		l.MaxCollectionObjects, l.MaxInboxItems, l.MaxContactSuggestions)
+		l.MaxCollectionObjects, l.MaxInboxItems, l.MaxContactSuggestions,
+		l.MaxDeadProperties, l.MaxDeadPropertyBytes, l.MaxExportObjects, l.MaxExportBytes)
 }
 
 // ObjectTooLarge reports whether a body of size bytes is over the per-object

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -435,6 +436,7 @@ func NewLoggedIn(db *sql.DB, cfg Config, principal string) *dav.Server {
 // backend it wired (nil under authOverride), for the contacts API to share.
 // enforcer holds every write path composed here to the storage limits.
 func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.Enforcer) (*dav.Server, auth.Backend) {
+	lim := cfg.StorageLimits()
 	if cfg.Realm == "" {
 		cfg.Realm = DefaultRealm
 	}
@@ -560,7 +562,9 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 	srv.AddPlugin(aclPlugin)
 	// AddVTimezones: bare IANA TZIDs (calweb writes them) get the VTIMEZONE
 	// RFC 5545 requires.
-	srv.AddPlugin(&caldav.Plugin{AddVTimezones: true, MaxAttendees: cfg.MaxAttendees, Quota: enforcer})
+	srv.AddPlugin(&caldav.Plugin{AddVTimezones: true, MaxAttendees: cfg.MaxAttendees, Quota: enforcer,
+		// [limits]: 0 is no limit, where the plugin's zero is its default.
+		MaxExportObjects: orUnbounded(lim.MaxExportObjects), MaxExportBytes: orUnbounded(lim.MaxExportBytes)})
 	// WebDAV-Push (docs/design/PUSH-PLAN.md). Registered here on purpose: after the ACL
 	// plugin (so its PropFind values honor the read-deny latch) and after
 	// caldav.Plugin, but before SharingPlugin (so a collection POST reaches it
@@ -645,11 +649,11 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 		srv.AddPlugin(imip)
 	}
 	srv.AddPlugin(&dav.SyncPlugin{})
-	srv.AddPlugin(&dav.PropertyStoragePlugin{Backend: &storage.PropertyStorage{DB: db}})
+	srv.AddPlugin(&dav.PropertyStoragePlugin{Backend: &storage.PropertyStorage{DB: db, MaxProps: lim.MaxDeadProperties, MaxBytes: lim.MaxDeadPropertyBytes}})
 	if cfg.PerUserProps {
 		// After property-storage: its late reads override global values.
 		srv.AddPlugin(&dav.PerUserPropsPlugin{
-			Backend: &storage.PropertyStorage{DB: db},
+			Backend: &storage.PropertyStorage{DB: db, MaxProps: lim.MaxDeadProperties, MaxBytes: lim.MaxDeadPropertyBytes},
 			// Calendar Server's per-user set: personal presentation props.
 			Names: []xml.Name{
 				{Space: "http://apple.com/ns/ical/", Local: "calendar-color"},
@@ -677,4 +681,13 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 		panic(fmt.Sprintf("server: no ACL privilege checker registered: %v", err))
 	}
 	return srv, backend
+}
+
+// orUnbounded maps a [limits] value, where 0 is no limit, onto a setting
+// whose zero means its built-in default.
+func orUnbounded(n int) int {
+	if n == 0 {
+		return math.MaxInt
+	}
+	return n
 }

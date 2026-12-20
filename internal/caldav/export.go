@@ -89,7 +89,7 @@ func (p *Plugin) handleExport(w http.ResponseWriter, r *http.Request) (bool, err
 		return true, err
 	}
 	if expand {
-		merged, err = ical.ExpandWithin(merged, start, end, p.calendarTimeZone(r.Context(), path), maxExportExpandedBytes,
+		merged, err = ical.ExpandWithin(merged, start, end, p.calendarTimeZone(r.Context(), path), p.maxExportExpandedBytes(),
 			func(size int) error { return meter.Add(int64(size)) })
 		if errors.Is(err, ical.ErrExpansionTooLarge) {
 			return true, errCalendarDataTooLarge()
@@ -145,7 +145,23 @@ func negotiateExportFormat(accept string) string {
 // memory/CPU DoS on an unauthenticated-size GET. Beyond this, the client must
 // narrow with start=/end=. The bytes are bounded separately, by
 // maxCalendarDataBytes.
-const maxExportObjects = 50000
+const defaultMaxExportObjects = 50000
+
+// maxExportObjects is Plugin.MaxExportObjects, or its default.
+func (p *Plugin) maxExportObjects() int {
+	if p.MaxExportObjects > 0 {
+		return p.MaxExportObjects
+	}
+	return defaultMaxExportObjects
+}
+
+// maxExportExpandedBytes is Plugin.MaxExportBytes, or its default.
+func (p *Plugin) maxExportExpandedBytes() int {
+	if p.MaxExportBytes > 0 {
+		return p.MaxExportBytes
+	}
+	return defaultMaxExportExpandedBytes
+}
 
 // exportLoadBytes and exportLoadObjects bound one batch of payloads an
 // export reads from the backend: it stops at whichever is reached first (a
@@ -155,18 +171,18 @@ const (
 	exportLoadObjects = 500
 )
 
-// errTooManyToExport refuses an export over maxExportObjects.
-func errTooManyToExport() error {
+// errTooManyToExport refuses an export over limit objects.
+func errTooManyToExport(limit int) error {
 	return dav.ErrForbidden(
 		"This calendar has too many objects to export at once (limit %d); narrow the export with start= and end= parameters.",
-		maxExportObjects)
+		limit)
 }
 
 // maxExportExpandedBytes bounds the instances an export with expand=1 may
 // produce. An export has no cap on its time window (see handleExport), so
 // this is what limits it; it is smaller than a report's bound because
 // nothing else holds an export's window down.
-const maxExportExpandedBytes = 16 << 20
+const defaultMaxExportExpandedBytes = 16 << 20
 
 // exportBlobs collects the calendar objects to merge, filtered when
 // start/end/componentType are given.
@@ -190,8 +206,8 @@ func (p *Plugin) exportBlobs(ctx context.Context, calNode *Calendar, path string
 	}
 	exportAll := start.IsZero() && end.IsZero() && componentType == ""
 	if exportAll {
-		if len(listed) > maxExportObjects {
-			return nil, errTooManyToExport()
+		if len(listed) > p.maxExportObjects() {
+			return nil, errTooManyToExport(p.maxExportObjects())
 		}
 		// The stored sizes say whether everything can fit. A read-only view
 		// serves redacted, smaller objects, so there the answer waits for
@@ -226,8 +242,8 @@ func (p *Plugin) exportBlobs(ctx context.Context, calNode *Calendar, path string
 		// Serve each object as this view sees it, so a read-only sharee's
 		// export is redacted like their GET.
 		data := (&CalendarObject{calendar: calNode.Info, obj: obj}).viewData()
-		if len(out) >= maxExportObjects {
-			return errTooManyToExport()
+		if len(out) >= p.maxExportObjects() {
+			return errTooManyToExport(p.maxExportObjects())
 		}
 		if !exportAll {
 			cal, err := ical.DecodeStored(data)
