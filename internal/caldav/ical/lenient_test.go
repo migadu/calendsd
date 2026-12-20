@@ -50,3 +50,29 @@ func TestValuelessParametersAreRead(t *testing.T) {
 		t.Error("the repair did not give RSVP an empty value")
 	}
 }
+
+// A client that wrote several attendees into one ATTENDEE line, each
+// "ATTENDEE;…" inside the previous one's parameters, made go-ical panic
+// (the line ends inside the parameters): 8 production objects. They are
+// read now, the broken line as best it goes.
+func TestMergedAttendeeLinesAreRead(t *testing.T) {
+	for name, line := range map[string]string{
+		"no value at all": "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Andrea\r\n   Sasse;ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=lvsass\r\n e@example.com;ATTENDEE;CUTYPE=INDIVIDUAL",
+		"value at the end": "ATTENDEE;CUTYPE=INDIVIDUAL;CN=Andrea\r\n   Sasse;ATTENDEE;CUTYPE=INDIVIDUAL;CN=lv:mailto:lv@example.com",
+	} {
+		data := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VEVENT\r\nUID:m\r\n" +
+			"DTSTAMP:20270101T000000Z\r\nDTSTART:20270111T100000Z\r\nDTEND:20270111T110000Z\r\n" +
+			line + "\r\nSUMMARY:Merged\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+		cal, err := DecodeStored(data)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := cal.Children[0].Props.Get("SUMMARY").Value; got != "Merged" {
+			t.Errorf("%s: SUMMARY = %q", name, got)
+		}
+		if _, err := Denormalize(data); err != nil {
+			t.Errorf("%s: Denormalize: %v", name, err)
+		}
+	}
+}

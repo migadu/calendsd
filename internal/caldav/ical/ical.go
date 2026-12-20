@@ -58,14 +58,33 @@ func DecodeStored(data []byte) (cal *goical.Calendar, err error) {
 // empty value (repairValuelessParams), as sabre/vobject reads them: 1026
 // production objects stored through sabre did not parse otherwise, and
 // clients that sent them to sabre would be refused now.
+//
+// A line that ends inside its parameters makes go-ical panic rather than
+// fail; that is retried the same way. 8 production objects from one client,
+// which wrote several attendees into one ATTENDEE line ("…;CN=Andrea
+// Sasse;ATTENDEE;CUTYPE=…"), did not parse for it.
 func decodeLenient(data []byte) (*goical.Calendar, error) {
-	cal, err := goical.NewDecoder(bytes.NewReader(data)).Decode()
-	if err != nil && strings.Contains(err.Error(), errMissingEqualSign) {
-		if repaired, err2 := goical.NewDecoder(bytes.NewReader(repairValuelessParams(data))).Decode(); err2 == nil {
+	cal, err := decodeRecovering(data)
+	if err != nil && (strings.Contains(err.Error(), errMissingEqualSign) || errors.Is(err, errDecodePanic)) {
+		if repaired, err2 := decodeRecovering(repairValuelessParams(data)); err2 == nil {
 			return repaired, nil
 		}
 	}
 	return cal, err
+}
+
+// errDecodePanic marks a decode that go-ical gave up on with a panic.
+var errDecodePanic = errors.New("malformed iCalendar")
+
+// decodeRecovering is go-ical's Decode with a panic turned into an error
+// wrapping errDecodePanic.
+func decodeRecovering(data []byte) (cal *goical.Calendar, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			cal, err = nil, fmt.Errorf("%w: %v", errDecodePanic, r)
+		}
+	}()
+	return goical.NewDecoder(bytes.NewReader(data)).Decode()
 }
 
 // maxParamValueCost bounds the sum of the squared lengths of the parameter

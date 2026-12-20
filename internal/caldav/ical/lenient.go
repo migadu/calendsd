@@ -12,7 +12,8 @@ import (
 const errMissingEqualSign = "malformed param: missing equal sign"
 
 // repairValuelessParams gives every parameter without "=" an empty value,
-// the way sabre/vobject reads it, so go-ical can decode the object. Lines
+// the way sabre/vobject reads it, and a property whose line ends inside its
+// parameters an empty value, so go-ical can decode the object. Lines
 // are unfolded and written back unfolded, with CRLF; everything else on a
 // line, quoted parameter values and the property value included, is left
 // as it is. Only the decoder sees the result: stored data is not changed.
@@ -68,6 +69,11 @@ func repairLine(line string) string {
 		if !hasEq && i > start {
 			b.WriteByte('=')
 		}
+	}
+	if i >= len(line) {
+		// The line ended inside its parameters, with no ":" and value:
+		// go-ical runs off its end and panics. Give it an empty value.
+		b.WriteByte(':')
 	}
 	b.WriteString(line[i:])
 	return b.String()
