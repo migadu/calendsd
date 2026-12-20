@@ -130,7 +130,7 @@ export function taskDialog(t) {
     <h2>Edit task</h2>
     <div class="grid">
       <label class="full">Title<input id="tk-title" type="text" value="${t.summary}"></label>
-      <label>Due<input id="tk-edit-due" type="date" value="${t.due?.allDay ? localDate(t.due.date) : ''}"></label>
+      <label>Due<input id="tk-edit-due" type="date" value="${t.due ? localDate(t.due.date) : ''}"></label>
       <label class="full" id="tk-remind-field">Reminders<span class="hint" id="tk-remind-hint" hidden>Reminders fire relative to the due date — set a due date for them to work.</span></label>
       <label class="full">Notes<textarea id="tk-notes" rows="3">${t.notes}</textarea></label>
     </div>
