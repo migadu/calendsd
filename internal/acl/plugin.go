@@ -270,6 +270,13 @@ type principalPropertySearchXML struct {
 	} `xml:"prop"`
 }
 
+// SearchTerm is one term of a principal-property-search: a substring
+// (Match) of one property's value.
+type SearchTerm struct {
+	Name  xml.Name
+	Match string
+}
+
 // principalPropertySearchReport implements {DAV:}principal-property-search:
 // the attendee/contact directory search clients use (RFC 3744 §9.4).
 func (p *Plugin) principalPropertySearchReport(body []byte, path string, w http.ResponseWriter, r *http.Request) error {
@@ -284,14 +291,16 @@ func (p *Plugin) principalPropertySearchReport(body []byte, path string, w http.
 	if req.Test == "anyof" {
 		test = "anyof"
 	}
-	search := map[xml.Name]string{}
+	// A list, not a map by name: two terms on one property under allof
+	// both apply (review-2026-12 D8).
+	var search []SearchTerm
 	for _, ps := range req.PropertySearch {
 		for _, n := range ps.Prop.Names {
 			name := n.XMLName
 			if name == sabreEmailAddress {
 				name = davxml.PropEmailAddress
 			}
-			search[name] = ps.Match
+			search = append(search, SearchTerm{Name: name, Match: ps.Match})
 		}
 	}
 	var props []xml.Name
@@ -368,7 +377,7 @@ const principalSearchLimit = 200
 // nearly every principal on the server; searching them all and then looking
 // each one up to drop the other domains let any user start a full scan plus
 // one query per account with a single small request.
-func (p *Plugin) backendSearch(ctx context.Context, prefix string, search map[xml.Name]string, test string) (matches []string, truncated bool, err error) {
+func (p *Plugin) backendSearch(ctx context.Context, prefix string, search []SearchTerm, test string) (matches []string, truncated bool, err error) {
 	node, err := p.server.Tree.NodeForPath(ctx, prefix)
 	if err != nil {
 		return nil, false, nil
@@ -568,14 +577,14 @@ func (e expandPropEntry) xmlName() xml.Name {
 
 // PrincipalSearcher is implemented by principal collections that can search.
 type PrincipalSearcher interface {
-	SearchPrincipals(ctx context.Context, search map[xml.Name]string, test string) ([]string, error)
+	SearchPrincipals(ctx context.Context, search []SearchTerm, test string) ([]string, error)
 }
 
 // ScopedPrincipalSearcher is a PrincipalSearcher that may be able to scope
 // and bound a search itself (PrincipalCollection over a ScopedSearcher
 // backend); ok is false when it cannot, and the caller filters instead.
 type ScopedPrincipalSearcher interface {
-	SearchPrincipalsScoped(ctx context.Context, search map[xml.Name]string, test string, scope dav.ChildScope, limit int) (matches []string, ok bool, err error)
+	SearchPrincipalsScoped(ctx context.Context, search []SearchTerm, test string, scope dav.ChildScope, limit int) (matches []string, ok bool, err error)
 }
 
 var _ ScopedPrincipalSearcher = (*PrincipalCollection)(nil)

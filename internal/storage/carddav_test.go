@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/migadu/calendsd/internal/dav"
+	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/storage"
 	"github.com/migadu/calendsd/internal/storage/storagetest"
 )
@@ -144,7 +145,7 @@ func TestSearchPrincipalsEscapesLike(t *testing.T) {
 
 	p := &storage.Principals{DB: db}
 	got, err := p.SearchPrincipals(t.Context(), "principals",
-		map[xml.Name]string{{Space: "DAV:", Local: "displayname"}: "j_doe"}, "anyof")
+		[]acl.SearchTerm{{Name: xml.Name{Space: "DAV:", Local: "displayname"}, Match: "j_doe"}}, "anyof")
 	if err != nil {
 		t.Fatal(err)
 	}
