@@ -350,7 +350,7 @@ func checkServer(ctx context.Context, o Options) Result {
 		resp.Body.Close()
 		switch {
 		case resp.StatusCode == http.StatusOK:
-			return t.result("calendsd", Healthy, healthURL, "responding, database ok")
+			return t.result("calendsd", Healthy, healthURL, "responding (/health ok)")
 		case resp.StatusCode == http.StatusServiceUnavailable:
 			return t.result("calendsd", Unhealthy, healthURL, "responding, but its database is unreachable")
 		case resp.StatusCode >= 500:

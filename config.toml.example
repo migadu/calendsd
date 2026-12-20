@@ -117,8 +117,9 @@ allowed_hosts = []      # Client addresses that may connect: IP addresses or
 
 # DATABASE
 # =============================================================================
-# Postgres connection to the sabre-compatible schema. Empty runs an in-memory
-# server (no persistence) for WebDAV/litmus testing only.
+# Postgres connection to the sabre-compatible schema. Required: calendsd
+# refuses to start without it, unless -in-memory asks for the unauthenticated
+# in-memory test server (WebDAV/litmus testing only).
 [database]
 dsn = ""                # e.g. "postgres://user@localhost/calserver?sslmode=disable"
 # For a cluster, list every node and calendsd fails over between them in
