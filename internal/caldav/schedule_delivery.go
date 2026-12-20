@@ -485,6 +485,7 @@ func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, princip
 	}
 	for _, reply := range replies {
 		if reply.Method == "REPLY" {
+			reply.AutoReply = true
 			p.queueReply(r, reply)
 		}
 	}
