@@ -228,7 +228,11 @@ func (p *SchedulePlugin) freeBusyForPrincipal(ctx context.Context, checker Privi
 	var payloads [][]byte
 	for _, child := range children {
 		calNode, isCal := child.(*Calendar)
-		if !isCal {
+		// A calendar shared with the principal is its sharer's busy time,
+		// under the sharer's free-busy visibility and transparency, not the
+		// principal's: counting it showed the sharer's busy time to anyone
+		// allowed to see the principal's (review-2026-12 S2).
+		if !isCal || !calNode.ownedInstance() {
 			continue
 		}
 		if checker.CheckPrivileges(ctx, "calendars/"+name+"/"+calNode.Name(),

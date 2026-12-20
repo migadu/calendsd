@@ -611,14 +611,19 @@ func (c *Calendar) transparent() bool {
 // free-busy audience: their email domain by default, so users cannot probe
 // availability across domains, narrowed or extended by the owner's
 // free-busy visibility (docs/design/VAVAILABILITY-PLAN.md §10). Both the free-busy-query
-// REPORT and the outbox POST honor it.
+// REPORT and the outbox POST honor it. A shared instance's owner is the
+// sharee, whose audience says nothing about the sharer's busy time, so it
+// grants read-free-busy to nobody beyond those who may read it.
 func (c *Calendar) ACL() []acl.ACE {
 	owner := c.Owner()
 	aces := []acl.ACE{
 		{Privilege: "{DAV:}read", Principal: owner, Protected: true},
 		{Privilege: "{DAV:}read", Principal: owner + "/calendar-proxy-write", Protected: true},
 		{Privilege: "{DAV:}read", Principal: owner + "/calendar-proxy-read", Protected: true},
-		{Privilege: "{urn:ietf:params:xml:ns:caldav}read-free-busy", Principal: acl.FreeBusyAudience, Protected: true},
+	}
+	if c.ownedInstance() {
+		aces = append(aces, acl.ACE{Privilege: "{urn:ietf:params:xml:ns:caldav}read-free-busy",
+			Principal: acl.FreeBusyAudience, Protected: true})
 	}
 	if !c.readOnly() {
 		aces = append(aces,

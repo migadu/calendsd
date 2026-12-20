@@ -314,3 +314,44 @@ func TestFreeBusyVisibilityAllowedLimit(t *testing.T) {
 		t.Errorf("stored %d allowed principals, want 200", got)
 	}
 }
+
+// A calendar shared with a principal is not part of that principal's
+// free-busy: its busy time is its sharer's, under the sharer's visibility.
+// user1 hides her free-busy and shares her calendar with user2; user3,
+// whom user2 lets see his free-busy, saw user1's busy hour through it
+// (review-2026-12 S2).
+func TestFreeBusyLeavesOutCalendarsSharedWithThePrincipal(t *testing.T) {
+	srv, backend, _ := availabilityServer("principals/user3")
+	backend.Calendars = append(backend.Calendars, caldav.CalendarInfo{
+		ID: caldav.CalendarID{Calendar: "2"}, URI: "default", PrincipalURI: "principals/user2",
+	})
+	backend.Visibilities = map[string]acl.FreeBusyVisibility{
+		"principals/user1": {Hidden: true},
+		"principals/user2": {Allowed: []string{"principals/user3"}},
+	}
+	probe := func() string {
+		vfb := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nMETHOD:REQUEST\r\n" +
+			"BEGIN:VFREEBUSY\r\nUID:probe\r\nDTSTART:20260901T000000Z\r\nDTEND:20260902T000000Z\r\n" +
+			"ORGANIZER:mailto:user3@elsewhere.example\r\nATTENDEE:mailto:user2@example.org\r\n" +
+			"END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+		w := davRequest(t, srv, "POST", "/calendars/user3/outbox", vfb, "Content-Type", "text/calendar")
+		if w.Code != 200 {
+			t.Fatalf("outbox POST = %d:\n%s", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	if body := probe(); !strings.Contains(body, "2.0;Success") {
+		t.Fatalf("user3 may not see user2's free-busy at all:\n%s", body)
+	}
+
+	backend.Calendars = append(backend.Calendars, caldav.CalendarInfo{
+		// The mock keys objects by the calendar alone, so the shared view
+		// reads user1's objects.
+		ID: caldav.CalendarID{Calendar: "1"}, URI: "from-user1",
+		PrincipalURI: "principals/user2", ShareAccess: caldav.AccessRead,
+	})
+	body := probe()
+	if !strings.Contains(body, "2.0;Success") || strings.Contains(body, "20260901T100000Z") {
+		t.Errorf("user2's free-busy shows user1's hidden busy hour:\n%s", body)
+	}
+}
