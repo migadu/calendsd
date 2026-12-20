@@ -456,10 +456,15 @@ func describeValue(v any) string {
 	}
 }
 
-// parse reads the TOML subset into a flat map keyed by "section.key".
+// parse reads the TOML subset into a flat map keyed by "section.key". A
+// section or key given twice is an error, as in TOML: the later one used to
+// win without a word, so an edit near the top of a long file could be
+// silently undone by an old line further down (review-2026-12).
 func parse(text string) (map[string]any, error) {
 	out := map[string]any{}
 	section := ""
+	sections := map[string]int{}
+	keyLines := map[string]int{}
 	for n, raw := range strings.Split(text, "\n") {
 		line := stripComment(raw)
 		line = strings.TrimSpace(line)
@@ -471,6 +476,10 @@ func parse(text string) (map[string]any, error) {
 				return nil, fmt.Errorf("line %d: malformed section header %q", n+1, line)
 			}
 			section = strings.TrimSpace(line[1 : len(line)-1])
+			if first, seen := sections[section]; seen {
+				return nil, fmt.Errorf("line %d: section [%s] already defined on line %d", n+1, section, first)
+			}
+			sections[section] = n + 1
 			continue
 		}
 		eq := strings.IndexByte(line, '=')
@@ -485,6 +494,10 @@ func parse(text string) (map[string]any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", n+1, err)
 		}
+		if first, seen := keyLines[key]; seen {
+			return nil, fmt.Errorf("line %d: %s already set on line %d", n+1, key, first)
+		}
+		keyLines[key] = n + 1
 		out[key] = value
 	}
 	return out, nil
