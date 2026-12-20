@@ -110,15 +110,17 @@ func handlePanel(args []string, configPath string) {
 		Writes:       &storage.AdminWrites{DB: db},
 		Quota:        &storage.Quota{DB: db},
 		Sharing:      &storage.DomainPolicy{DB: db},
+		// Simulations show what calendsd grants, so a principal named in
+		// them gets the privileges calendsd's config gives it.
 		NewSimulator: func(principal string) *dav.Server {
-			if principal == admin.ViewPrincipal {
-				// The panel's own view sees the whole tree, whether or not
-				// calendsd grants that principal anything.
-				viewCfg := simCfg
-				viewCfg.AdminPrincipals = append(slices.Clone(simCfg.AdminPrincipals), principal)
-				return server.NewLoggedIn(db, viewCfg, principal)
-			}
 			return server.NewLoggedIn(db, simCfg, principal)
+		},
+		// The panel's own whole-tree view sees everything, whether or not
+		// calendsd grants that principal anything.
+		NewAdminView: func() *dav.Server {
+			viewCfg := simCfg
+			viewCfg.AdminPrincipals = append(slices.Clone(simCfg.AdminPrincipals), admin.ViewPrincipal)
+			return server.NewLoggedIn(db, viewCfg, admin.ViewPrincipal)
 		},
 		NewProvisioner: func(principal string) *dav.Server {
 			return server.NewLoggedIn(db, provisionCfg, principal)
