@@ -155,8 +155,17 @@ export async function setTaskDone(task, done) {
   await loadTasks(true);
 }
 
+// deleteTask is conditional on the ETag the task was loaded with, like
+// deleteEvent.
 export async function deleteTask(task) {
-  await deleteObject(task.href);
+  try {
+    await deleteObject(task.href, task.etag);
+  } catch (e) {
+    // Changed elsewhere: reload, so the list shows the task as it now is
+    // and a retry carries its current ETag, as the message promises.
+    if (e.conflict) await loadTasks(true).catch(() => {});
+    throw e;
+  }
   await loadTasks(true);
 }
 

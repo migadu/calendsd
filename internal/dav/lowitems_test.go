@@ -95,3 +95,61 @@ func TestCopyMoveOntoAncestorRefused(t *testing.T) {
 		}
 	}
 }
+
+// COPY and MOVE take Depth 0 or infinity. Depth: 1 used to copy the whole
+// subtree, grandchildren included (review-2026-12 D5).
+func TestCopyDepthIsZeroOrInfinity(t *testing.T) {
+	copyWith := func(depth string) (int, *memColl) {
+		deep := newMemColl("deep", &memFile{name: "g.ics", contents: []byte("g"), etag: `"g"`})
+		src := newMemColl("src", &memFile{name: "e.ics", contents: []byte("e"), etag: `"e"`}, deep)
+		root := newMemColl("root", src)
+		s := NewServer("/", root)
+		req := httptest.NewRequest("COPY", "/src", nil)
+		req.Header.Set("Destination", "/dst")
+		if depth != "" {
+			req.Header.Set("Depth", depth)
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec.Code, root
+	}
+	for _, depth := range []string{"1", "2", "-1", "x"} {
+		if code, root := copyWith(depth); code != http.StatusBadRequest || childExists(t, root, "dst") {
+			t.Errorf("COPY Depth: %s = %d, want 400 and no copy", depth, code)
+		}
+	}
+	for _, depth := range []string{"", "infinity", "0"} {
+		if code, root := copyWith(depth); code >= 400 || !childExists(t, root, "dst") {
+			t.Errorf("COPY Depth: %q = %d, want a copy", depth, code)
+		}
+	}
+}
+
+// A tagged If URI outside the server is refused instead of being re-pointed
+// at the request path, and If ETags compare as If-Match's do
+// (review-2026-12 D6).
+func TestIfTaggedURIAndETagComparison(t *testing.T) {
+	put := func(ifHeader string) int {
+		file := &memFile{name: "file.txt", contents: []byte("old"), etag: `"tag1"`}
+		s := NewServer("/dav/", newMemColl("root", file))
+		req := httptest.NewRequest("PUT", "/dav/file.txt", strings.NewReader("new"))
+		req.Header.Set("If", ifHeader)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// Names the request path's ETag, but for a resource out of the base: the
+	// list is false (412), and a Not list for it holds.
+	if code := put(`</elsewhere/file.txt> (["tag1"])`); code != http.StatusPreconditionFailed {
+		t.Errorf("If on a URI outside the base = %d, want 412", code)
+	}
+	if code := put(`</elsewhere/file.txt> (Not ["tag1"])`); code >= 400 {
+		t.Errorf("If Not on a URI outside the base = %d, want success", code)
+	}
+	if code := put(`</dav/file.txt> (["tag1"])`); code >= 400 {
+		t.Errorf("If on the resource itself = %d", code)
+	}
+	if code := put(`</dav/file.txt> ([W/"tag1"])`); code >= 400 {
+		t.Errorf("If with the weak form of the ETag = %d, want a match as If-Match gives", code)
+	}
+}

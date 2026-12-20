@@ -426,6 +426,12 @@ func convertCardData(data []byte, spec *addressDataSpec) ([]byte, error) {
 		return data, nil // unparseable stored data is returned untouched
 	}
 	stored := majorVCardVersion(card.Value(vcard.FieldVersion))
+	if card.Value(vcard.FieldVersion) == "" {
+		// ValidateCard accepts a card without VERSION, but go-vcard will not
+		// encode one, and the whole REPORT answered 400. Such a card is read
+		// as 3.0, as majorVCardVersion reads it (review-2026-12 A3).
+		card.SetValue(vcard.FieldVersion, "3.0")
+	}
 	target := majorVCardVersion(spec.version)
 
 	filtered := false
@@ -463,7 +469,9 @@ func convertCardData(data []byte, spec *addressDataSpec) ([]byte, error) {
 
 	var buf bytes.Buffer
 	if err := vcard.NewEncoder(&buf).Encode(card); err != nil {
-		return nil, err
+		// One card that cannot be re-encoded is returned as stored, like one
+		// that cannot be parsed, rather than failing the REPORT.
+		return data, nil
 	}
 	return buf.Bytes(), nil
 }

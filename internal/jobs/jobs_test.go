@@ -93,7 +93,7 @@ func countJobs(t *testing.T, db *sql.DB) int {
 // claimOne claims and processes the next due job, returning its id (0 if none).
 func (q *Queue) claimOne(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
-	c, err := q.store.claim(context.Background(), "default")
+	c, err := q.store.claim(context.Background(), "default", testWorkers)
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestReclaimOrphan(t *testing.T) {
 	id := lastJobID(t, db)
 	// Claim to move it to 'executing', then simulate a crash by backdating the
 	// claim and NOT settling.
-	if _, err := q.store.claim(context.Background(), "default"); err != nil {
+	if _, err := q.store.claim(context.Background(), "default", testWorkers); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE jobs SET attempted_at = now() - interval '1 hour' WHERE id = $1`, id); err != nil {
@@ -245,7 +245,7 @@ func TestSweepReclaimsBeforePurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := lastJobID(t, db)
-	if _, err := q.store.claim(ctx, "default"); err != nil {
+	if _, err := q.store.claim(ctx, "default", testWorkers); err != nil {
 		t.Fatal(err)
 	}
 	// Crashed mid-execution, long enough ago for both the reclaim window and
@@ -317,7 +317,7 @@ func TestPurgeCredentialsTracksSchedule(t *testing.T) {
 }
 
 // TestCoalesceSupersede: a newer revision (higher SEQUENCE) replaces the pending
-// job's body; an older/equal re-issue is a no-op — one row throughout (D10).
+// job's body; an older re-issue is a no-op — one row throughout (D10).
 func TestCoalesceSupersede(t *testing.T) {
 	db := openScratchDB(t, "calserver_jobs_coalesce")
 	q := newTestQueue(t, db)
@@ -447,7 +447,7 @@ func TestSettleIgnoresStaleClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := lastJobID(t, db)
-	first, err := q.store.claim(ctx, "default")
+	first, err := q.store.claim(ctx, "default", testWorkers)
 	if err != nil || first == nil {
 		t.Fatalf("claim: %v, %v", first, err)
 	}
@@ -458,7 +458,7 @@ func TestSettleIgnoresStaleClaim(t *testing.T) {
 	if _, err := q.store.reclaimOrphans(ctx, time.Now().Add(-defaultReclaimAfter)); err != nil {
 		t.Fatal(err)
 	}
-	second, err := q.store.claim(ctx, "default")
+	second, err := q.store.claim(ctx, "default", testWorkers)
 	if err != nil || second == nil || second.attempt != 2 {
 		t.Fatalf("second claim: %+v, %v", second, err)
 	}
@@ -485,5 +485,125 @@ func TestSettleIgnoresStaleClaim(t *testing.T) {
 	q.process(ctx, second)
 	if r := getJob(t, db, id); r.state != "discarded" || r.lastErr.String != "cancelled via calctl" {
 		t.Errorf("after cancel + completion: state=%q err=%q, want discarded/cancelled", r.state, r.lastErr.String)
+	}
+}
+
+// Two revisions with the same SEQUENCE and DTSTAMP (an Accept then a
+// Decline within one second: a REPLY keeps the organizer's SEQUENCE, and
+// DTSTAMP has one-second resolution) leave the later pending. The Decline
+// used to be dropped, not being strictly newer (review-2026-12 S5).
+func TestCoalesceSameSecondLaterWins(t *testing.T) {
+	db := openScratchDB(t, "calserver_jobs_same_second")
+	q := newTestQueue(t, db)
+	ctx := context.Background()
+	for _, partstat := range []string{"ACCEPTED", "DECLINED"} {
+		args := imipArgs("us", "mailto:o@x.test", "REPLY", "3", "20270111T100000Z")
+		args["outcome"] = partstat
+		if err := q.Enqueue(ctx, "imip_send", args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countJobs(t, db); n != 1 {
+		t.Fatalf("job count = %d, want 1 (coalesced)", n)
+	}
+	var outcome string
+	if err := db.QueryRow(`SELECT args->>'outcome' FROM jobs WHERE id = $1`, lastJobID(t, db)).Scan(&outcome); err != nil {
+		t.Fatal(err)
+	}
+	if outcome != "DECLINED" {
+		t.Errorf("pending REPLY is %q, want the later DECLINED", outcome)
+	}
+}
+
+// testWorkers are the workers the tests' direct claims take jobs of.
+var testWorkers = []string{"imip_send", latestWorker}
+
+// A queue claims only the jobs it has handlers for: in a rolling deploy, a
+// node without a handler claimed and discarded the others' jobs
+// (review-2026-12 A6).
+func TestQueueClaimsOnlyRegisteredWorkers(t *testing.T) {
+	db := openScratchDB(t, "calserver_jobs_registered")
+	q := newTestQueue(t, db)
+	ctx := context.Background()
+	if err := q.Enqueue(ctx, "newer_worker", map[string]any{"x": 1}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := q.store.claim(ctx, "default", q.workers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c != nil {
+		t.Fatalf("claimed a job of %q with no handler for it", c.worker)
+	}
+	if r := getJob(t, db, lastJobID(t, db)); r.state != "available" {
+		t.Errorf("the unhandled job is %q, want it left available", r.state)
+	}
+	q.Register("newer_worker", func(context.Context, Job) error { return nil })
+	if c, err := q.store.claim(ctx, "default", q.workers()); err != nil || c == nil {
+		t.Errorf("with a handler registered: claim = %v, %v", c, err)
+	}
+}
+
+// A job no node has a handler for is discarded once it has been due for
+// unhandledAfter, not left due for ever (review of review-2026-12 A6).
+func TestUnhandledJobsAreDiscardedLate(t *testing.T) {
+	db := openScratchDB(t, "calserver_jobs_unhandled")
+	q := newTestQueue(t, db)
+	ctx := context.Background()
+	q.Register("imip_send", func(context.Context, Job) error { return nil })
+	for _, worker := range []string{"gone_worker", "imip_send"} {
+		if err := q.Enqueue(ctx, worker, map[string]any{"x": worker}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dropped, err := q.store.discardUnhandled(ctx, q.workers(), time.Now().Add(-unhandledAfter))
+	if err != nil || len(dropped) != 0 {
+		t.Fatalf("fresh jobs: %v, %v; want none discarded", dropped, err)
+	}
+	if _, err := db.Exec(`UPDATE jobs SET scheduled_at = now() - interval '7 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	dropped, err = q.store.discardUnhandled(ctx, q.workers(), time.Now().Add(-unhandledAfter))
+	if err != nil || dropped["gone_worker"] != 1 || len(dropped) != 1 {
+		t.Errorf("after 7 hours: %v, %v; want gone_worker's job only", dropped, err)
+	}
+}
+
+// The same revision enqueued again takes the later body but keeps the
+// pending job's retry accounting: re-PUTting an unchanged event must not
+// keep a failing send from its backoff (review of review-2026-12 S5).
+func TestSameRevisionKeepsRetryAccounting(t *testing.T) {
+	db := openScratchDB(t, "calserver_jobs_same_rev_retries")
+	q := newTestQueue(t, db)
+	ctx := context.Background()
+	enq := func(seq, outcome string) {
+		args := imipArgs("ur", "mailto:o@x.test", "REQUEST", seq, "20270111T100000Z")
+		args["outcome"] = outcome
+		if err := q.Enqueue(ctx, "imip_send", args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enq("1", "first")
+	id := lastJobID(t, db)
+	later := time.Now().Add(time.Hour)
+	if _, err := db.Exec(`UPDATE jobs SET attempt = 3, scheduled_at = $2 WHERE id = $1`, id, later); err != nil {
+		t.Fatal(err)
+	}
+	enq("1", "again")
+	var attempt int
+	var due time.Time
+	var outcome string
+	if err := db.QueryRow(`SELECT attempt, scheduled_at, args->>'outcome' FROM jobs WHERE id = $1`, id).Scan(&attempt, &due, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if attempt != 3 || due.Before(later.Add(-time.Second)) || outcome != "again" {
+		t.Errorf("after the same revision again: attempt %d, due %v, body %q; want 3, %v, again", attempt, due, outcome, later)
+	}
+	enq("2", "newer")
+	if err := db.QueryRow(`SELECT attempt, args->>'outcome' FROM jobs WHERE id = $1`, id).Scan(&attempt, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if attempt != 0 || outcome != "newer" {
+		t.Errorf("after a newer revision: attempt %d, body %q; want 0, newer", attempt, outcome)
 	}
 }

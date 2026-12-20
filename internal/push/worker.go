@@ -108,6 +108,9 @@ type Worker struct {
 	principalSlots map[string]chan struct{}
 	health         map[int64]*endpointHealth
 	now            func() time.Time // the clock for backoff; nil → time.Now
+	// collectionAt resolves a path to the collection (kind, id) it names
+	// now; nil uses the server's tree.
+	collectionAt func(ctx context.Context, path string) (kind, id string, ok bool)
 }
 
 // init lazily prepares the concurrency state so a Worker built as a struct
@@ -563,6 +566,15 @@ func (w *Worker) send(ctx context.Context, s Subscription, topic string, token i
 	if err := w.checker.CheckPrivileges(pctx, s.CollectionPath, "{DAV:}read"); err != nil {
 		return false
 	}
+	// The path must still name the collection subscribed to: a sharee who
+	// lost the share and made a calendar of their own at the same URI kept
+	// being told of the owner's calendar (review-2026-12 A5).
+	if kind, id, ok := w.resolveCollection(pctx, s.CollectionPath); ok && (kind != s.Kind || id != s.CollectionID) {
+		if err := w.store.DeleteByID(s.ID); err != nil {
+			w.log.Warn("webdav-push: deleting a subscription whose path names another collection", "err", err)
+		}
+		return false
+	}
 	started := time.Now()
 	status, err := w.sender.Send(ctx, s, topic, payload)
 	if took := time.Since(started); took > slowSendWarn {
@@ -596,6 +608,22 @@ func (w *Worker) send(ctx context.Context, s Subscription, topic string, token i
 		w.sendFailed(s)
 	}
 	return false
+}
+
+// resolveCollection is the collection path names now; ok is false when that
+// cannot be told (no tree, or no push-capable collection there).
+func (w *Worker) resolveCollection(ctx context.Context, path string) (kind, id string, ok bool) {
+	if w.collectionAt != nil {
+		return w.collectionAt(ctx, path)
+	}
+	if w.server == nil {
+		return "", "", false
+	}
+	node, err := w.server.Tree.NodeForPath(ctx, path)
+	if err != nil {
+		return "", "", false
+	}
+	return collectionKey(node)
 }
 
 // splitKey parses a "kind:id" notification payload.

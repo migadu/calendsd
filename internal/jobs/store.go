@@ -50,7 +50,8 @@ func (s *store) enqueue(ctx context.Context, queue, worker string, args json.Raw
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO jobs (queue, worker, args, state, max_attempts, scheduled_at,
                   enc_credential, enc_nonce, key_id)
-VALUES ($1, $2, $3, 'available', $4, $5, $6, $7, $8)
+VALUES ($1, $2, $3::jsonb || jsonb_build_object('enqueued', `+enqueuedStamp+`),
+        'available', $4, $5, $6, $7, $8)
 ON CONFLICT ((args->>'uid'), lower(args->>'recipient'), (args->>'method'),
              COALESCE(args->>'principal', ''), COALESCE(args->>'envelope_from', ''))
     WHERE state = 'available'
@@ -60,17 +61,42 @@ DO UPDATE SET
     enc_nonce      = EXCLUDED.enc_nonce,
     key_id         = EXCLUDED.key_id,
     max_attempts   = EXCLUDED.max_attempts,
-    attempt        = 0,
-    scheduled_at   = EXCLUDED.scheduled_at,
+    -- A newer revision starts its retries afresh. The same revision again
+    -- (equal SEQUENCE and DTSTAMP, later only by enqueued) takes the later
+    -- body but keeps the retry accounting, so a client re-PUTting an
+    -- unchanged event cannot keep a failing send from its backoff and its
+    -- max_attempts.
+    attempt        = CASE WHEN `+newerRevision+` THEN 0 ELSE jobs.attempt END,
+    scheduled_at   = CASE WHEN `+newerRevision+` THEN EXCLUDED.scheduled_at ELSE jobs.scheduled_at END,
     -- Restart the credential TTL clock: the supersede wrote a fresh credential,
     -- so its purge window runs from now, not from the original insert.
     inserted_at    = now(),
-    last_error     = NULL
-WHERE (COALESCE((EXCLUDED.args->>'sequence')::bigint, 0), COALESCE(EXCLUDED.args->>'dtstamp', ''))
-    > (COALESCE((jobs.args->>'sequence')::bigint, 0), COALESCE(jobs.args->>'dtstamp', ''))`,
+    last_error     = CASE WHEN `+newerRevision+` THEN NULL ELSE jobs.last_error END
+WHERE `+revisionOf("EXCLUDED")+` > `+revisionOf("jobs"),
 		queue, worker, []byte(args), maxAttempts, scheduledAt, ct, nonce, keyID)
 	return err
 }
+
+// revisionOf is the order in which iMIP jobs of one identity supersede each
+// other: (SEQUENCE, DTSTAMP, enqueued). DTSTAMP has one-second resolution
+// and a REPLY keeps the organizer's SEQUENCE, so an Accept then a Decline in
+// the same second tied, and the Decline, not strictly newer, was dropped
+// without a word (review-2026-12 S5). enqueued, the database's clock at the
+// enqueue, breaks the tie in favour of the later one; rows queued before it
+// existed compare as the earliest.
+func revisionOf(row string) string {
+	return "(COALESCE((" + row + ".args->>'sequence')::bigint, 0), COALESCE(" + row + ".args->>'dtstamp', ''), COALESCE(" + row + ".args->>'enqueued', ''))"
+}
+
+// newerRevision compares an upsert's incoming row with the pending one by
+// (SEQUENCE, DTSTAMP) alone: true for a newer revision, false for the same
+// one enqueued again.
+var newerRevision = "(COALESCE((EXCLUDED.args->>'sequence')::bigint, 0), COALESCE(EXCLUDED.args->>'dtstamp', '')) > " +
+	"(COALESCE((jobs.args->>'sequence')::bigint, 0), COALESCE(jobs.args->>'dtstamp', ''))"
+
+// enqueuedStamp is the database clock as a string that sorts as it ticks,
+// to the microsecond.
+const enqueuedStamp = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSUS')`
 
 // enqueueLatest inserts a latest-wins job (Queue.EnqueueLatest), stamping the
 // coalesce key and generation into args. A pending job for the same (worker,
@@ -135,18 +161,26 @@ type claimed struct {
 // (incrementing attempt, stamping attempted_at) and returns it, or nil when
 // none is due. FOR UPDATE SKIP LOCKED distributes across workers and nodes; the
 // UPDATE commits immediately, so the row lock is held for microseconds (D9).
-func (s *store) claim(ctx context.Context, queue string) (*claimed, error) {
+//
+// Only jobs of the given workers, those this node has handlers for, are
+// claimed: in a rolling deploy, or with configs that differ, a node without
+// a handler claimed and discarded the others' jobs (review-2026-12 A6).
+func (s *store) claim(ctx context.Context, queue string, workers []string) (*claimed, error) {
+	if len(workers) == 0 {
+		return nil, nil
+	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE jobs SET state = 'executing', attempt = attempt + 1, attempted_at = now()
 WHERE id = (
     SELECT id FROM jobs
     WHERE queue = $1 AND state = 'available' AND scheduled_at <= now()
+      AND worker = ANY($2)
     ORDER BY scheduled_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1
 )
 RETURNING id, queue, worker, args, attempt, max_attempts, enc_credential, enc_nonce, key_id`,
-		queue)
+		queue, workers)
 	var (
 		c        claimed
 		rawArgs  []byte
@@ -288,9 +322,7 @@ func reconcileRevision(ctx context.Context, tx *sql.Tx, id int64, siblingErr str
 	var otherID int64
 	var otherWins bool
 	err = tx.QueryRowContext(ctx, `
-SELECT o.id,
-       (COALESCE((o.args->>'sequence')::bigint, 0), COALESCE(o.args->>'dtstamp', ''))
-    >= (COALESCE((j.args->>'sequence')::bigint, 0), COALESCE(j.args->>'dtstamp', ''))
+SELECT o.id, `+revisionOf("o")+` >= `+revisionOf("j")+`
   FROM jobs j
   JOIN jobs o
     ON o.id <> j.id AND o.state = 'available'
@@ -515,4 +547,30 @@ DELETE FROM jobs WHERE state IN ('completed', 'discarded') AND completed_at < $1
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// discardUnhandled discards the available jobs of workers not in handled
+// that have been due since before cutoff, and counts them by worker.
+func (s *store) discardUnhandled(ctx context.Context, handled []string, cutoff time.Time) (map[string]int, error) {
+	if len(handled) == 0 {
+		return nil, nil // a node that runs no workers does not judge
+	}
+	rows, err := s.db.QueryContext(ctx, `
+UPDATE jobs SET state = 'discarded', completed_at = now(),
+       last_error = 'no node had a handler for worker ' || worker
+ WHERE state = 'available' AND scheduled_at < $1 AND NOT (worker = ANY($2))
+RETURNING worker`, cutoff, handled)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var worker string
+		if err := rows.Scan(&worker); err != nil {
+			return nil, err
+		}
+		out[worker]++
+	}
+	return out, rows.Err()
 }

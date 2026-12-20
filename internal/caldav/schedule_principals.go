@@ -117,7 +117,9 @@ func (p *SchedulePlugin) localRecipient(ctx context.Context, sender, recipient s
 	if from == "" {
 		return ""
 	}
-	to := principalForAddress(ctx, p.server, recipient)
+	// A principal href (calendar-user-address-set advertises it) as well as a
+	// mailto: (review-2026-12 S6).
+	to := p.principalOfAddress(ctx, recipient)
 	if to == "" || !p.sameDomain(ctx, from, to) {
 		return ""
 	}

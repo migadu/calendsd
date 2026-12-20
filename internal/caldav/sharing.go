@@ -690,7 +690,14 @@ func (p *SharingPlugin) inviteReply(w http.ResponseWriter, r *http.Request, path
 		// at /calendars/user1 yields /calendars/<returned-path>. The request path
 		// already carries the BaseURI, so a request-relative return keeps the
 		// prefix — an absolute (leading-slash) return would drop it.
-		body, err := xml.Marshal(sharedAsXML{Href: resolveHref(r.URL.Path, url)})
+		// The request names the home, a collection: resolve against it with
+		// its slash, so POST /calendars/bob answers /calendars/bob/x, not
+		// /calendars/x (review-2026-12 C8).
+		home := r.URL.Path
+		if !strings.HasSuffix(home, "/") {
+			home += "/"
+		}
+		body, err := xml.Marshal(sharedAsXML{Href: resolveHref(home, url)})
 		if err != nil {
 			return err
 		}

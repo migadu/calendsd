@@ -153,9 +153,10 @@ func (b *DigestBackend) nonceMAC(body string) string {
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
-// advanceNonceCount accepts nc only if it is higher than any count already
-// used with this nonce, so a captured request cannot be replayed while its
-// nonce is still valid. Counts for expired nonces are dropped as it goes.
+// advanceNonceCount accepts each count of a nonce at most once, so a
+// captured request cannot be replayed while its nonce is still valid: a
+// count above the highest seen, or one up to nonceWindow below it not yet
+// used. Counts for expired nonces are dropped as it goes.
 func (b *DigestBackend) advanceNonceCount(nonce, ncHex string, issued time.Time) bool {
 	nc, err := strconv.ParseUint(ncHex, 16, 64)
 	if err != nil {
@@ -174,15 +175,47 @@ func (b *DigestBackend) advanceNonceCount(nonce, ncHex string, issued time.Time)
 			}
 		}
 	}
-	if last, seen := b.counts[nonce]; seen && nc <= last.nc {
-		return false
+	c, seen := b.counts[nonce]
+	if !seen {
+		b.counts[nonce] = nonceCount{nc: nc, issued: issued, window: 1}
+		return true
 	}
-	b.counts[nonce] = nonceCount{nc: nc, issued: issued}
+	// Parallel requests on one nonce reach the server out of order, so a
+	// count below the highest seen is accepted once if it is within the
+	// window; requiring each to exceed the last gave them spurious 401s
+	// (review-2026-12 A8).
+	switch {
+	case nc > c.nc:
+		shift := nc - c.nc
+		if shift >= nonceWindow {
+			c.window = 0
+		} else {
+			c.window <<= shift
+		}
+		c.window |= 1
+		c.nc = nc
+	case c.nc-nc >= nonceWindow:
+		return false // too old to tell
+	default:
+		bit := uint64(1) << (c.nc - nc)
+		if c.window&bit != 0 {
+			return false // a replay
+		}
+		c.window |= bit
+	}
+	b.counts[nonce] = c
 	return true
 }
 
+// nonceWindow is how far below the highest count seen a nonce count is
+// still accepted, once.
+const nonceWindow = 64
+
+// nonceCount tracks one nonce's counts: the highest, and which of the
+// nonceWindow counts up to it (bit i for highest-i) have been used.
 type nonceCount struct {
 	nc     uint64
+	window uint64
 	issued time.Time
 }
 

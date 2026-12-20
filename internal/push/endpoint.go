@@ -15,16 +15,35 @@ import (
 // sendTimeout bounds one delivery to a push service.
 const sendTimeout = 30 * time.Second
 
-// cgnat is RFC 6598 shared address space, which net/netip does not class as
-// private but which is just as internal.
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+// internalPrefixes are ranges net/netip does not class as private or
+// link-local but that reach internal hosts all the same, or carry an IPv4
+// address that might (review-2026-12 A4):
+var internalPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),  // RFC 6598 shared address space (CGNAT)
+	netip.MustParsePrefix("192.0.0.0/24"),   // RFC 6890 IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"),  // RFC 2544 benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),    // reserved, and broadcast
+	netip.MustParsePrefix("64:ff9b::/96"),   // RFC 6052 NAT64: 64:ff9b::a9fe:a9fe is 169.254.169.254
+	netip.MustParsePrefix("64:ff9b:1::/48"), // RFC 8215 local-use NAT64
+	netip.MustParsePrefix("2002::/16"),      // RFC 3056 6to4, an IPv4 address in bits 16-47
+	netip.MustParsePrefix("2001::/32"),      // RFC 4380 Teredo, an obfuscated IPv4 address
+}
 
 // publicAddr reports whether a push service may live at addr: anything but
-// loopback, private, link-local, CGNAT, multicast or unspecified addresses,
-// so a subscriber cannot aim the server's requests at its own network.
+// loopback, private, link-local, multicast or unspecified addresses and the
+// internalPrefixes, so a subscriber cannot aim the server's requests at its
+// own network.
 func publicAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	return addr.IsValid() && addr.IsGlobalUnicast() && !addr.IsPrivate() && !cgnat.Contains(addr)
+	if !addr.IsValid() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	for _, p := range internalPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
 }
 
 // validatePushResource checks a subscriber-supplied endpoint before it is

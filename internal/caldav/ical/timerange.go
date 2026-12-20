@@ -37,7 +37,8 @@ const maxAlarmRepeat = 3500
 
 // scanWindow walks a recurrence iterator over [start, end), calling visit for
 // each instance that overlaps the window (an instance starting at occ and
-// ending at endOf(occ) overlaps when occ < end and endOf(occ) > start). It stops when visit
+// ending at endOf(occ) overlaps when occ < end and endOf(occ) > start, or,
+// zero-length, when start <= occ < end, as overlapsWindow). It stops when visit
 // returns true, when the series ends, or when the next instance starts at or
 // after end. Two budgets bound the walk: maxPreWindowScan for instances that
 // end before start, and maxRecurrences for instances handed to visit. When a
@@ -51,7 +52,7 @@ func scanWindow(next func() (time.Time, bool), endOf func(time.Time) time.Time, 
 			return last, nil
 		}
 		last = occ
-		if !endOf(occ).After(start) {
+		if occEnd := endOf(occ); !occEnd.After(start) && !(occEnd.Equal(occ) && occ.Equal(start)) {
 			pre++
 			if pre > maxPreWindowScan {
 				return last, ErrTooManyInstances
@@ -131,7 +132,18 @@ func EventInTimeRangeIn(cal *goical.Calendar, comp *goical.Component, start, end
 	if err != nil {
 		return false, err
 	}
-	return start.Before(effEnd) && end.After(effStart), nil
+	return overlapsWindow(effStart, effEnd, start, end), nil
+}
+
+// overlapsWindow is RFC 4791 §9.9's test for a VEVENT from s to e: it
+// overlaps [start, end) when start < e and end > s, or, for a zero-length
+// event, when start <= s < end. The zero-length case used to take start < s,
+// missing an event at the very start of the window (review-2026-12 C7).
+func overlapsWindow(s, e, start, end time.Time) bool {
+	if !e.After(s) {
+		return !start.After(s) && end.After(s)
+	}
+	return start.Before(e) && end.After(s)
 }
 
 // eventEnd resolves a VEVENT's non-inclusive end: DTEND, DTSTART+DURATION,

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -228,5 +229,21 @@ func TestChangeLogRetention(t *testing.T) {
 		if got := ChangeLogRetention(days); got != want {
 			t.Errorf("ChangeLogRetention(%d) = %v, want %v", days, got, want)
 		}
+	}
+}
+
+// A section or key given twice is an error, as in TOML; the later one used
+// to win silently (review-2026-12).
+func TestDuplicateSectionsAndKeysAreRefused(t *testing.T) {
+	for name, text := range map[string]string{
+		"key":     "[server]\naddr = \":8080\"\naddr = \":9090\"\n",
+		"section": "[server]\naddr = \":8080\"\n[database]\ndsn = \"x\"\n[server]\nrealm = \"r\"\n",
+	} {
+		if _, err := parse(text); err == nil || !strings.Contains(err.Error(), "already") {
+			t.Errorf("%s given twice: %v, want an error", name, err)
+		}
+	}
+	if _, err := parse("[server]\naddr = \":8080\"\n[server.tls]\ncert = \"c\"\n"); err != nil {
+		t.Errorf("a section and its subsection: %v", err)
 	}
 }

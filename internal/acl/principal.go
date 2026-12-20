@@ -230,7 +230,7 @@ func (c *PrincipalCollection) CreateDirectory(context.Context, string) error {
 
 // SearchPrincipalsScoped is SearchPrincipals for one requester; ok is false
 // when the backend cannot scope the search itself.
-func (c *PrincipalCollection) SearchPrincipalsScoped(ctx context.Context, search map[xml.Name]string, test string, scope dav.ChildScope, limit int) (matches []string, ok bool, err error) {
+func (c *PrincipalCollection) SearchPrincipalsScoped(ctx context.Context, search []SearchTerm, test string, scope dav.ChildScope, limit int) (matches []string, ok bool, err error) {
 	scoped, ok := c.backend.(ScopedSearcher)
 	if !ok {
 		return nil, false, nil
@@ -240,6 +240,6 @@ func (c *PrincipalCollection) SearchPrincipalsScoped(ctx context.Context, search
 }
 
 // SearchPrincipals implements PrincipalSearcher via the backend.
-func (c *PrincipalCollection) SearchPrincipals(ctx context.Context, search map[xml.Name]string, test string) ([]string, error) {
+func (c *PrincipalCollection) SearchPrincipals(ctx context.Context, search []SearchTerm, test string) ([]string, error) {
 	return c.backend.SearchPrincipals(ctx, c.prefix, search, test)
 }

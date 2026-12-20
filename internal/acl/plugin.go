@@ -270,6 +270,16 @@ type principalPropertySearchXML struct {
 	} `xml:"prop"`
 }
 
+// maxSearchTerms bounds the terms of one principal-property-search.
+const maxSearchTerms = 16
+
+// SearchTerm is one term of a principal-property-search: a substring
+// (Match) of one property's value.
+type SearchTerm struct {
+	Name  xml.Name
+	Match string
+}
+
 // principalPropertySearchReport implements {DAV:}principal-property-search:
 // the attendee/contact directory search clients use (RFC 3744 §9.4).
 func (p *Plugin) principalPropertySearchReport(body []byte, path string, w http.ResponseWriter, r *http.Request) error {
@@ -284,15 +294,23 @@ func (p *Plugin) principalPropertySearchReport(body []byte, path string, w http.
 	if req.Test == "anyof" {
 		test = "anyof"
 	}
-	search := map[xml.Name]string{}
+	// A list, not a map by name: two terms on one property under allof
+	// both apply (review-2026-12 D8).
+	var search []SearchTerm
 	for _, ps := range req.PropertySearch {
 		for _, n := range ps.Prop.Names {
 			name := n.XMLName
 			if name == sabreEmailAddress {
 				name = davxml.PropEmailAddress
 			}
-			search[name] = ps.Match
+			search = append(search, SearchTerm{Name: name, Match: ps.Match})
 		}
+	}
+	// Each term is a LIKE over every principal row; clients send two or
+	// three. Unbounded, one body of repeated terms became tens of thousands
+	// of clauses, past Postgres's bind-parameter limit.
+	if len(search) > maxSearchTerms {
+		return dav.ErrBadRequest("A principal-property-search may have at most %d terms", maxSearchTerms)
 	}
 	var props []xml.Name
 	if req.Prop != nil {
@@ -368,7 +386,7 @@ const principalSearchLimit = 200
 // nearly every principal on the server; searching them all and then looking
 // each one up to drop the other domains let any user start a full scan plus
 // one query per account with a single small request.
-func (p *Plugin) backendSearch(ctx context.Context, prefix string, search map[xml.Name]string, test string) (matches []string, truncated bool, err error) {
+func (p *Plugin) backendSearch(ctx context.Context, prefix string, search []SearchTerm, test string) (matches []string, truncated bool, err error) {
 	node, err := p.server.Tree.NodeForPath(ctx, prefix)
 	if err != nil {
 		return nil, false, nil
@@ -568,14 +586,14 @@ func (e expandPropEntry) xmlName() xml.Name {
 
 // PrincipalSearcher is implemented by principal collections that can search.
 type PrincipalSearcher interface {
-	SearchPrincipals(ctx context.Context, search map[xml.Name]string, test string) ([]string, error)
+	SearchPrincipals(ctx context.Context, search []SearchTerm, test string) ([]string, error)
 }
 
 // ScopedPrincipalSearcher is a PrincipalSearcher that may be able to scope
 // and bound a search itself (PrincipalCollection over a ScopedSearcher
 // backend); ok is false when it cannot, and the caller filters instead.
 type ScopedPrincipalSearcher interface {
-	SearchPrincipalsScoped(ctx context.Context, search map[xml.Name]string, test string, scope dav.ChildScope, limit int) (matches []string, ok bool, err error)
+	SearchPrincipalsScoped(ctx context.Context, search []SearchTerm, test string, scope dav.ChildScope, limit int) (matches []string, ok bool, err error)
 }
 
 var _ ScopedPrincipalSearcher = (*PrincipalCollection)(nil)
@@ -749,7 +767,15 @@ func (p *Plugin) aclPrincipalPropSetReport(body []byte, path string, w http.Resp
 	}
 	var principals []string
 	seen := map[string]bool{}
-	for _, ace := range p.nodeACL(node) {
+	// The administrators' implicit ACEs are on every node; listing them told
+	// any user who the administrators are (review-2026-12 D7). An
+	// administrator the node's own ACL names (its owner, a sharee) is listed
+	// all the same.
+	acl := p.ownACL(node)
+	if slices.Contains(p.AdminPrincipals, dav.Principal(r.Context())) {
+		acl = p.nodeACL(node)
+	}
+	for _, ace := range acl {
 		// Pseudo-principals like {DAV:}owner carry no href.
 		if strings.HasPrefix(ace.Principal, "{") || seen[ace.Principal] {
 			continue

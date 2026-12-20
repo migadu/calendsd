@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/dav"
 	"github.com/migadu/calendsd/internal/storage"
 	"github.com/migadu/calendsd/internal/storage/storagetest"
@@ -21,7 +22,11 @@ func TestSearchPrincipalsScoped(t *testing.T) {
 	name := xml.Name{Space: "DAV:", Local: "displayname"}
 	search := func(scope dav.ChildScope, match map[xml.Name]string, test string, limit int) []string {
 		t.Helper()
-		got, err := principals.SearchPrincipalsScoped(t.Context(), "principals", match, test, scope, limit)
+		var terms []acl.SearchTerm
+		for n, m := range match {
+			terms = append(terms, acl.SearchTerm{Name: n, Match: m})
+		}
+		got, err := principals.SearchPrincipalsScoped(t.Context(), "principals", terms, test, scope, limit)
 		if err != nil {
 			t.Fatal(err)
 		}

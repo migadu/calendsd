@@ -341,7 +341,7 @@ func applyShareeChanges(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, o
 			// bound to its principal; a bound row matched by an address that
 			// no longer resolves keeps its principal (only its status becomes
 			// invalid).
-			displayName := sharee.CommonName
+			displayName := truncateRunes(sharee.CommonName, shareDisplayNameMax)
 			if displayName == "" {
 				displayName = match.displayName
 			}
@@ -398,7 +398,7 @@ SELECT $1, $2, $3, displayname, $4, description,
   FROM calendarinstances WHERE id = $8
 RETURNING id, uri`,
 			id.Calendar, principal, sharee.Access, uri, sharee.Href,
-			nullIfEmpty(sharee.CommonName), status, id.Instance).Scan(&instanceID, &instanceURI); err != nil {
+			nullIfEmpty(truncateRunes(sharee.CommonName, shareDisplayNameMax)), status, id.Instance).Scan(&instanceID, &instanceURI); err != nil {
 			return nil, err
 		}
 		granted[instanceID] = true
@@ -453,7 +453,7 @@ func applyInvitation(ctx context.Context, tx *sql.Tx, id caldav.CalendarID, owne
 				principal, bind = sharee.Principal, true
 			}
 		}
-		displayName := sharee.CommonName
+		displayName := truncateRunes(sharee.CommonName, shareDisplayNameMax)
 		if displayName == "" {
 			displayName = match.displayName
 		}
@@ -512,7 +512,7 @@ SELECT $1, $2, $3, displayname, $4, description,
   FROM calendarinstances WHERE id = $9
 RETURNING id, uri`,
 		id.Calendar, principal, sharee.Access, uri, sharee.Href,
-		nullIfEmpty(sharee.CommonName), caldav.InviteNoResponse, time.Now().Unix(),
+		nullIfEmpty(truncateRunes(sharee.CommonName, shareDisplayNameMax)), caldav.InviteNoResponse, time.Now().Unix(),
 		id.Instance).Scan(&instanceID, &instanceURI); err != nil {
 		return caldav.ShareChange{}, false, err
 	}
@@ -822,6 +822,15 @@ SELECT entryid, dtstamp, hosturl, organizer, organizername, access, invitestatus
 	return out, rows.Err()
 }
 
+// The widths of calendarinstances.share_displayname and
+// notifications.organizername (migration 0011): a longer common-name or
+// organizer name is truncated rather than failing the write
+// (review-2026-12 P4).
+const (
+	shareDisplayNameMax = 255
+	organizerNameMax    = 320
+)
+
 // AddNotification stores (or refreshes) an invite notification in a principal's
 // inbox, keyed by its stable entry id.
 func (b *CalDAV) AddNotification(ctx context.Context, principalURI string, n caldav.InviteNotification) error {
@@ -836,7 +845,7 @@ ON CONFLICT (principaluri, entryid) DO UPDATE SET
     access = EXCLUDED.access, invitestatus = EXCLUDED.invitestatus,
     summary = EXCLUDED.summary, calendarname = EXCLUDED.calendarname`,
 		principalURI, n.ID, n.DTStamp.UTC().Unix(), n.HostURL, n.Organizer,
-		nullIfEmpty(n.OrganizerName), n.Access, n.InviteStatus, nullIfEmpty(n.Summary),
+		nullIfEmpty(truncateRunes(n.OrganizerName, organizerNameMax)), n.Access, n.InviteStatus, nullIfEmpty(n.Summary),
 		nullIfEmpty(n.CalendarName))
 	return err
 }

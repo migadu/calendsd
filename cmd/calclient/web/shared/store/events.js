@@ -284,10 +284,14 @@ export function eventHref(calHref, uid) {
 // series in place), while 'all' (the default, and the only choice for a plain
 // event) deletes the whole stored object. Both the editor's Delete and the
 // detail popup's Delete share this one path.
+// Each form is conditional on the ETag the shown event was loaded with
+// (inst.etag): a delete took whatever was stored by then, a change made
+// elsewhere since included, unseen (review-2026-12, calweb). A 412 answers
+// "changed elsewhere" and refreshes the view.
 export async function deleteEvent(inst, scope = 'all') {
   if (scope === 'one') {
     const { text, etag } = await getObject(inst.href);
-    await putObject(inst.href, ical.addExdateLine(text, ridLine('EXDATE', inst, masterDtstart(text))), etag);
+    await putObject(inst.href, ical.addExdateLine(text, ridLine('EXDATE', inst, masterDtstart(text))), inst.etag || etag);
   } else if (scope === 'future') {
     const { text, etag } = await getObject(inst.href);
     const m0 = ical.components(ical.parse(text), 'VEVENT').find(v => !ical.prop(v, 'RECURRENCE-ID'));
@@ -295,15 +299,15 @@ export async function deleteEvent(inst, scope = 'all') {
     const rrule = m0 ? ical.propValue(m0, 'RRULE') : '';
     const masterStart = ds ? ical.parseICalDate(ds.value, ds.params)?.date : null;
     // Splitting at (or before) the first occurrence just removes the series.
-    if (!rrule || !masterStart || +inst.start <= +masterStart) { await deleteObject(inst.href); return; }
+    if (!rrule || !masterStart || +inst.start <= +masterStart) { await deleteObject(inst.href, inst.etag || etag); return; }
     const until = inst.allDay
       ? ical.dateOnly(localDate(new Date(+inst.start - DAY)))
       : ical.utc(new Date(+inst.start - 1000).toISOString());
     let out = ical.setMasterProps(text, { RRULE: `RRULE:${ical.rruleWithUntil(rrule, until)}` });
     out = ical.dropForward(out, inst.start);
-    await putObject(inst.href, out, etag);
+    await putObject(inst.href, out, inst.etag || etag);
   } else {
-    await deleteObject(inst.href);
+    await deleteObject(inst.href, inst.etag);
   }
 }
 

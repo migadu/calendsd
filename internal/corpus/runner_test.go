@@ -41,10 +41,14 @@ var passing = map[string]bool{
 	//     different property order and omits sabre's PRODID (same vCard data).
 	//   - testDavx5PropfindHome: current-user-privilege-set has the same 22
 	//     privileges as sabre but in a different order (an unordered set).
-	`Sabre\CardDAV\Davx5Test::testDavx5Multiget`:                                       true,
-	`Sabre\CardDAV\Davx5Test::testDavx5PropfindAddressbook`:                            true,
-	`Sabre\CalDAV\SharingPluginTest::testInviteBadXML`:                                 true,
-	`Sabre\CalDAV\SharingPluginTest::testInviteReply`:                                  true,
+	`Sabre\CardDAV\Davx5Test::testDavx5Multiget`:            true,
+	`Sabre\CardDAV\Davx5Test::testDavx5PropfindAddressbook`: true,
+	`Sabre\CalDAV\SharingPluginTest::testInviteBadXML`:      true,
+	// testInviteReply is intentionally NOT listed: a reply POSTed to the home
+	// without its trailing slash (/calendars/user1) has sabre resolve the
+	// returned calendar against the parent, /calendars/<calendar>; we resolve
+	// it against the home, /calendars/user1/<calendar>, where the sharee's
+	// calendar is (review-2026-12 C8).
 	`Sabre\CalDAV\SharingPluginTest::testInviteWrongUrl`:                               true,
 	`Sabre\CalDAV\SharingPluginTest::testPublish`:                                      true,
 	`Sabre\CalDAV\SharingPluginTest::testPublishWrongUrl`:                              true,

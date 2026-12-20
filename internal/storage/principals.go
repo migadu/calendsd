@@ -197,7 +197,7 @@ var searchColumns = map[xml.Name]string{
 
 // SearchPrincipals implements a substring search over the searchable
 // principal columns.
-func (p *Principals) SearchPrincipals(ctx context.Context, prefix string, search map[xml.Name]string, test string) ([]string, error) {
+func (p *Principals) SearchPrincipals(ctx context.Context, prefix string, search []acl.SearchTerm, test string) ([]string, error) {
 	where, args, ok := searchWhere(prefix, search, test)
 	if !ok {
 		return nil, nil
@@ -210,7 +210,7 @@ func (p *Principals) SearchPrincipals(ctx context.Context, prefix string, search
 // PrincipalsByPrefixInDomain) and the requester itself, at most limit in URI
 // order. Implements acl.ScopedSearcher, so a directory search costs one
 // bounded query however broad its search string is.
-func (p *Principals) SearchPrincipalsScoped(ctx context.Context, prefix string, search map[xml.Name]string, test string, scope dav.ChildScope, limit int) ([]string, error) {
+func (p *Principals) SearchPrincipalsScoped(ctx context.Context, prefix string, search []acl.SearchTerm, test string, scope dav.ChildScope, limit int) ([]string, error) {
 	where, args, ok := searchWhere(prefix, search, test)
 	if !ok {
 		return nil, nil
@@ -235,14 +235,15 @@ func (p *Principals) SearchPrincipalsScoped(ctx context.Context, prefix string, 
 
 // searchWhere builds the WHERE condition of a principal search and its
 // arguments; ok is false when the search can match nothing.
-func searchWhere(prefix string, search map[xml.Name]string, test string) (where string, args []any, ok bool) {
+func searchWhere(prefix string, search []acl.SearchTerm, test string) (where string, args []any, ok bool) {
 	if len(search) == 0 {
 		return "", nil, false
 	}
 	var clauses []string
 	under, _ := prefixBounds(prefix)
 	args = []any{under}
-	for name, needle := range search {
+	for _, term := range search {
+		name, needle := term.Name, term.Match
 		col, known := searchColumns[name]
 		if !known {
 			// Unknown property never matches: allof → no rows, anyof →

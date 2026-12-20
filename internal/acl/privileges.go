@@ -82,6 +82,15 @@ var defaultACL = []ACE{{Privilege: "{DAV:}read", Principal: "{DAV:}authenticated
 // nodeACL returns the effective ACL: node ACL (or the default) plus admin
 // ACEs.
 func (p *Plugin) nodeACL(node dav.Node) []ACE {
+	acl := p.ownACL(node)
+	for _, admin := range p.AdminPrincipals {
+		acl = append(acl, ACE{Privilege: "{DAV:}all", Principal: admin, Protected: true})
+	}
+	return acl
+}
+
+// ownACL is nodeACL without the administrators' implicit ACEs.
+func (p *Plugin) ownACL(node dav.Node) []ACE {
 	var acl []ACE
 	if holder, isACL := node.(ACLHolder); isACL {
 		acl = append(acl, holder.ACL()...)
@@ -96,9 +105,6 @@ func (p *Plugin) nodeACL(node dav.Node) []ACE {
 		case *PrincipalNode, *UserPrincipalNode, *ProxyPrincipalNode:
 			acl = append(acl, ACE{Privilege: "{DAV:}read", Principal: "{DAV:}authenticated", Protected: true})
 		}
-	}
-	for _, admin := range p.AdminPrincipals {
-		acl = append(acl, ACE{Privilege: "{DAV:}all", Principal: admin, Protected: true})
 	}
 	return acl
 }

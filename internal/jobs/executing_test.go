@@ -13,7 +13,7 @@ func TestMutationsRefuseExecutingJob(t *testing.T) {
 	q := newTestQueue(t, db)
 	ops := &Ops{DB: db}
 	id := enqueuePerUser(t, q, "u1", "mailto:a@x.test", "pw")
-	if _, err := q.store.claim(context.Background(), "default"); err != nil {
+	if _, err := q.store.claim(context.Background(), "default", testWorkers); err != nil {
 		t.Fatal(err)
 	}
 	for name, fn := range map[string]func(context.Context, int64) error{

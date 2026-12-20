@@ -851,15 +851,15 @@ func (c *CorePlugin) copyMoveInfo(r *http.Request, sourcePath string) (*copyMove
 		return nil, err
 	}
 
+	// COPY and MOVE take Depth 0 or infinity only (RFC 4918 §9.8.3,
+	// §9.9.2). Depth: 1 used to copy the whole subtree (review-2026-12 D5).
 	depth := DepthInfinity
-	if d := r.Header.Get("Depth"); d != "" {
-		if strings.EqualFold(d, "infinity") {
-			depth = DepthInfinity
-		} else if n, convErr := strconv.Atoi(d); convErr == nil && n >= 0 {
-			depth = n
-		} else {
-			return nil, ErrBadRequest(`The HTTP Depth header may only be "infinity", 0 or a positive integer`)
-		}
+	switch d := strings.TrimSpace(r.Header.Get("Depth")); {
+	case d == "" || strings.EqualFold(d, "infinity"):
+	case d == "0":
+		depth = 0
+	default:
+		return nil, ErrBadRequest(`The HTTP Depth header of a COPY or MOVE may only be "infinity" or 0`)
 	}
 
 	overwrite := true

@@ -3,6 +3,7 @@ package dav
 import (
 	"context"
 	"encoding/xml"
+	"log/slog"
 	"net/http"
 	"slices"
 )
@@ -115,7 +116,14 @@ func (p *PerUserPropsPlugin) PrePropPatch(ctx context.Context, path string, node
 		// carrying only the claimed values.
 		inner := NewPropPatch(values)
 		if err := p.Backend.PropPatch(ctx, perUser, inner); err != nil {
-			return nil, false
+			// A storage failure, not a refusal: 500, as the shared path
+			// answers, not 403 (review-2026-12 D4).
+			slog.ErrorContext(ctx, "per-user property write failed", "path", perUser, "err", err)
+			result := make(map[xml.Name]int, len(values))
+			for n := range values {
+				result[n] = http.StatusInternalServerError
+			}
+			return result, false
 		}
 		result, ok := inner.Commit()
 		return result, ok

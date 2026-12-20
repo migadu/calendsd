@@ -38,7 +38,7 @@ type Backend interface {
 	// SearchPrincipals returns principal paths under prefix whose
 	// properties match every (test=allof) or any (test=anyof) of the
 	// searched name→substring pairs.
-	SearchPrincipals(ctx context.Context, prefix string, search map[xml.Name]string, test string) ([]string, error)
+	SearchPrincipals(ctx context.Context, prefix string, search []SearchTerm, test string) ([]string, error)
 }
 
 // ScopedSearcher is implemented by backends that can run SearchPrincipals
@@ -47,7 +47,7 @@ type Backend interface {
 // URI order. Without it the plugin searches every principal and filters the
 // result, one lookup per match.
 type ScopedSearcher interface {
-	SearchPrincipalsScoped(ctx context.Context, prefix string, search map[xml.Name]string, test string, scope dav.ChildScope, limit int) ([]string, error)
+	SearchPrincipalsScoped(ctx context.Context, prefix string, search []SearchTerm, test string, scope dav.ChildScope, limit int) ([]string, error)
 }
 
 // MemoryBackend is an in-memory principal backend, used by tests and the
@@ -146,7 +146,7 @@ func (m *MemoryBackend) GroupMembership(ctx context.Context, principal string) (
 	return out, nil
 }
 
-func (m *MemoryBackend) SearchPrincipals(ctx context.Context, prefix string, search map[xml.Name]string, test string) ([]string, error) {
+func (m *MemoryBackend) SearchPrincipals(ctx context.Context, prefix string, search []SearchTerm, test string) ([]string, error) {
 	if len(search) == 0 {
 		return nil, nil
 	}
@@ -156,7 +156,8 @@ func (m *MemoryBackend) SearchPrincipals(ctx context.Context, prefix string, sea
 			continue
 		}
 		matches, misses := 0, 0
-		for name, needle := range search {
+		for _, term := range search {
+			name, needle := term.Name, term.Match
 			v, _ := p.Props[name].(string)
 			if strings.Contains(strings.ToLower(v), strings.ToLower(needle)) {
 				matches++

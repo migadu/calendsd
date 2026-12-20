@@ -59,7 +59,7 @@ SELECT id, state, (args->>'generation')::bigint FROM jobs
 // claimOnly moves the one due job to 'executing' without running it.
 func claimOnly(t *testing.T, q *Queue) *claimed {
 	t.Helper()
-	c, err := q.store.claim(context.Background(), "default")
+	c, err := q.store.claim(context.Background(), "default", testWorkers)
 	if err != nil || c == nil {
 		t.Fatalf("claim = %v, %v", c, err)
 	}

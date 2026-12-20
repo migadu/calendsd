@@ -8,11 +8,15 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
+	"golang.org/x/crypto/bcrypt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/auth"
@@ -361,6 +365,7 @@ func TestCardStaleColumns(t *testing.T) {
 func TestMalformedDigest(t *testing.T) {
 	a := testApp()
 	a.Store = weirdStore{}
+	a.ReadOnly = false // check-credentials is refused in read-only mode
 	h := a.Handler()
 
 	// The principal page keeps a malformed digest visible instead of hiding it.
@@ -381,6 +386,7 @@ func TestMalformedDigest(t *testing.T) {
 
 func TestCheckCredentialsParamAndStoreErrors(t *testing.T) {
 	a := testApp()
+	a.ReadOnly = false
 	h := a.Handler()
 	if w := postForm(t, h, "/api/check-credentials", url.Values{}, true); w.Code != http.StatusBadRequest {
 		t.Fatalf("missing username = %d, want 400", w.Code)
@@ -759,8 +765,11 @@ func (f *failWrites) Deletions(ctx context.Context) ([]storage.DeletedPrincipal,
 }
 
 func (f *failWrites) DeleteOrphans(ctx context.Context, check string) (int64, error) {
-	if f.fail == "DeleteOrphans" {
+	switch f.fail {
+	case "DeleteOrphans":
 		return 0, errBoom
+	case "DeleteOrphans:not-deletable":
+		return 0, fmt.Errorf("check %q: %w", check, storage.ErrNotDeletable)
 	}
 	return f.fakeWrites.DeleteOrphans(ctx, check)
 }
@@ -785,7 +794,7 @@ func TestWriteCarveOutErrors(t *testing.T) {
 		{"CancelDelete", "/api/restore-user",
 			url.Values{"username": {"x"}}, http.StatusInternalServerError},
 		{"DeleteOrphans", "/api/delete-orphans",
-			url.Values{"check": {"orphaned-instance"}}, http.StatusBadRequest},
+			url.Values{"check": {"orphaned-instance"}}, http.StatusInternalServerError},
 	}
 	for _, c := range cases {
 		a := testAppB()
@@ -949,5 +958,90 @@ func TestPropstatsOK(t *testing.T) {
 		if got := propstatsOK(c.body); got != c.want {
 			t.Errorf("propstatsOK(%s) = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// check-credentials is a password oracle: refused in read-only mode,
+// limited to maxCredentialChecks a minute, and each answer audited without
+// the password. It was none of these (review-2026-12 O5).
+func TestCheckCredentialsIsGatedAndLimited(t *testing.T) {
+	a := testApp()
+	form := url.Values{"username": {"alice"}, "password": {"hunter2"}}
+	if w := postForm(t, a.Handler(), "/api/check-credentials", form, true); w.Code != http.StatusForbidden {
+		t.Errorf("read-only check-credentials = %d, want 403", w.Code)
+	}
+
+	a.ReadOnly = false
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	h := a.Handler()
+	for i := 0; i < maxCredentialChecks; i++ {
+		if w := postForm(t, h, "/api/check-credentials", form, true); w.Code != http.StatusOK {
+			t.Fatalf("check %d = %d", i+1, w.Code)
+		}
+	}
+	if w := postForm(t, h, "/api/check-credentials", form, true); w.Code != http.StatusTooManyRequests {
+		t.Errorf("check %d in a minute = %d, want 429", maxCredentialChecks+1, w.Code)
+	}
+	if !strings.Contains(logs.String(), "action=check-credentials") || !strings.Contains(logs.String(), "username=alice") {
+		t.Errorf("no audit line for the checks:\n%.400s", logs.String())
+	}
+	if strings.Contains(logs.String(), "hunter2") {
+		t.Error("the password was logged")
+	}
+}
+
+// delete-orphans answers a check it cannot delete for with 400 and a
+// refusal line, and a storage failure with a generic 500, not the raw
+// driver error (review-2026-12 O6).
+func TestDeleteOrphansErrors(t *testing.T) {
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	for fail, want := range map[string]int{
+		"DeleteOrphans:not-deletable": http.StatusBadRequest,
+		"DeleteOrphans":               http.StatusInternalServerError,
+	} {
+		logs.Reset()
+		a := testAppB()
+		a.Writes = &failWrites{fail: fail}
+		a.ReadOnly = false
+		w := postForm(t, a.Handler(), "/api/delete-orphans", url.Values{"check": {"nope"}}, true)
+		if w.Code != want {
+			t.Errorf("%s = %d, want %d", fail, w.Code, want)
+		}
+		if strings.Contains(w.Body.String(), errBoom.Error()) {
+			t.Errorf("%s: the storage error reached the browser: %s", fail, w.Body.String())
+		}
+		if !strings.Contains(logs.String(), "admin write refused") {
+			t.Errorf("%s: no refusal line logged", fail)
+		}
+	}
+}
+
+// A request without credentials is answered 401 without a bcrypt
+// comparison, which every unauthenticated request used to cost
+// (review-2026-12 O8).
+func TestPanelAuthSkipsBcryptWithoutCredentials(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), 12) // about 0.2 s per comparison
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAddress, byUser := adminThrottle()
+	h := basicAuthWith(map[string]string{"op": string(hash)}, byAddress, byUser,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	start := time.Now()
+	for range 20 {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("no credentials = %d, want 401", w.Code)
+		}
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("20 requests without credentials took %v; each ran bcrypt", took)
 	}
 }

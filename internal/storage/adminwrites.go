@@ -32,6 +32,9 @@ var (
 	ErrNotScheduled     = errors.New("not scheduled for deletion")
 )
 
+// ErrNotDeletable is DeleteOrphans asked for a check it has no delete for.
+var ErrNotDeletable = errors.New("not a deletable check")
+
 // IsOperatorRefusal reports whether err is one of the refusals above.
 func IsOperatorRefusal(err error) bool {
 	return errors.Is(err, ErrAlreadyExists) || errors.Is(err, ErrHoldsCollections) ||
@@ -592,7 +595,7 @@ func (w *AdminWrites) DeleteOrphans(ctx context.Context, check string) (int64, e
 	}
 	query, ok := deletableOrphanSQL[check]
 	if !ok {
-		return 0, fmt.Errorf("check %q is not deletable", check)
+		return 0, fmt.Errorf("check %q: %w", check, ErrNotDeletable)
 	}
 	res, err := w.DB.ExecContext(ctx, query)
 	if err != nil {
