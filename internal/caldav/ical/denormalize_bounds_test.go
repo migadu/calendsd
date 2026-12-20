@@ -1,0 +1,76 @@
+package ical
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func boundsOf(t *testing.T, components ...string) (first, last time.Time) {
+	t.Helper()
+	data := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" + strings.Join(components, "") + "END:VCALENDAR\r\n"
+	d, err := Denormalize([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return time.Unix(*d.FirstOccurrence, 0).UTC(), time.Unix(*d.LastOccurrence, 0).UTC()
+}
+
+func vevent(lines ...string) string {
+	return "BEGIN:VEVENT\r\nUID:s\r\nDTSTAMP:20270101T000000Z\r\n" + strings.Join(lines, "\r\n") + "\r\nEND:VEVENT\r\n"
+}
+
+var (
+	weeklyMaster  = vevent("DTSTART:20270111T100000Z", "DTEND:20270111T110000Z", "RRULE:FREQ=WEEKLY")
+	movedOverride = vevent("RECURRENCE-ID:20270118T100000Z", "DTSTART:20270119T100000Z", "DTEND:20270119T110000Z")
+)
+
+// The series is bounded by its master wherever the override is written
+// (review-2026-12 C3: an override first made the series one hour long, and
+// the prefilter dropped it from every other window).
+func TestBoundsComeFromTheMasterWhateverTheOrder(t *testing.T) {
+	for name, comps := range map[string][]string{
+		"master first":   {weeklyMaster, movedOverride},
+		"override first": {movedOverride, weeklyMaster},
+	} {
+		first, last := boundsOf(t, comps...)
+		if !first.Equal(time.Date(2027, 1, 11, 10, 0, 0, 0, time.UTC)) || !last.Equal(maxDate) {
+			t.Errorf("%s: bounds %v – %v, want 2027-01-11 10:00 – the 2038 cap", name, first, last)
+		}
+	}
+
+	d, err := Denormalize([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" + movedOverride + weeklyMaster + "END:VCALENDAR\r\n"))
+	if err != nil || d.UID != "s" || d.ComponentType != "VEVENT" {
+		t.Errorf("Denormalize = %+v, %v", d, err)
+	}
+}
+
+// An object of overrides only (an attendee invited to some occurrences) is
+// bounded by all of them.
+func TestBoundsOfOverridesOnly(t *testing.T) {
+	first, last := boundsOf(t,
+		vevent("RECURRENCE-ID:20270125T100000Z", "DTSTART:20270125T100000Z", "DTEND:20270125T110000Z"),
+		vevent("RECURRENCE-ID:20270111T100000Z", "DTSTART:20270111T090000Z", "DTEND:20270111T100000Z"),
+		vevent("RECURRENCE-ID:20270118T100000Z", "DTSTART:20270118T100000Z", "DTEND:20270118T120000Z"))
+	if !first.Equal(time.Date(2027, 1, 11, 9, 0, 0, 0, time.UTC)) || !last.Equal(time.Date(2027, 1, 25, 11, 0, 0, 0, time.UTC)) {
+		t.Errorf("bounds %v – %v, want 2027-01-11 09:00 – 2027-01-25 11:00", first, last)
+	}
+}
+
+// An occurrence moved before the series start, or an RDATE before DTSTART,
+// starts the object (review-2026-12 C4: the first occurrence was always
+// DTSTART, and a query for the moved occurrence's day missed it).
+func TestFirstOccurrenceBeforeDTSTART(t *testing.T) {
+	early := vevent("RECURRENCE-ID:20270111T100000Z", "DTSTART:20270108T100000Z", "DTEND:20270108T110000Z")
+	for name, comps := range map[string][]string{
+		"infinite rule, override moved earlier": {weeklyMaster, early},
+		"finite rule, override moved earlier": {vevent("DTSTART:20270111T100000Z", "DTEND:20270111T110000Z",
+			"RRULE:FREQ=WEEKLY;COUNT=4"), early},
+		"infinite rule, RDATE before DTSTART": {vevent("DTSTART:20270111T100000Z", "DTEND:20270111T110000Z",
+			"RRULE:FREQ=WEEKLY", "RDATE:20270108T100000Z")},
+	} {
+		if first, _ := boundsOf(t, comps...); !first.Equal(time.Date(2027, 1, 8, 10, 0, 0, 0, time.UTC)) {
+			t.Errorf("%s: first occurrence %v, want 2027-01-08 10:00", name, first)
+		}
+	}
+}

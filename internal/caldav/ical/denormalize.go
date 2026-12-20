@@ -64,13 +64,7 @@ func Denormalize(data []byte) (*Denormalized, error) {
 	// occurrence-bounds computation can parse their date-times.
 	ResolveNonIANATZIDs(cal)
 
-	var comp *goical.Component
-	for _, child := range cal.Children {
-		if child.Name != goical.CompTimezone {
-			comp = child
-			break
-		}
-	}
+	comp := masterComponent(cal)
 	if comp == nil {
 		return nil, ErrNoComponent
 	}
@@ -94,9 +88,15 @@ func Denormalize(data []byte) (*Denormalized, error) {
 	}
 
 	if comp.Name == goical.CompEvent {
-		// Overridden instances can extend the object's last occurrence
-		// beyond what the master's RRULE alone implies.
-		first, last, err := eventOccurrenceBounds(comp, overridesOf(cal, comp, time.UTC))
+		var first, last time.Time
+		if comp.Props.Get(goical.PropRecurrenceID) != nil {
+			// No master: an attendee invited to some occurrences only.
+			first, last, err = overridesOnlyBounds(cal, comp)
+		} else {
+			// Overridden instances can move the object's first or last
+			// occurrence past what the master's RRULE alone implies.
+			first, last, err = eventOccurrenceBounds(comp, overridesOf(cal, comp, time.UTC))
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -105,6 +105,53 @@ func Denormalize(data []byte) (*Denormalized, error) {
 		d.LastOccurrence = clampUnix(last)
 	}
 	return d, nil
+}
+
+// masterComponent returns the component an object is about: the first one
+// that is neither a VTIMEZONE nor an override (RECURRENCE-ID), or, in an
+// object of overrides only, the first override. Taking the first component
+// whatever it was made an override written before its master the bounds of
+// the whole series, and the time-range prefilter then dropped the series
+// from every query outside that one occurrence (review-2026-12 C3).
+func masterComponent(cal *goical.Calendar) *goical.Component {
+	var override *goical.Component
+	for _, child := range cal.Children {
+		if child.Name == goical.CompTimezone {
+			continue
+		}
+		if child.Props.Get(goical.PropRecurrenceID) == nil {
+			return child
+		}
+		if override == nil {
+			override = child
+		}
+	}
+	return override
+}
+
+// overridesOnlyBounds bounds an object that holds only overridden instances
+// of one UID by the earliest start and the latest end among them.
+func overridesOnlyBounds(cal *goical.Calendar, first *goical.Component) (start, end time.Time, err error) {
+	uid := first.Props.Get(goical.PropUID)
+	for _, child := range cal.Children {
+		if child.Name != first.Name {
+			continue
+		}
+		if u := child.Props.Get(goical.PropUID); (u == nil) != (uid == nil) || (u != nil && u.Value != uid.Value) {
+			continue
+		}
+		s, e, err := overrideStartEnd(child)
+		if err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+		if start.IsZero() || s.Before(start) {
+			start = s
+		}
+		if e.After(end) {
+			end = e
+		}
+	}
+	return start, end, nil
 }
 
 func clampUnix(t time.Time) *int64 {
@@ -145,14 +192,29 @@ func eventOccurrenceBounds(comp *goical.Component, ovByRID map[int64]*goical.Com
 		return dtstart, end, nil
 	}
 
-	// Recurring event. Infinite rules (no UNTIL, no COUNT) cap at maxDate.
-	if roption != nil && roption.Until.IsZero() && roption.Count == 0 {
-		return dtstart, maxDate, nil
-	}
-
 	set, err := recurrenceSet(comp, time.UTC)
 	if err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("building recurrence set: %w", err)
+	}
+
+	// Recurring event. Infinite rules (no UNTIL, no COUNT) cap at maxDate.
+	// The first occurrence is not always DTSTART: an RDATE can come before
+	// it, and an override can move an occurrence earlier (review-2026-12 C4).
+	if roption != nil && roption.Until.IsZero() && roption.Count == 0 {
+		first = dtstart
+		// A rule's instances never start before DTSTART; only an RDATE can,
+		// so the set is iterated only then.
+		if len(comp.Props[goical.PropRecurrenceDates]) > 0 {
+			if start, ok := set.Iterator()(); ok && start.Before(first) {
+				first = start
+			}
+		}
+		for _, ov := range ovByRID {
+			if os, _, e := overrideStartEnd(ov); e == nil && os.Before(first) {
+				first = os
+			}
+		}
+		return first, maxDate, nil
 	}
 	// A plain occurrence's end is its start plus the master duration; an
 	// overridden instance (RECURRENCE-ID) uses its own end, which can push
@@ -202,6 +264,10 @@ func eventOccurrenceBounds(comp *goical.Component, ovByRID map[int64]*goical.Com
 	// Walk occurrences in start order, taking each end until one reaches
 	// maxDate.
 	slices.SortFunc(occs, func(a, b occurrence) int { return a.start.Compare(b.start) })
+	first = dtstart
+	if occs[0].start.Before(first) {
+		first = occs[0].start
+	}
 	last = occs[0].end
 	for _, o := range occs {
 		last = o.end
@@ -223,7 +289,7 @@ func eventOccurrenceBounds(comp *goical.Component, ovByRID map[int64]*goical.Com
 			last = bound
 		}
 	}
-	return dtstart, last, nil
+	return first, last, nil
 }
 
 // overrideStartEnd returns an overridden instance's own start and end.
