@@ -377,3 +377,22 @@ func TestInviteReplySharedAsBaseURI(t *testing.T) {
 		t.Errorf("shared-as href did not carry the BaseURI:\n%s", body)
 	}
 }
+
+// A POST to the home without its trailing slash answers the same href as
+// one with it. It used to resolve against the parent: /dav/calendars/x
+// (review-2026-12 C8).
+func TestInviteReplySharedAsWithoutTrailingSlash(t *testing.T) {
+	_, servers := sharedSharingBase("/dav/")
+	user2 := servers["principals/user2"]
+	reply := `<?xml version="1.0"?><cs:invite-reply xmlns:cs="http://calendarserver.org/ns/" xmlns:d="DAV:">
+	  <cs:hosturl><d:href>/dav/calendars/user1/cal1</d:href></cs:hosturl>
+	  <cs:invite-accepted/>
+	</cs:invite-reply>`
+	w := req(t, user2, "POST", "/dav/calendars/user2", reply, "Content-Type", "application/xml")
+	if w.Code != 200 {
+		t.Fatalf("invite-reply POST = %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `<href xmlns="DAV:">/dav/calendars/user2/calendars/blabla/calendar</href>`) {
+		t.Errorf("shared-as href not under the home:\n%s", w.Body.String())
+	}
+}
