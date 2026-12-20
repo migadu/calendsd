@@ -233,24 +233,32 @@ type groupMemberInfo struct{ address, name, email string }
 // scheduled on behalf of, counts. Expansion writes the members into the
 // writer's own stored object, so expanding a group of another domain would
 // hand its member list to anyone who put the group's address on an event.
-func (p *SchedulePlugin) groupMembers(ctx context.Context, address, ownerURI string) (members []groupMemberInfo, groupEmail string, isGroup bool) {
+//
+// At most maxGroupMembersRead members are looked up: past that, more than
+// one event can invite are read and the expansion is cut short (truncated).
+// Before, a group of 50,000 cost 50,000 principal lookups per PUT
+// (review-2026-12 S7).
+func (p *SchedulePlugin) groupMembers(ctx context.Context, address, ownerURI string) (members []groupMemberInfo, groupEmail string, isGroup, truncated bool) {
 	uri := principalForAddress(ctx, p.server, address)
 	if uri == "" || !p.sameDomain(ctx, ownerURI, uri) {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	node, err := p.server.Tree.NodeForPath(ctx, uri)
 	if err != nil {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	holder, ok := node.(acl.PrincipalHolder)
 	if !ok {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	set, err := holder.GroupMemberSet(ctx)
 	if err != nil || len(set) == 0 {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	groupEmail = principalEmail(ctx, node)
+	if len(set) > maxGroupMembersRead {
+		set, truncated = set[:maxGroupMembersRead], true
+	}
 	for _, memberURI := range set {
 		mnode, err := p.server.Tree.NodeForPath(ctx, memberURI)
 		if err != nil {
@@ -274,7 +282,7 @@ func (p *SchedulePlugin) groupMembers(ctx context.Context, address, ownerURI str
 			address: addr, name: principalName(ctx, mnode), email: principalEmail(ctx, mnode),
 		})
 	}
-	return members, groupEmail, true
+	return members, groupEmail, true, truncated
 }
 
 // expandGroupAttendees rewrites each group ATTENDEE into a display-only
@@ -284,6 +292,10 @@ func (p *SchedulePlugin) groupMembers(ctx context.Context, address, ownerURI str
 // maxExpandedAttendees caps how many members a single event's group ATTENDEEs
 // expand into, bounding scheduling/iMIP fan-out (mail-amplification defense).
 const maxExpandedAttendees = 250
+
+// maxGroupMembersRead is how many of a group's members are looked up: the
+// expansion cap, with as many again for members already invited directly.
+const maxGroupMembersRead = 2 * maxExpandedAttendees
 
 func (p *SchedulePlugin) expandGroupAttendees(ctx context.Context, cal *goical.Calendar, ownerURI string) bool {
 	changed := false
@@ -296,16 +308,17 @@ func (p *SchedulePlugin) expandGroupAttendees(ctx context.Context, cal *goical.C
 		members    []groupMemberInfo
 		groupEmail string
 		isGroup    bool
+		truncated  bool
 	}
 	memo := map[string]lookup{}
-	groupMembers := func(address string) ([]groupMemberInfo, string, bool) {
+	groupMembers := func(address string) ([]groupMemberInfo, string, bool, bool) {
 		key := strings.ToLower(strings.TrimSpace(address))
 		l, known := memo[key]
 		if !known {
-			l.members, l.groupEmail, l.isGroup = p.groupMembers(ctx, address, ownerURI)
+			l.members, l.groupEmail, l.isGroup, l.truncated = p.groupMembers(ctx, address, ownerURI)
 			memo[key] = l
 		}
-		return l.members, l.groupEmail, l.isGroup
+		return l.members, l.groupEmail, l.isGroup, l.truncated
 	}
 	for _, comp := range cal.Children {
 		if comp.Name != goical.CompEvent {
@@ -323,7 +336,7 @@ func (p *SchedulePlugin) expandGroupAttendees(ctx context.Context, cal *goical.C
 			if atts[i].Params.Get("CUTYPE") == "X-SERVER-GROUP" {
 				continue // already expanded
 			}
-			members, groupEmail, isGroup := groupMembers(atts[i].Value)
+			members, groupEmail, isGroup, truncated := groupMembers(atts[i].Value)
 			if !isGroup {
 				continue
 			}
@@ -339,6 +352,10 @@ func (p *SchedulePlugin) expandGroupAttendees(ctx context.Context, cal *goical.C
 			}
 			atts[i].Params.Del("PARTSTAT")
 			atts[i].Params.Del("RSVP")
+			if truncated {
+				// Members past those read are not invited.
+				atts[i].Params.Set("SCHEDULE-STATUS", "5.3")
+			}
 
 			for _, m := range members {
 				// Bound fan-out: a huge (or maliciously crafted) group must not
