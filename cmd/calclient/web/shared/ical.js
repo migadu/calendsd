@@ -436,7 +436,7 @@ export function addOverride(text, overrideEventLines) {
 // the form of its DTSTART. Returns the new text, or '' when no VEVENT is left
 // (a copy that held only those occurrences), which the caller deletes.
 export function cancelOccurrences(text, ridLines) {
-  const cancelled = ridLines.map(l => ({ at: lineInstant(l), allDay: /VALUE=DATE(?!-)/i.test(l) || /:\d{8}$/.test(l) }))
+  const cancelled = ridLines.map(l => ({ at: lineInstant(l), day: (parseLine(l)?.value ?? '').slice(0, 8) }))
     .filter(c => !Number.isNaN(c.at));
   if (!cancelled.length) return text;
   let lines = unfold(text);
@@ -463,8 +463,16 @@ export function cancelOccurrences(text, ridLines) {
     const p = parseLine(l);
     return p ? p.value.split(',').map(v => +(parseICalDate(v.trim(), p.params)?.date ?? NaN)) : [];
   }));
-  const add = cancelled.filter(c => !excluded.has(c.at))
-    .map(c => occurrenceLine('EXDATE', new Date(c.at), c.allDay, ds));
+  // The EXDATE takes the master's form, not the RECURRENCE-ID's: an all-day
+  // series is excluded by the occurrence's date (a date-time EXDATE excludes
+  // nothing from it), read from the RECURRENCE-ID's own digits rather than
+  // its instant, which west of UTC falls on the day before.
+  const allDay = !!ds && (/^DATE$/i.test(ds.params?.VALUE ?? '') || /^\d{8}$/.test(ds.value));
+  const add = cancelled
+    .map(c => allDay && /^\d{8}$/.test(c.day)
+      ? { at: +new Date(+c.day.slice(0, 4), +c.day.slice(4, 6) - 1, +c.day.slice(6, 8)) } : c)
+    .filter(c => !excluded.has(c.at))
+    .map(c => occurrenceLine('EXDATE', new Date(c.at), allDay, ds));
   lines.splice(range[1], 0, ...add);
   return fold(lines);
 }

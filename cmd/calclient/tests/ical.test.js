@@ -733,6 +733,8 @@ test('cancelOccurrences removes only the cancelled occurrences', () => {
   // All-day series.
   const allDay = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:d\r\nDTSTART;VALUE=DATE:20270104\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
   assert.match(ical.cancelOccurrences(allDay, ['RECURRENCE-ID;VALUE=DATE:20270106']), /EXDATE;VALUE=DATE:20270106/);
+  // Named by a date-time, it is still excluded by its date.
+  assert.match(ical.cancelOccurrences(allDay, ['RECURRENCE-ID:20270106T000000Z']), /EXDATE;VALUE=DATE:20270106\r\n/);
 
   // A copy that holds only the cancelled occurrence (an attendee invited to
   // that one) is left empty, for the caller to delete.
