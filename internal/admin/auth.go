@@ -116,6 +116,15 @@ func basicAuthWith(creds map[string]string, byAddress, byUser *auth.Throttle, ne
 				return
 			}
 		}
+		if !ok {
+			// No credentials: nothing to compare, so no bcrypt. Every
+			// unauthenticated request cost one, a cheap way to load the
+			// panel's CPU (review-2026-12 O8). The decoy still evens out known
+			// and unknown usernames below.
+			w.Header().Set("WWW-Authenticate", `Basic realm="calendsd-admin", charset="UTF-8"`)
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
 		hash, known := creds[user]
 		if !known {
 			hash = decoy

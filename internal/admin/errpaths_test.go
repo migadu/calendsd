@@ -9,12 +9,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"golang.org/x/crypto/bcrypt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/auth"
@@ -1017,5 +1019,29 @@ func TestDeleteOrphansErrors(t *testing.T) {
 		if !strings.Contains(logs.String(), "admin write refused") {
 			t.Errorf("%s: no refusal line logged", fail)
 		}
+	}
+}
+
+// A request without credentials is answered 401 without a bcrypt
+// comparison, which every unauthenticated request used to cost
+// (review-2026-12 O8).
+func TestPanelAuthSkipsBcryptWithoutCredentials(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), 12) // about 0.2 s per comparison
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAddress, byUser := adminThrottle()
+	h := basicAuthWith(map[string]string{"op": string(hash)}, byAddress, byUser,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	start := time.Now()
+	for range 20 {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("no credentials = %d, want 401", w.Code)
+		}
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("20 requests without credentials took %v; each ran bcrypt", took)
 	}
 }
