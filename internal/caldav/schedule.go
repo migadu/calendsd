@@ -246,6 +246,9 @@ func (p *SchedulePlugin) InterceptWrite(r *http.Request, path string, data []byt
 	}
 
 	addresses := p.addressesForPrincipal(r.Context(), calNode.Owner())
+	if err := checkOrganizerKept(oldCal, newCal, addresses); err != nil {
+		return nil, err
+	}
 	// The attendee cap applies to the ORGANIZER's copy only: that is the
 	// object whose attendees are messaged. An attendee saving their own copy
 	// of a large meeting (delivered to them, not written by them) sends one
