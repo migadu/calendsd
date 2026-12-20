@@ -95,3 +95,32 @@ func TestCopyMoveOntoAncestorRefused(t *testing.T) {
 		}
 	}
 }
+
+// COPY and MOVE take Depth 0 or infinity. Depth: 1 used to copy the whole
+// subtree, grandchildren included (review-2026-12 D5).
+func TestCopyDepthIsZeroOrInfinity(t *testing.T) {
+	copyWith := func(depth string) (int, *memColl) {
+		deep := newMemColl("deep", &memFile{name: "g.ics", contents: []byte("g"), etag: `"g"`})
+		src := newMemColl("src", &memFile{name: "e.ics", contents: []byte("e"), etag: `"e"`}, deep)
+		root := newMemColl("root", src)
+		s := NewServer("/", root)
+		req := httptest.NewRequest("COPY", "/src", nil)
+		req.Header.Set("Destination", "/dst")
+		if depth != "" {
+			req.Header.Set("Depth", depth)
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec.Code, root
+	}
+	for _, depth := range []string{"1", "2", "-1", "x"} {
+		if code, root := copyWith(depth); code != http.StatusBadRequest || childExists(t, root, "dst") {
+			t.Errorf("COPY Depth: %s = %d, want 400 and no copy", depth, code)
+		}
+	}
+	for _, depth := range []string{"", "infinity", "0"} {
+		if code, root := copyWith(depth); code >= 400 || !childExists(t, root, "dst") {
+			t.Errorf("COPY Depth: %q = %d, want a copy", depth, code)
+		}
+	}
+}
