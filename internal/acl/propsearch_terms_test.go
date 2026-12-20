@@ -35,3 +35,22 @@ func TestPrincipalPropertySearchKeepsRepeatedTerms(t *testing.T) {
 		t.Errorf("Ann and Smith found:\n%s", got)
 	}
 }
+
+// More terms than maxSearchTerms are refused: each is a LIKE over every
+// principal, and repeated without bound they passed Postgres's
+// bind-parameter limit (review of review-2026-12 D8).
+func TestPrincipalPropertySearchTermsAreBounded(t *testing.T) {
+	backend := &acl.MemoryBackend{Principals: []acl.Principal{withEmail("principals/admin", "admin@example.org")}}
+	term := `<d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search>`
+	body := func(n int) string {
+		return `<?xml version="1.0"?><d:principal-property-search xmlns:d="DAV:">` + strings.Repeat(term, n) +
+			`<d:prop><d:displayname/></d:prop></d:principal-property-search>`
+	}
+	srv := proxyServer(t, backend, "principals/admin")
+	if w := do(t, srv, "REPORT", "/principals/", body(16)); w.Code != 207 {
+		t.Errorf("16 terms = %d", w.Code)
+	}
+	if w := do(t, srv, "REPORT", "/principals/", body(17)); w.Code != 400 {
+		t.Errorf("17 terms = %d, want 400", w.Code)
+	}
+}

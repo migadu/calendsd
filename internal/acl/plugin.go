@@ -270,6 +270,9 @@ type principalPropertySearchXML struct {
 	} `xml:"prop"`
 }
 
+// maxSearchTerms bounds the terms of one principal-property-search.
+const maxSearchTerms = 16
+
 // SearchTerm is one term of a principal-property-search: a substring
 // (Match) of one property's value.
 type SearchTerm struct {
@@ -302,6 +305,12 @@ func (p *Plugin) principalPropertySearchReport(body []byte, path string, w http.
 			}
 			search = append(search, SearchTerm{Name: name, Match: ps.Match})
 		}
+	}
+	// Each term is a LIKE over every principal row; clients send two or
+	// three. Unbounded, one body of repeated terms became tens of thousands
+	// of clauses, past Postgres's bind-parameter limit.
+	if len(search) > maxSearchTerms {
+		return dav.ErrBadRequest("A principal-property-search may have at most %d terms", maxSearchTerms)
 	}
 	var props []xml.Name
 	if req.Prop != nil {
