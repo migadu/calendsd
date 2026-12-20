@@ -182,6 +182,9 @@ Commands:
   schema apply [--db DSN] [--timeout DUR] [--lock-timeout DUR]
                                            Apply the calendsd extension schema built into this
                                            binary; re-runnable, all or nothing (the deploy runs it)
+  schema refresh-occurrences [--dry-run] [--db DSN] [--batch N] [--json]
+                                           Recompute the stored occurrence bounds time-range
+                                           queries rely on; re-runnable, safe on a live server
   version                                  Show version information
 
 Examples:

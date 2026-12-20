@@ -110,3 +110,64 @@ func TestTimeRangeFindsEveryOccurrence(t *testing.T) {
 		}
 	}
 }
+
+// Rows stored with the bounds the old Denormalize computed are found and
+// rewritten by RefreshOccurrences, which a dry run only counts.
+func TestRefreshOccurrences(t *testing.T) {
+	db := storagetest.NewDB(t, "calserver_refresh_occurrences")
+	mustExec(t, db,
+		`INSERT INTO calendars (synctoken, components) VALUES (1, 'VEVENT,VTODO');
+		 INSERT INTO calendarinstances (calendarid, principaluri, access, uri)
+		 VALUES (currval('calendars_id_seq'), 'principals/admin', 1, 'default')`)
+	var calID int64
+	if err := db.QueryRow(`SELECT id FROM calendars LIMIT 1`).Scan(&calID); err != nil {
+		t.Fatal(err)
+	}
+	backend := &storage.CalDAV{DB: db}
+	id := caldav.CalendarID{Calendar: strconv.FormatInt(calID, 10)}
+	data := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:of\r\nDTSTAMP:20270101T000000Z\r\nRECURRENCE-ID:20270118T100000Z\r\n" +
+		"DTSTART:20270119T100000Z\r\nDTEND:20270119T110000Z\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:of\r\nDTSTAMP:20270101T000000Z\r\nDTSTART:20270111T100000Z\r\n" +
+		"DTEND:20270111T110000Z\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	for _, name := range []string{"a.ics", "b.ics", "c.ics"} {
+		if _, err := backend.CreateCalendarObject(t.Context(), id, name, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wantFirst, wantLast int64
+	if err := db.QueryRow(`SELECT firstoccurence, lastoccurence FROM calendarobjects WHERE uri = 'a.ics'`).Scan(&wantFirst, &wantLast); err != nil {
+		t.Fatal(err)
+	}
+	// What the old code stored: the override's hour.
+	oldFirst := time.Date(2027, 1, 19, 10, 0, 0, 0, time.UTC).Unix()
+	mustExec(t, db, `UPDATE calendarobjects SET firstoccurence = `+strconv.FormatInt(oldFirst, 10)+
+		`, lastoccurence = `+strconv.FormatInt(oldFirst+3600, 10)+` WHERE uri IN ('a.ics', 'c.ics')`)
+
+	q := &storage.AdminQueries{DB: db}
+	res, err := q.RefreshOccurrences(t.Context(), true, 2)
+	if err != nil || res.Scanned != 3 || res.Stale != 2 || res.Updated != 0 {
+		t.Fatalf("dry run = %+v, %v; want 3 scanned, 2 stale, 0 updated", res, err)
+	}
+	res, err = q.RefreshOccurrences(t.Context(), false, 2)
+	if err != nil || res.Stale != 2 || res.Updated != 2 {
+		t.Fatalf("refresh = %+v, %v; want 2 stale, 2 updated", res, err)
+	}
+	rows, err := db.Query(`SELECT firstoccurence, lastoccurence FROM calendarobjects`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var first, last int64
+		if err := rows.Scan(&first, &last); err != nil {
+			t.Fatal(err)
+		}
+		if first != wantFirst || last != wantLast {
+			t.Errorf("bounds %d, %d after the refresh; want %d, %d", first, last, wantFirst, wantLast)
+		}
+	}
+	if res, err := q.RefreshOccurrences(t.Context(), false, 2); err != nil || res.Stale != 0 {
+		t.Errorf("second refresh = %+v, %v; want nothing stale", res, err)
+	}
+}
