@@ -32,7 +32,7 @@ function serve(objects) {
       return objects[url] == null ? new Response('', { status: 404 })
         : new Response(objects[url], { status: 200, headers: { ETag: '"e1"', 'Content-Type': 'text/calendar' } });
     }
-    writes.push({ method, url, body: opts.body, ifMatch: opts.headers?.['If-Match'] });
+    writes.push({ method, url, body: opts.body, ifMatch: opts.headers?.['If-Match'], scheduleReply: opts.headers?.['Schedule-Reply'] });
     if (method === 'DELETE') delete objects[url];
     else objects[url] = opts.body;
     return new Response(null, { status: 204 });
@@ -92,7 +92,23 @@ test('removing an occurrence CANCEL keeps the rest of the series', async () => {
   const put = writes.find(w => w.url === stored);
   assert.equal(put.method, 'PUT');
   assert.equal(put.ifMatch, '"e1"');
+  // The organizer cancelled it: no decline goes back in Bob's name.
+  assert.equal(put.scheduleReply, 'F');
   assert.match(objects[stored], /RRULE:FREQ=WEEKLY/);
   assert.match(objects[stored], /EXDATE:20270111T090000Z/);
   assert.ok(writes.some(w => w.method === 'DELETE' && w.url === '/calendars/bob/inbox/c.ics'));
+});
+
+// A CANCEL superseded by a newer REQUEST hands the older REQUESTs it moots to
+// that REQUEST; they used to drop out of the panel and stay in the inbox.
+test('a CANCEL superseded by a newer REQUEST keeps the older ones it moots', async () => {
+  serve({
+    '/calendars/bob/inbox/a.ics': series(5),
+    '/calendars/bob/inbox/b.ics': occurrence('REQUEST', '20270111T090000Z', 1),
+    '/calendars/bob/inbox/c.ics': series(3).replace('METHOD:REQUEST', 'METHOD:CANCEL'),
+  });
+  await loadInvites();
+  assert.deepEqual(state.invites.map(i => i.method), ['REQUEST']);
+  assert.deepEqual([...state.invites[0].superseded].sort(),
+    ['/calendars/bob/inbox/b.ics', '/calendars/bob/inbox/c.ics']);
 });

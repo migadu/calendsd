@@ -79,16 +79,21 @@ export async function loadInvites() {
   }
   for (const it of [...out]) { // copy: stale CANCELs are spliced out of `out`
     if (it.method !== 'CANCEL' || !it.uid) continue;
+    // The card the REQUESTs this CANCEL moots are cleaned up with: the CANCEL,
+    // or the newer REQUEST that superseded it. One left on neither would
+    // vanish from the panel and stay in the inbox.
+    let into = it;
     for (const [key, req] of [...byKey]) {
-      if (req.uid !== it.uid || (it.part && req.part !== it.part)) continue;
+      if (req.uid !== it.uid || (it.part && req.part !== it.part) || req === into) continue;
       if (it.seq >= req.seq) {
-        it.superseded = [...(it.superseded ?? []), ...(req.superseded ?? []), req.href];
+        into.superseded = [...(into.superseded ?? []), ...(req.superseded ?? []), req.href];
         byKey.delete(key);
-      } else if (out.includes(it)) {
+      } else if (into === it) {
         // A re-invitation after a cancellation: the newer REQUEST wins and the
         // stale CANCEL is cleaned up alongside it.
         req.superseded = [...(req.superseded ?? []), ...(it.superseded ?? []), it.href];
         out.splice(out.indexOf(it), 1);
+        into = req;
       }
     }
   }
@@ -204,7 +209,9 @@ export async function removeCancelled(invite) {
       try { copy = await getObject(t); } catch { continue; } // no copy there
       const left = ical.cancelOccurrences(copy.text, rids);
       if (!left) await deleteObject(t);
-      else if (left !== copy.text) await putObject(t, left, copy.etag);
+      // Schedule-Reply: F — the organizer cancelled these occurrences; the
+      // server must not answer them with a decline in the user's name.
+      else if (left !== copy.text) await putObject(t, left, copy.etag, undefined, { 'Schedule-Reply': 'F' });
     }
     for (const href of [invite.href, ...(invite.superseded ?? [])]) {
       await deleteObject(href).catch(() => {});
