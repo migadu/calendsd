@@ -51,6 +51,9 @@ type Options struct {
 	// constant rather than a rule.
 	DefaultBookURI  string
 	DefaultBookName string
+	// MaxSuggestions is how many addresses a principal's suggestions keep
+	// ([limits] max_contact_suggestions); zero keeps every one.
+	MaxSuggestions int
 	// SuggestionScanLimit is the card count above which suggestions are served
 	// from contact_frecency alone rather than also scanning card content per
 	// keystroke. p99 is 446 cards; the largest book is 20,782, which would cost
@@ -113,7 +116,7 @@ func New(db *sql.DB, backend auth.Backend, tombstoned func(context.Context, stri
 		tombstoned: tombstoned,
 		cards:      &storage.CardDAV{DB: db, Quota: opts.Quota},
 		contacts:   &storage.Contacts{DB: db},
-		frecency:   &storage.Frecency{DB: db},
+		frecency:   &storage.Frecency{DB: db, MaxRows: opts.MaxSuggestions},
 		opts:       opts.withDefaults(),
 		mux:        http.NewServeMux(),
 	}

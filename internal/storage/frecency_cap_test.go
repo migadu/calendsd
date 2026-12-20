@@ -18,12 +18,13 @@ func frecencyAddresses(prefix string, n int) []storage.FrecencyEntry {
 }
 
 // The frecency table is outside the quota, so one call counts at most 200
-// distinct addresses and a principal keeps their 5000 most recently used.
+// distinct addresses and a principal keeps their MaxRows ([limits]
+// max_contact_suggestions; 5000 here) most recently used.
 // Before, one 2 MiB request inserted tens of thousands of rows, as often as
 // it was sent (review-2026-12 A7).
 func TestFrecencyIsBounded(t *testing.T) {
 	db := storagetest.NewDB(t, "calserver_b_frecency_cap")
-	f := &storage.Frecency{DB: db}
+	f := &storage.Frecency{DB: db, MaxRows: 5000}
 	const alice, bob = "principals/alice", "principals/bob"
 	rows := func(principal, like string) (n int) {
 		if err := db.QueryRow(`SELECT count(*) FROM contact_frecency WHERE principal = $1 AND email LIKE $2`, principal, like).Scan(&n); err != nil {
@@ -78,7 +79,7 @@ SELECT 'principals/alice', 'seed' || g || '@x.example', 0, 100, NULL
 // Concurrent Bumps of one principal's full table neither deadlock nor fail.
 func TestConcurrentFrecencyBumps(t *testing.T) {
 	db := storagetest.NewDB(t, "calserver_b_frecency_concurrent")
-	f := &storage.Frecency{DB: db}
+	f := &storage.Frecency{DB: db, MaxRows: 5000}
 	mustExec(t, db, `
 INSERT INTO contact_frecency (principal, email, frec, last_used)
 SELECT 'principals/alice', 'old' || g || '@x.example', 1, now() - g * interval '1 second'
@@ -103,5 +104,20 @@ SELECT 'principals/alice', 'old' || g || '@x.example', 1, now() - g * interval '
 	close(errs)
 	for err := range errs {
 		t.Error(err)
+	}
+}
+
+// MaxRows zero ([limits] max_contact_suggestions = 0) keeps every address.
+func TestFrecencyWithoutRowLimit(t *testing.T) {
+	db := storagetest.NewDB(t, "calserver_b_frecency_unlimited")
+	f := &storage.Frecency{DB: db}
+	for i := range 3 {
+		if _, err := f.Bump(t.Context(), "principals/alice", frecencyAddresses(fmt.Sprintf("c%d-", i), 200)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM contact_frecency`).Scan(&n); err != nil || n != 600 {
+		t.Errorf("%d rows (%v), want all 600", n, err)
 	}
 }

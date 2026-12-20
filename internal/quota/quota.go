@@ -43,6 +43,10 @@ type Limits struct {
 	// MaxInboxItems bounds a user's scheduling inbox; a delivery past it
 	// drops the oldest items.
 	MaxInboxItems int
+	// MaxContactSuggestions bounds the addresses a user's contact
+	// suggestions (the webmail's autocomplete) keep; past it the least
+	// recently used go.
+	MaxContactSuggestions int
 }
 
 // The defaults, from what the largest real accounts hold: every limit is
@@ -55,19 +59,23 @@ const (
 	DefaultMaxAddressBooks      = 20
 	DefaultMaxCollectionObjects = 25000
 	DefaultMaxInboxItems        = 500
+	// Above the largest imported suggestion tables in production (15,000
+	// rows, nearly all seeded from the old webmail); about 100 bytes a row.
+	DefaultMaxContactSuggestions = 20000
 )
 
 // DefaultLimits returns the limits a server applies when none are
 // configured.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxUserBytes:         DefaultMaxUserBytes,
-		MaxEventBytes:        DefaultMaxObjectBytes,
-		MaxContactBytes:      DefaultMaxObjectBytes,
-		MaxCalendars:         DefaultMaxCalendars,
-		MaxAddressBooks:      DefaultMaxAddressBooks,
-		MaxCollectionObjects: DefaultMaxCollectionObjects,
-		MaxInboxItems:        DefaultMaxInboxItems,
+		MaxUserBytes:          DefaultMaxUserBytes,
+		MaxEventBytes:         DefaultMaxObjectBytes,
+		MaxContactBytes:       DefaultMaxObjectBytes,
+		MaxCalendars:          DefaultMaxCalendars,
+		MaxAddressBooks:       DefaultMaxAddressBooks,
+		MaxCollectionObjects:  DefaultMaxCollectionObjects,
+		MaxInboxItems:         DefaultMaxInboxItems,
+		MaxContactSuggestions: DefaultMaxContactSuggestions,
 	}
 }
 
@@ -85,6 +93,7 @@ func (l Limits) Validate() error {
 		{"max_address_books", int64(l.MaxAddressBooks)},
 		{"max_collection_objects", int64(l.MaxCollectionObjects)},
 		{"max_inbox_items", int64(l.MaxInboxItems)},
+		{"max_contact_suggestions", int64(l.MaxContactSuggestions)},
 	} {
 		if f.value < 0 {
 			return fmt.Errorf("[limits] %s must not be negative (0 means no limit), got %d", f.name, f.value)
@@ -95,9 +104,9 @@ func (l Limits) Validate() error {
 
 // String renders the limits on one line, for the configuration echo.
 func (l Limits) String() string {
-	return fmt.Sprintf("user=%d,event=%d,contact=%d,calendars=%d,addressbooks=%d,objects=%d,inbox=%d",
+	return fmt.Sprintf("user=%d,event=%d,contact=%d,calendars=%d,addressbooks=%d,objects=%d,inbox=%d,suggestions=%d",
 		l.MaxUserBytes, l.MaxEventBytes, l.MaxContactBytes, l.MaxCalendars, l.MaxAddressBooks,
-		l.MaxCollectionObjects, l.MaxInboxItems)
+		l.MaxCollectionObjects, l.MaxInboxItems, l.MaxContactSuggestions)
 }
 
 // ObjectTooLarge reports whether a body of size bytes is over the per-object

@@ -66,12 +66,13 @@ max_inbox_items = 0
 	// Flags win over the file, a 0 included, and leave the rest alone.
 	m, err = resolveArgs(t, "[limits]\nmax_user_bytes = 1000\nmax_calendars = 7\nmax_contact_bytes = 5000\n",
 		"-max-user-bytes", "2000", "-max-calendars", "0", "-max-collection-objects", "9",
-		"-max-event-bytes", "3", "-max-address-books", "4", "-max-inbox-items", "5")
+		"-max-event-bytes", "3", "-max-address-books", "4", "-max-inbox-items", "5",
+		"-max-contact-suggestions", "6")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want = quota.Limits{MaxUserBytes: 2000, MaxEventBytes: 3, MaxContactBytes: 5000, MaxCalendars: 0,
-		MaxAddressBooks: 4, MaxCollectionObjects: 9, MaxInboxItems: 5}
+		MaxAddressBooks: 4, MaxCollectionObjects: 9, MaxInboxItems: 5, MaxContactSuggestions: 6}
 	if *m.Server.Limits != want {
 		t.Errorf("limits with flags = %+v, want %+v", *m.Server.Limits, want)
 	}
@@ -85,7 +86,7 @@ max_inbox_items = 0
 
 	// Negative values are refused, naming the setting, from either source.
 	for _, key := range []string{"max_user_bytes", "max_event_bytes", "max_contact_bytes", "max_calendars",
-		"max_address_books", "max_collection_objects", "max_inbox_items"} {
+		"max_address_books", "max_collection_objects", "max_inbox_items", "max_contact_suggestions"} {
 		if _, err := resolveArgs(t, "[limits]\n"+key+" = -1\n"); err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("%s = -1 in the file: err = %v, want a config error naming it", key, err)
 		}
@@ -116,7 +117,7 @@ func TestSampleConfigLimitsAreTheDefaults(t *testing.T) {
 		"max_user_bytes": cfg.Limits.MaxUserBytes, "max_event_bytes": cfg.Limits.MaxEventBytes,
 		"max_contact_bytes": cfg.Limits.MaxContactBytes, "max_calendars": cfg.Limits.MaxCalendars,
 		"max_address_books": cfg.Limits.MaxAddressBooks, "max_collection_objects": cfg.Limits.MaxCollectionObjects,
-		"max_inbox_items": cfg.Limits.MaxInboxItems,
+		"max_inbox_items": cfg.Limits.MaxInboxItems, "max_contact_suggestions": cfg.Limits.MaxContactSuggestions,
 	} {
 		if v == nil {
 			t.Errorf("config.toml.example does not set [limits] %s", name)

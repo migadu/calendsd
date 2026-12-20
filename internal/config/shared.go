@@ -131,6 +131,7 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 	maxAddressBooks := flag.Int("max-address-books", defaults.MaxAddressBooks, "address books one user may own (0: no limit); overrides [limits].max_address_books")
 	maxCollectionObjects := flag.Int("max-collection-objects", defaults.MaxCollectionObjects, "objects one calendar or address book may hold (0: no limit); overrides [limits].max_collection_objects")
 	maxInboxItems := flag.Int("max-inbox-items", defaults.MaxInboxItems, "items kept in a user's scheduling inbox, the oldest dropped past it (0: no limit); overrides [limits].max_inbox_items")
+	maxContactSuggestions := flag.Int("max-contact-suggestions", defaults.MaxContactSuggestions, "addresses a user's contact suggestions keep, the least recently used dropped past it (0: no limit); overrides [limits].max_contact_suggestions")
 	logLevel := flag.String("log-level", "", "log verbosity: debug, info, warn, or error (default info). Overrides [logging].level; when neither is set, $CALSERVER_LOG_LEVEL applies")
 
 	return func() (*Merged, error) {
@@ -225,13 +226,14 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 		}
 		fl := m.File.Limits
 		limits := quota.Limits{
-			MaxUserBytes:         limit("max-user-bytes", *maxUserBytes, fl.MaxUserBytes),
-			MaxEventBytes:        limit("max-event-bytes", *maxEventBytes, fl.MaxEventBytes),
-			MaxContactBytes:      limit("max-contact-bytes", *maxContactBytes, fl.MaxContactBytes),
-			MaxCalendars:         int(limit("max-calendars", int64(*maxCalendars), fl.MaxCalendars)),
-			MaxAddressBooks:      int(limit("max-address-books", int64(*maxAddressBooks), fl.MaxAddressBooks)),
-			MaxCollectionObjects: int(limit("max-collection-objects", int64(*maxCollectionObjects), fl.MaxCollectionObjects)),
-			MaxInboxItems:        int(limit("max-inbox-items", int64(*maxInboxItems), fl.MaxInboxItems)),
+			MaxUserBytes:          limit("max-user-bytes", *maxUserBytes, fl.MaxUserBytes),
+			MaxEventBytes:         limit("max-event-bytes", *maxEventBytes, fl.MaxEventBytes),
+			MaxContactBytes:       limit("max-contact-bytes", *maxContactBytes, fl.MaxContactBytes),
+			MaxCalendars:          int(limit("max-calendars", int64(*maxCalendars), fl.MaxCalendars)),
+			MaxAddressBooks:       int(limit("max-address-books", int64(*maxAddressBooks), fl.MaxAddressBooks)),
+			MaxCollectionObjects:  int(limit("max-collection-objects", int64(*maxCollectionObjects), fl.MaxCollectionObjects)),
+			MaxInboxItems:         int(limit("max-inbox-items", int64(*maxInboxItems), fl.MaxInboxItems)),
+			MaxContactSuggestions: int(limit("max-contact-suggestions", int64(*maxContactSuggestions), fl.MaxContactSuggestions)),
 		}
 
 		m.Server = server.Config{

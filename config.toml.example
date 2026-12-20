@@ -330,6 +330,11 @@ max_collection_objects = 25000
                             # Objects in one calendar or address book.
 max_inbox_items = 500       # Items kept in a user's scheduling inbox. A
                             # delivery past it drops the oldest.
+max_contact_suggestions = 20000
+                            # Addresses kept for a user's contact suggestions
+                            # (the webmail's autocomplete). Past it the least
+                            # recently used go, addresses imported and never
+                            # used here first.
 
 
 # WEBDAV-PUSH

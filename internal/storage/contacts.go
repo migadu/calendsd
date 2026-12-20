@@ -230,6 +230,9 @@ SELECT c.id, a.id, a.uri, c.carddata, `+cardETagExpr+`, coalesce(c.lastmodified,
 // is owned by the importer and replaced on every run; ranking reads the sum.
 type Frecency struct {
 	DB *sql.DB
+	// MaxRows is how many addresses a principal keeps ([limits]
+	// max_contact_suggestions); zero keeps every one.
+	MaxRows int
 }
 
 // FrecencyEntry is one address to bump, as parsed out of what SnappyMail's
@@ -258,7 +261,7 @@ type Suggestion struct {
 //
 // The table is not charged to the quota, so it is bounded instead
 // (review-2026-12 A7): one call takes the first maxFrecencyBump distinct
-// addresses, and a principal keeps their maxFrecencyRows most recently
+// addresses, and a principal keeps their MaxRows most recently
 // used ones. Rows go least recently used first, seeded rows (never used
 // here) before any, the lowest counts first among those. Ranking by count
 // instead turned a full table away from every new correspondent, which
@@ -317,17 +320,20 @@ ON CONFLICT (principal, email) DO UPDATE
 			}
 		}
 		// Under the advisory lock, no other Bump's rows change meanwhile.
-		// Sorts the principal's rows once (at most maxFrecencyRows and the
+		// Sorts the principal's rows once (at most MaxRows and the
 		// few this call added) and deletes the tail by key. The set is
 		// materialized: as an IN subquery, the planner, before the table's
 		// first ANALYZE, ran it once per row, seconds per call.
+		if f.MaxRows <= 0 {
+			return nil
+		}
 		if _, err := tx.ExecContext(ctx, `
 WITH doomed AS MATERIALIZED (
        SELECT email FROM contact_frecency WHERE principal = $1
         ORDER BY last_used DESC NULLS LAST, frec + seed_frec DESC, email
        OFFSET $2)
 DELETE FROM contact_frecency f USING doomed d
- WHERE f.principal = $1 AND f.email = d.email`, principalURI, maxFrecencyRows); err != nil {
+ WHERE f.principal = $1 AND f.email = d.email`, principalURI, f.MaxRows); err != nil {
 			return fmt.Errorf("trimming frecency: %w", err)
 		}
 		return nil
@@ -338,8 +344,6 @@ const (
 	// maxFrecencyBump is how many distinct addresses one Bump counts: far
 	// more than the recipients of one message.
 	maxFrecencyBump = 200
-	// maxFrecencyRows is how many addresses a principal's suggestions keep.
-	maxFrecencyRows = 5000
 )
 
 // suggest returns the principal's most-used addresses matching q (a

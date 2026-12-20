@@ -198,13 +198,14 @@ type Config struct {
 	// built-in default applies (quota.DefaultLimits). Negative values are
 	// refused at startup.
 	Limits struct {
-		MaxUserBytes         *int
-		MaxEventBytes        *int
-		MaxContactBytes      *int
-		MaxCalendars         *int
-		MaxAddressBooks      *int
-		MaxCollectionObjects *int
-		MaxInboxItems        *int
+		MaxUserBytes          *int
+		MaxEventBytes         *int
+		MaxContactBytes       *int
+		MaxCalendars          *int
+		MaxAddressBooks       *int
+		MaxCollectionObjects  *int
+		MaxInboxItems         *int
+		MaxContactSuggestions *int
 	}
 	// Push holds WebDAV-Push settings (docs/design/PUSH-PLAN.md). Off by default; when
 	// Enabled, the VAPID keys and TopicSecret must be set or the server fails
@@ -254,6 +255,7 @@ func (c *Config) FileLimits() quota.Limits {
 	set(&l.MaxAddressBooks, c.Limits.MaxAddressBooks)
 	set(&l.MaxCollectionObjects, c.Limits.MaxCollectionObjects)
 	set(&l.MaxInboxItems, c.Limits.MaxInboxItems)
+	set(&l.MaxContactSuggestions, c.Limits.MaxContactSuggestions)
 	return l
 }
 
@@ -421,6 +423,7 @@ func Load(path string) (*Config, error) {
 	cfg.Limits.MaxAddressBooks = optInteger("limits.max_address_books")
 	cfg.Limits.MaxCollectionObjects = optInteger("limits.max_collection_objects")
 	cfg.Limits.MaxInboxItems = optInteger("limits.max_inbox_items")
+	cfg.Limits.MaxContactSuggestions = optInteger("limits.max_contact_suggestions")
 	cfg.Push.Enabled = boolean("push.enabled")
 	cfg.Push.VAPIDSubject = str("push.vapid_subject")
 	cfg.Push.VAPIDPublicKey = str("push.vapid_public_key")

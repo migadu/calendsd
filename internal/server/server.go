@@ -291,6 +291,9 @@ type Built struct {
 	accessLog bool
 	// quota is the DAV server's Enforcer, for the contacts API to share.
 	quota *quota.Enforcer
+	// maxSuggestions is [limits] max_contact_suggestions, for the contacts
+	// API.
+	maxSuggestions int
 }
 
 // ContactsAPI builds the webmail contacts API over the same database and the
@@ -298,8 +301,9 @@ type Built struct {
 // own loopback listener ([server] api_addr); never mount it on the DAV one.
 func (b *Built) ContactsAPI(db *sql.DB) http.Handler {
 	return WrapAccessLogPathOnly(WrapRecoverJSON(contactsapi.New(db, b.Auth, b.Tombstoned, contactsapi.Options{
-		Logger: slog.Default(),
-		Quota:  b.quota,
+		Logger:         slog.Default(),
+		Quota:          b.quota,
+		MaxSuggestions: b.maxSuggestions,
 	})), b.accessLog)
 }
 
@@ -346,8 +350,9 @@ func Build(db *sql.DB, cfg Config, dsn string) *Built {
 			ok, _ := users.IsDeleted(ctx, principal)
 			return ok
 		},
-		accessLog: cfg.AccessLog,
-		quota:     enforcer,
+		accessLog:      cfg.AccessLog,
+		quota:          enforcer,
+		maxSuggestions: cfg.StorageLimits().MaxContactSuggestions,
 	}
 }
 
