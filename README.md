@@ -154,13 +154,15 @@ while the database answers a ping within 2s, and
 ### Metrics
 
 Set `-metrics-addr` (or `[server].metrics_addr`) to serve Prometheus metrics
-and Go pprof on a second plain-HTTP listener. It has no TLS and no auth, so
-bind it to loopback or a firewalled interface.
+on a second plain-HTTP listener. It has no TLS and no auth, so bind it to
+loopback or a firewalled interface. Go's pprof profiles have a listener of
+their own, `-pprof-addr` (`[server].pprof_addr`), which takes loopback
+addresses only and is best turned on just while investigating.
 
 ```sh
-calendsd -config config.toml -metrics-addr 127.0.0.1:9464
+calendsd -config config.toml -metrics-addr 127.0.0.1:9464 -pprof-addr 127.0.0.1:6060
 curl -s http://127.0.0.1:9464/metrics | grep calserver_
-go tool pprof http://127.0.0.1:9464/debug/pprof/profile
+go tool pprof http://127.0.0.1:6060/debug/pprof/profile
 ```
 
 All series are named `calserver_*`, and every label comes from a closed set,

@@ -41,10 +41,13 @@ func DecodeIMipCredentialKey(b64 string) ([]byte, error) {
 type Config struct {
 	Server struct {
 		Addr string
-		// MetricsAddr, when set, serves Prometheus /metrics and
-		// /debug/pprof on a second plain-HTTP listener. Bind loopback or a
-		// firewalled interface; it has no TLS and no auth.
+		// MetricsAddr, when set, serves Prometheus /metrics on a second
+		// plain-HTTP listener. Bind loopback or a firewalled interface; it
+		// has no TLS and no auth.
 		MetricsAddr string
+		// PprofAddr, when set, serves Go's /debug/pprof on a listener of
+		// its own; it must be a loopback address.
+		PprofAddr string
 		// APIAddr, when set, serves the webmail contacts JSON API
 		// (docs/webmail-contacts.md) on a third plain-HTTP
 		// listener, authenticated with the user's own mailbox credentials via
@@ -366,6 +369,7 @@ func Load(path string) (*Config, error) {
 
 	cfg.Server.Addr = str("server.addr")
 	cfg.Server.MetricsAddr = str("server.metrics_addr")
+	cfg.Server.PprofAddr = str("server.pprof_addr")
 	cfg.Server.APIAddr = str("server.api_addr")
 	cfg.Server.BaseURI = str("server.base_uri")
 	cfg.Server.Realm = str("server.realm")

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -34,7 +35,8 @@ import (
 func main() {
 	resolve := config.SharedServerFlags("Postgres DSN of the calendsd database (e.g. postgres://localhost/calserver); required unless -in-memory")
 	addr := flag.String("addr", ":8080", "listen address")
-	metricsAddr := flag.String("metrics-addr", "", "listen address for Prometheus /metrics and /debug/pprof (plain HTTP, no auth — bind loopback or a firewalled interface, e.g. 127.0.0.1:9464); empty disables")
+	metricsAddr := flag.String("metrics-addr", "", "listen address for Prometheus /metrics (plain HTTP, no auth — bind loopback or a firewalled interface, e.g. 127.0.0.1:9464); empty disables")
+	pprofAddr := flag.String("pprof-addr", "", "loopback listen address for Go's /debug/pprof profiles (e.g. 127.0.0.1:6060); empty disables")
 	apiAddr := flag.String("api-addr", "", "listen address for the webmail contacts JSON API (plain HTTP, Basic auth with mailbox credentials via the same backend as DAV; loopback only, e.g. 127.0.0.1:8081); empty disables. Needs -db")
 	tlsCert := flag.String("tls-cert", "", "path to a TLS certificate; enables HTTPS (Basic/Digest send credentials, so terminate TLS here or in front)")
 	tlsKey := flag.String("tls-key", "", "path to the TLS private key (required with -tls-cert)")
@@ -65,6 +67,11 @@ func main() {
 	}
 	addrV := m.Str("addr", *addr, m.File.Server.Addr)
 	metricsAddrV := m.Str("metrics-addr", *metricsAddr, m.File.Server.MetricsAddr)
+	pprofAddrV := m.Str("pprof-addr", *pprofAddr, m.File.Server.PprofAddr)
+	if err := checkLoopback(pprofAddrV); err != nil {
+		slog.Error("pprof_addr", "err", err)
+		os.Exit(1)
+	}
 	apiAddrV := m.Str("api-addr", *apiAddr, m.File.Server.APIAddr)
 	tlsCertV := m.Str("tls-cert", *tlsCert, m.File.Server.TLS.Cert)
 	tlsKeyV := m.Str("tls-key", *tlsKey, m.File.Server.TLS.Key)
@@ -153,6 +160,9 @@ func main() {
 
 	if metricsAddrV != "" {
 		go serveMetrics(metricsAddrV, set)
+	}
+	if pprofAddrV != "" {
+		go servePprof(pprofAddrV)
 	}
 
 	// background tracks what must finish before the process exits once ctx
@@ -331,22 +341,13 @@ func serveAPI(ctx context.Context, name, addr string, h http.Handler) {
 	<-shutDone
 }
 
-// serveMetrics runs the metrics/pprof listener. It exits the process on
+// serveMetrics runs the metrics listener. It exits the process on
 // failure rather than log-and-continue: a monitoring endpoint that silently
 // fails to come up is the one failure monitoring must not have.
 func serveMetrics(addr string, set *metrics.Set) {
-	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", set.Handler())
-	// pprof answers the CPU questions a histogram can't; same privacy
-	// posture as /metrics, zero series cardinality.
-	mux.HandleFunc("/debug/pprof/", pprof.Index)
-	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	msrv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           metricsMux(set),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 	slog.Info("metrics listening", "addr", addr)
@@ -354,6 +355,61 @@ func serveMetrics(addr string, set *metrics.Set) {
 		slog.Error("metrics server exited", "err", err)
 		os.Exit(1)
 	}
+}
+
+// metricsMux serves /metrics, and nothing else.
+func metricsMux(set *metrics.Set) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", set.Handler())
+	return mux
+}
+
+// pprofMux serves Go's profiles. pprof used to share the metrics listener,
+// which deployments open to a monitoring host, and served
+// /debug/pprof/cmdline, the process's argv with any DSN or token passed
+// as a flag; now it has a loopback listener of its own, off by default,
+// and no cmdline (review-2026-12 O2).
+func pprofMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return mux
+}
+
+// servePprof runs the pprof listener, exiting the process on failure like
+// serveMetrics.
+func servePprof(addr string) {
+	psrv := &http.Server{
+		Addr:              addr,
+		Handler:           pprofMux(),
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+	slog.Info("pprof listening", "addr", addr)
+	if err := psrv.ListenAndServe(); err != nil {
+		slog.Error("pprof server exited", "err", err)
+		os.Exit(1)
+	}
+}
+
+// checkLoopback refuses a listen address that is not on a loopback
+// interface; empty (disabled) passes.
+func checkLoopback(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("%q is not a loopback address", addr)
+	}
+	return nil
 }
 
 // checkStorageMode refuses to start without a database unless the
