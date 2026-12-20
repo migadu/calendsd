@@ -315,7 +315,9 @@ func TestObjectStoredVsDerived(t *testing.T) {
 }
 
 func TestCheckCredentials(t *testing.T) {
-	h := testApp().Handler()
+	a := testApp()
+	a.ReadOnly = false // a password oracle: refused in read-only mode
+	h := a.Handler()
 	post := func(form url.Values, withHeader bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/api/check-credentials",
 			strings.NewReader(form.Encode()))

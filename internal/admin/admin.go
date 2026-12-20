@@ -56,6 +56,9 @@ var _ Quota = (*storage.Quota)(nil)
 // App wires the panel's data sources. Config must match the DAV server's
 // effective config or the config echo will show the drift (§2).
 type App struct {
+	// credentialChecks rate-limits the check-credentials endpoint.
+	credentialChecks rateWindow
+
 	Store        Store
 	Principals   acl.Backend
 	Calendars    caldav.Backend

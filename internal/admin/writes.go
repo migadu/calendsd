@@ -425,8 +425,16 @@ func (a *App) deleteOrphans(w http.ResponseWriter, r *http.Request) {
 	}
 	check := r.PostFormValue("check")
 	n, err := a.Writes.DeleteOrphans(r.Context(), check)
-	if err != nil {
+	// A refusal is logged and a storage error answered generically, as for
+	// every other write; the raw driver error went to the browser and
+	// nothing to the log (review-2026-12 O6).
+	if errors.Is(err, storage.ErrNotDeletable) {
+		refused(r, http.StatusBadRequest, err.Error())
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		writeFailed(w, r, err)
 		return
 	}
 	audit(r, "delete-orphans", "check", check, "deleted", n)

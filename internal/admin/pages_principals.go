@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/migadu/calendsd/internal/acl"
 	"github.com/migadu/calendsd/internal/auth"
@@ -341,9 +343,10 @@ type CheckCredentialsResult struct {
 }
 
 func (a *App) checkCredentials(w http.ResponseWriter, r *http.Request) {
-	// No DB write, but it carries a password: POST-only plus the CSRF
-	// header so a cross-site form can't probe credentials.
-	if !requireMutationHeader(w, r) {
+	// No DB write, but a password oracle: behind the mutation gate (the CSRF
+	// header, and refused in read-only mode), rate-limited, and audited
+	// without the password. It was none of these (review-2026-12 O5).
+	if !a.mutationGate(w, r) {
 		return
 	}
 	username, password := r.PostFormValue("username"), r.PostFormValue("password")
@@ -351,12 +354,46 @@ func (a *App) checkCredentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing username", http.StatusBadRequest)
 		return
 	}
+	if !a.credentialChecks.allow(time.Now()) {
+		refused(r, http.StatusTooManyRequests, "credential check rate limit")
+		http.Error(w, "too many credential checks; wait a minute", http.StatusTooManyRequests)
+		return
+	}
 	user, err := a.Store.UserForPrincipal(r.Context(), "principals/"+username)
 	if err != nil {
 		internalError(w, r, err)
 		return
 	}
-	writeJSON(w, CheckCredentials(user, username, password, a.Config.Realm))
+	res := CheckCredentials(user, username, password, a.Config.Realm)
+	audit(r, "check-credentials", "username", username, "found", res.Found, "match", res.Match)
+	writeJSON(w, res)
+}
+
+// maxCredentialChecks is how many credential checks the panel answers per
+// minute: plenty for an operator, little for guessing.
+const maxCredentialChecks = 20
+
+// rateWindow admits at most maxCredentialChecks events per minute.
+type rateWindow struct {
+	mu     sync.Mutex
+	events []time.Time
+}
+
+func (rw *rateWindow) allow(now time.Time) bool {
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	kept := rw.events[:0]
+	for _, t := range rw.events {
+		if now.Sub(t) < time.Minute {
+			kept = append(kept, t)
+		}
+	}
+	rw.events = kept
+	if len(rw.events) >= maxCredentialChecks {
+		return false
+	}
+	rw.events = append(rw.events, now)
+	return true
 }
 
 // CheckCredentials checks password against user's stored digesta1 (user nil
