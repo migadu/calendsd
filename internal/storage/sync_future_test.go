@@ -35,3 +35,43 @@ func TestFutureSyncTokenIsInvalid(t *testing.T) {
 		t.Errorf("a token past the collection's = %+v, %v; want nil (valid-sync-token)", cs, err)
 	}
 }
+
+// Deleting an address book deletes its push subscriptions, as deleting a
+// calendar does; they used to linger until they expired (review-2026-12 P7).
+func TestDeletingAnAddressBookDeletesItsPushSubscriptions(t *testing.T) {
+	db := storagetest.NewDB(t, "calserver_b_ab_push")
+	backend := &storage.CardDAV{DB: db}
+	id, err := backend.CreateAddressBook(t.Context(), "principals/admin", "contacts", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := backend.CreateAddressBook(t.Context(), "principals/admin", "other", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, book := range []string{id, other} {
+		mustExec(t, db, `INSERT INTO push_subscriptions (token, collection_kind, collection_id, collection_path,
+    principal_uri, push_resource, p256dh, auth_secret, expires)
+VALUES ('t`+strconv.Itoa(i)+`', 'addressbook', '`+book+`', 'addressbooks/admin/x', 'principals/admin',
+    'https://push.example/`+strconv.Itoa(i)+`', 'P', 'A', now() + interval '1 day')`)
+	}
+	if err := backend.DeleteAddressBook(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	rows, err := db.Query(`SELECT collection_id FROM push_subscriptions`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, c)
+	}
+	if len(left) != 1 || left[0] != other {
+		t.Errorf("subscriptions left for %v, want only the other book's (%s)", left, other)
+	}
+}

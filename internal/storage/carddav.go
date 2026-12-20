@@ -122,6 +122,9 @@ func deleteAddressBookRows(ctx context.Context, tx *sql.Tx, id string) error {
 	for _, q := range []string{
 		`DELETE FROM cards WHERE addressbookid = $1`,
 		`DELETE FROM addressbookchanges WHERE addressbookid = $1`,
+		// push_subscriptions has no foreign key; as for a calendar, the
+		// book's go with it (review-2026-12 P7).
+		`DELETE FROM push_subscriptions WHERE collection_kind = 'addressbook' AND collection_id = $1::text`,
 		`DELETE FROM addressbooks WHERE id = $1`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, id); err != nil {
