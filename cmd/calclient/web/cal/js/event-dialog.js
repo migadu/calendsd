@@ -522,6 +522,13 @@ export async function openEventDialog(inst, defaultDay, opts, onClose) {
         : null,
       // null removes CLASS, restoring the PUBLIC default.
       CLASS: fields.confidential ? 'CLASS:CONFIDENTIAL' : null,
+      // The meeting link, only when it was changed: a link shown from a
+      // CONFERENCE property (RFC 7986) is left there unless it is cleared,
+      // which then has to remove it, or it would show again.
+      ...(fields.url !== (inst?.url ?? '') && {
+        URL: fields.url ? `URL:${fields.url}` : null,
+        ...(!fields.url && !(masterVevent && ical.prop(masterVevent, 'URL')) && { CONFERENCE: null }),
+      }),
     };
     // applyReminder rewrites the alarms on an in-place master edit, but only once
     // the user has edited the reminder list — a "kept as is" selection (null)
