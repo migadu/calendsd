@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/migadu/calendsd/internal/metrics"
 )
@@ -63,5 +66,48 @@ func TestPprofIsLoopbackOnlyAndOffTheMetricsListener(t *testing.T) {
 		if err := checkLoopback(addr); (err == nil) != ok {
 			t.Errorf("checkLoopback(%q) = %v", addr, err)
 		}
+	}
+}
+
+// bindAll binds every listener or none, so a taken port stops calendsd
+// before any background work has started (review-2026-12 O7).
+func TestBindAllIsAllOrNothing(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	ls := []*listener{
+		{name: "dav", srv: &http.Server{Addr: "127.0.0.1:0"}},
+		{name: "metrics", srv: &http.Server{Addr: "127.0.0.1:0"}},
+		{name: "contacts api", srv: &http.Server{Addr: taken.Addr().String()}},
+	}
+	err = bindAll(ls)
+	if err == nil || !strings.Contains(err.Error(), "contacts api") {
+		t.Fatalf("bindAll = %v, want the contacts api's bind error", err)
+	}
+	for _, l := range ls {
+		if l.ln != nil {
+			t.Errorf("%s left bound after a failure", l.name)
+		}
+	}
+
+	ls = ls[:2]
+	if err := bindAll(ls); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	failed := serveAll(ctx, ls)
+	resp, err := http.Get("http://" + ls[0].ln.Addr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	cancel()
+	shutdownAll(ls, time.Second)
+	select {
+	case err := <-failed:
+		t.Errorf("a shutdown reported as a failure: %v", err)
+	default:
 	}
 }
