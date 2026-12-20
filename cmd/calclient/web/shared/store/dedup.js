@@ -131,8 +131,8 @@ function unionMulti(cards, field, keyer) {
   return out;
 }
 
-const adrFilled = a => !!(a && (a.street || a.city || a.region || a.postal || a.country));
-const adrLine = a => foldLong(`ADR;TYPE=${a.type || 'HOME'}:;;${icalEscape(a.street || '')};` +
+const adrFilled = a => !!(a && (a.pobox || a.ext || a.street || a.city || a.region || a.postal || a.country));
+const adrLine = a => foldLong(`ADR;TYPE=${a.type || 'HOME'}:${a.pobox || ''};${a.ext || ''};${icalEscape(a.street || '')};` +
   `${icalEscape(a.city || '')};${icalEscape(a.region || '')};${icalEscape(a.postal || '')};${icalEscape(a.country || '')}`);
 const sameAdr = (a, b) => adrLine(a) === adrLine(b);
 
@@ -214,7 +214,7 @@ export function mergePreview(cluster, survivorHref) {
   return {
     href: survivor.href, etag: survivor.etag, uid: survivor.uid,
     kind: 'individual',
-    fn: survivor.fn, first: survivor.first, last: survivor.last, nameOptions,
+    fn: survivor.fn, first: survivor.first, last: survivor.last, nRest: survivor.nRest, nameOptions,
     org, title, url, bday, note, adr,
     emails: unionMulti(ordered, 'emails', normEmail),
     tels: unionMulti(ordered, 'tels', telKey),

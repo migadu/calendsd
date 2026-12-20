@@ -1235,8 +1235,9 @@ export function vcardValue(v) {
 export function vcardLine(prop) {
   // A '' value marks a valueless vCard 2.1 flag (BASE64, JPEG, HOME…) — re-emit
   // it bare (`;BASE64`) rather than as an empty-valued `;BASE64=`.
+  // The parser strips a value's quotes; one holding ; : or , needs them back.
   const params = Object.entries(prop.params)
-    .map(([k, v]) => (v === '' ? `;${k}` : `;${k}=${v}`)).join('');
+    .map(([k, v]) => (v === '' ? `;${k}` : `;${k}=${/[;:,]/.test(v) ? `"${v}"` : v}`)).join('');
   return foldLong(`${prop.name}${params}:${prop.value}`);
 }
 
@@ -1287,13 +1288,15 @@ export function isPhotoLine(line) {
 
 // buildVCard renders a vCard 3.0 from the editor model. `preserve` is an array
 // of pre-rendered content lines (from vcardLine) for unmodeled properties.
-// emails/tels: [{value, type}]; adr: {type, street, city, region, postal, country}.
+// emails/tels: [{value, type}]; adr: {type, pobox, ext, street, city, region,
+// postal, country}, pobox and ext as written (escaped); nRest: N's last three
+// components as written.
 export function buildVCard(m) {
   const e = icalEscape;
   const first = (m.first || '').trim(), last = (m.last || '').trim();
   const fn = (m.fn || `${first} ${last}`).trim() || 'Unnamed';
   const l = ['BEGIN:VCARD', 'VERSION:3.0', `UID:${m.uid}`,
-    `FN:${e(fn)}`, `N:${e(last)};${e(first)};;;`];
+    `FN:${e(fn)}`, `N:${e(last)};${e(first)};${(m.nRest || ['', '', '']).join(';')}`];
   if (m.org) l.push(`ORG:${e(m.org)}`);
   if (m.title) l.push(`TITLE:${e(m.title)}`);
   for (const em of m.emails || []) {
@@ -1305,8 +1308,8 @@ export function buildVCard(m) {
     l.push(`TEL;TYPE=${t.type || 'VOICE'}:${t.value.trim()}`);
   }
   const a = m.adr;
-  if (a && (a.street || a.city || a.region || a.postal || a.country)) {
-    l.push(`ADR;TYPE=${a.type || 'HOME'}:;;${e(a.street || '')};${e(a.city || '')};${e(a.region || '')};${e(a.postal || '')};${e(a.country || '')}`);
+  if (a && (a.pobox || a.ext || a.street || a.city || a.region || a.postal || a.country)) {
+    l.push(`ADR;TYPE=${a.type || 'HOME'}:${a.pobox || ''};${a.ext || ''};${e(a.street || '')};${e(a.city || '')};${e(a.region || '')};${e(a.postal || '')};${e(a.country || '')}`);
   }
   if (m.url) l.push(`URL:${m.url.trim()}`);
   if (m.bday) l.push(`BDAY:${m.bday.trim()}`);

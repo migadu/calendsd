@@ -805,11 +805,11 @@ function contactDialog(c) {
       await store.saveContact({
         href: c?.href, etag: c?.etag, uid: c?.uid, book: c?.book,
         preserve: photoLine ? [...otherPreserve, photoLine] : otherPreserve,
-        fn, first, last,
+        fn, first, last, nRest: c?.nRest,
         org: q('#cd-org').value.trim(), title: q('#cd-title').value.trim(),
         emails: collectMulti(emailsBox), tels: collectMulti(telsBox),
         adr: {
-          type: a.type || 'HOME',
+          ...a, type: a.type || 'HOME',
           street: q('#cd-street').value.trim(), city: q('#cd-city').value.trim(),
           region: q('#cd-region').value.trim(), postal: q('#cd-postal').value.trim(),
           country: q('#cd-country').value.trim(),

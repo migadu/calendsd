@@ -183,7 +183,9 @@ function abLabelType(label, isTel) {
 // phones/org/title/address/etc. and preserving any properties we don't model.
 function parseContact(card, href, book, etag) {
   const n = ical.vcardValue(ical.propValue(card, 'N')); // Family;Given;...
+  // The editor models the first ADR and URL; any further ones are preserved.
   const adrProp = ical.prop(card, 'ADR');
+  const urlProp = ical.prop(card, 'URL');
   const adr = adrProp ? ical.vcardValue(adrProp.value) : [];
   // Group/list card: X-ADDRESSBOOKSERVER-KIND:group (vCard 3.0) or KIND:group
   // (4.0); its members are UID refs on X-ADDRESSBOOKSERVER-MEMBER / MEMBER.
@@ -224,17 +226,22 @@ function parseContact(card, href, book, etag) {
     fn: ical.icalUnescape(ical.propValue(card, 'FN')),
     last: ical.icalUnescape(n[0] || ''),
     first: ical.icalUnescape(n[1] || ''),
+    // N's additional names, prefixes and suffixes, which the editor doesn't
+    // show: kept as written (review-2026-12 W8).
+    nRest: [n[2] || '', n[3] || '', n[4] || ''],
     org: ical.icalUnescape(ical.propValue(card, 'ORG')),
     title: ical.icalUnescape(ical.propValue(card, 'TITLE')),
     emails: multi('EMAIL'),
     tels: multi('TEL'),
     adr: {
       type: contactType(adrProp || { params: {} }) || 'HOME',
+      // The PO box and extended address, not shown either: kept as written.
+      pobox: adr[0] || '', ext: adr[1] || '',
       street: ical.icalUnescape(adr[2] || ''), city: ical.icalUnescape(adr[3] || ''),
       region: ical.icalUnescape(adr[4] || ''), postal: ical.icalUnescape(adr[5] || ''),
       country: ical.icalUnescape(adr[6] || ''),
     },
-    url: ical.propValue(card, 'URL'),
+    url: urlProp?.value ?? '',
     bday: ical.propValue(card, 'BDAY'),
     note: ical.icalUnescape(ical.propValue(card, 'NOTE')),
     // A displayable <img> src for the contact's photo, derived from PHOTO for
@@ -246,6 +253,7 @@ function parseContact(card, href, book, etag) {
     // X-ABLABEL that names them are now modeled above, so they're excluded here —
     // Save re-emits them as plain EMAIL;TYPE=…/TEL;TYPE=… lines.
     preserve: card.props.filter(p => {
+      if (p.name === 'ADR' || p.name === 'URL') return p !== adrProp && p !== urlProp;
       if (ical.MANAGED_VCARD.has(p.name)) return false;
       const { group, base } = propGroup(p.name);
       if (base === 'EMAIL' || base === 'TEL') return false;
