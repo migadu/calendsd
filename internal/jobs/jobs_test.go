@@ -317,7 +317,7 @@ func TestPurgeCredentialsTracksSchedule(t *testing.T) {
 }
 
 // TestCoalesceSupersede: a newer revision (higher SEQUENCE) replaces the pending
-// job's body; an older/equal re-issue is a no-op — one row throughout (D10).
+// job's body; an older re-issue is a no-op — one row throughout (D10).
 func TestCoalesceSupersede(t *testing.T) {
 	db := openScratchDB(t, "calserver_jobs_coalesce")
 	q := newTestQueue(t, db)
@@ -485,5 +485,32 @@ func TestSettleIgnoresStaleClaim(t *testing.T) {
 	q.process(ctx, second)
 	if r := getJob(t, db, id); r.state != "discarded" || r.lastErr.String != "cancelled via calctl" {
 		t.Errorf("after cancel + completion: state=%q err=%q, want discarded/cancelled", r.state, r.lastErr.String)
+	}
+}
+
+// Two revisions with the same SEQUENCE and DTSTAMP (an Accept then a
+// Decline within one second: a REPLY keeps the organizer's SEQUENCE, and
+// DTSTAMP has one-second resolution) leave the later pending. The Decline
+// used to be dropped, not being strictly newer (review-2026-12 S5).
+func TestCoalesceSameSecondLaterWins(t *testing.T) {
+	db := openScratchDB(t, "calserver_jobs_same_second")
+	q := newTestQueue(t, db)
+	ctx := context.Background()
+	for _, partstat := range []string{"ACCEPTED", "DECLINED"} {
+		args := imipArgs("us", "mailto:o@x.test", "REPLY", "3", "20270111T100000Z")
+		args["outcome"] = partstat
+		if err := q.Enqueue(ctx, "imip_send", args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countJobs(t, db); n != 1 {
+		t.Fatalf("job count = %d, want 1 (coalesced)", n)
+	}
+	var outcome string
+	if err := db.QueryRow(`SELECT args->>'outcome' FROM jobs WHERE id = $1`, lastJobID(t, db)).Scan(&outcome); err != nil {
+		t.Fatal(err)
+	}
+	if outcome != "DECLINED" {
+		t.Errorf("pending REPLY is %q, want the later DECLINED", outcome)
 	}
 }

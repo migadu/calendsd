@@ -50,7 +50,8 @@ func (s *store) enqueue(ctx context.Context, queue, worker string, args json.Raw
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO jobs (queue, worker, args, state, max_attempts, scheduled_at,
                   enc_credential, enc_nonce, key_id)
-VALUES ($1, $2, $3, 'available', $4, $5, $6, $7, $8)
+VALUES ($1, $2, $3::jsonb || jsonb_build_object('enqueued', `+enqueuedStamp+`),
+        'available', $4, $5, $6, $7, $8)
 ON CONFLICT ((args->>'uid'), lower(args->>'recipient'), (args->>'method'),
              COALESCE(args->>'principal', ''), COALESCE(args->>'envelope_from', ''))
     WHERE state = 'available'
@@ -66,11 +67,25 @@ DO UPDATE SET
     -- so its purge window runs from now, not from the original insert.
     inserted_at    = now(),
     last_error     = NULL
-WHERE (COALESCE((EXCLUDED.args->>'sequence')::bigint, 0), COALESCE(EXCLUDED.args->>'dtstamp', ''))
-    > (COALESCE((jobs.args->>'sequence')::bigint, 0), COALESCE(jobs.args->>'dtstamp', ''))`,
+WHERE `+revisionOf("EXCLUDED")+` > `+revisionOf("jobs"),
 		queue, worker, []byte(args), maxAttempts, scheduledAt, ct, nonce, keyID)
 	return err
 }
+
+// revisionOf is the order in which iMIP jobs of one identity supersede each
+// other: (SEQUENCE, DTSTAMP, enqueued). DTSTAMP has one-second resolution
+// and a REPLY keeps the organizer's SEQUENCE, so an Accept then a Decline in
+// the same second tied, and the Decline, not strictly newer, was dropped
+// without a word (review-2026-12 S5). enqueued, the database's clock at the
+// enqueue, breaks the tie in favour of the later one; rows queued before it
+// existed compare as the earliest.
+func revisionOf(row string) string {
+	return "(COALESCE((" + row + ".args->>'sequence')::bigint, 0), COALESCE(" + row + ".args->>'dtstamp', ''), COALESCE(" + row + ".args->>'enqueued', ''))"
+}
+
+// enqueuedStamp is the database clock as a string that sorts as it ticks,
+// to the microsecond.
+const enqueuedStamp = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSUS')`
 
 // enqueueLatest inserts a latest-wins job (Queue.EnqueueLatest), stamping the
 // coalesce key and generation into args. A pending job for the same (worker,
@@ -288,9 +303,7 @@ func reconcileRevision(ctx context.Context, tx *sql.Tx, id int64, siblingErr str
 	var otherID int64
 	var otherWins bool
 	err = tx.QueryRowContext(ctx, `
-SELECT o.id,
-       (COALESCE((o.args->>'sequence')::bigint, 0), COALESCE(o.args->>'dtstamp', ''))
-    >= (COALESCE((j.args->>'sequence')::bigint, 0), COALESCE(j.args->>'dtstamp', ''))
+SELECT o.id, `+revisionOf("o")+` >= `+revisionOf("j")+`
   FROM jobs j
   JOIN jobs o
     ON o.id <> j.id AND o.state = 'available'
