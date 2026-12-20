@@ -86,6 +86,10 @@ func (m *SMTPMailer) Send(from string, to []string, msg []byte) error {
 // by email. It runs as an ExternalDeliverer consulted by the SchedulePlugin
 // when local delivery doesn't apply.
 type IMipPlugin struct {
+	// MaxPendingJobs caps one principal's sends waiting in the durable queue
+	// ([scheduling.imip.queue] max_pending_per_user); zero means
+	// defaultMaxPendingIMipJobs.
+	MaxPendingJobs int
 	// SenderEmail is the server's own address. It is always the SMTP envelope
 	// sender (MAIL FROM), so bounces return to the server and SPF aligns on the
 	// server's domain. Unless SendAsOrganizer is set it is also the From header.
@@ -251,11 +255,11 @@ const (
 	// client can store today can always be sent, and only one stored
 	// before the limit existed cannot.
 	maxSchedulingMessageBytes = quota.DefaultMaxObjectBytes
-	// maxPendingIMipJobs caps one principal's sends waiting in the queue, for
+	// defaultMaxPendingIMipJobs caps one principal's sends waiting in the queue, for
 	// the same reason across requests: the size cap bounds a row, this bounds
 	// the rows. A thousand is four full attendee lists in flight at once; over
 	// it new sends get statusQueueFull until the queue drains.
-	maxPendingIMipJobs = 1000
+	defaultMaxPendingIMipJobs = 1000
 	// maxSubjectRunes and maxDisplayNameRunes cap the event summary and the
 	// sender's name in the headers. Both are free text from calendar data;
 	// uncapped they made header lines of any length.
@@ -643,7 +647,7 @@ func (p *IMipPlugin) deliverViaRelay(msg *ical.Message, sender, recipient, subje
 // Returns false when there is no durable queue or the enqueue failed, so the
 // caller can fall back to a synchronous send. Returns true with a terminal
 // statusQueueFull, and nothing queued, when the principal is over
-// maxPendingIMipJobs: falling back to a synchronous send there would turn the
+// MaxPendingJobs: falling back to a synchronous send there would turn the
 // cap into a way to hold the request open instead. Runs on the request
 // goroutine, so it owns msg.
 func (p *IMipPlugin) enqueueDurable(msg *ical.Message, principal, envelopeFrom, username, recipient, outcome, objectPath string, email, cred []byte) bool {
@@ -678,7 +682,11 @@ func (p *IMipPlugin) enqueueDurable(msg *ical.Message, principal, envelopeFrom, 
 		opts = append(opts, jobs.WithCredential(cred))
 	}
 	if principal != "" {
-		opts = append(opts, jobs.WithPendingLimit(principal, maxPendingIMipJobs))
+		limit := p.MaxPendingJobs
+		if limit <= 0 {
+			limit = defaultMaxPendingIMipJobs
+		}
+		opts = append(opts, jobs.WithPendingLimit(principal, limit))
 	}
 	err := p.Durable.Enqueue(ctx, imipWorker, args, opts...)
 	if errors.Is(err, jobs.ErrPendingLimit) {

@@ -263,3 +263,14 @@ func TestPushDeliverySettings(t *testing.T) {
 		t.Errorf("a bad duration: %v", err)
 	}
 }
+
+// [scheduling.imip.queue] max_pending_per_user reaches the server config.
+func TestIMipMaxPendingPerUser(t *testing.T) {
+	m, err := resolveArgs(t, "[scheduling.imip.queue]\nmax_pending_per_user = 250\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Server.IMipQueue.MaxPendingPerUser; got != 250 {
+		t.Errorf("MaxPendingPerUser = %d, want 250", got)
+	}
+}

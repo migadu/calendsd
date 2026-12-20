@@ -155,6 +155,9 @@ type Config struct {
 				Retention string
 				// Workers is the number of concurrent claim loops (default 4).
 				Workers int
+				// MaxPendingPerUser caps one user's sends waiting in the queue;
+				// zero means the default (1000).
+				MaxPendingPerUser int
 			}
 		}
 	}
@@ -420,6 +423,7 @@ func Load(path string) (*Config, error) {
 	cfg.Scheduling.IMip.Queue.CredentialTTL = str("scheduling.imip.queue.credential_ttl")
 	cfg.Scheduling.IMip.Queue.Retention = str("scheduling.imip.queue.retention")
 	cfg.Scheduling.IMip.Queue.Workers = integer("scheduling.imip.queue.workers")
+	cfg.Scheduling.IMip.Queue.MaxPendingPerUser = integer("scheduling.imip.queue.max_pending_per_user")
 	cfg.CalendarServer.Browser = boolean("calendarserver.browser")
 	cfg.CalendarServer.AutoProvision = boolean("calendarserver.auto_provision")
 	cfg.CalendarServer.PerUserProps = boolean("calendarserver.per_user_props")

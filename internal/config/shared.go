@@ -288,11 +288,12 @@ func SharedServerFlags(dbUsage string) func() (*Merged, error) {
 				DropFailingAfter:  pushDropAfter,
 			},
 			IMipQueue: server.IMipQueueConfig{
-				CredentialKey: imipKey,
-				ReclaimAfter:  imipReclaim,
-				CredentialTTL: imipCredTTL,
-				Retention:     imipRetention,
-				Workers:       m.File.Scheduling.IMip.Queue.Workers,
+				CredentialKey:     imipKey,
+				ReclaimAfter:      imipReclaim,
+				CredentialTTL:     imipCredTTL,
+				Retention:         imipRetention,
+				Workers:           m.File.Scheduling.IMip.Queue.Workers,
+				MaxPendingPerUser: m.File.Scheduling.IMip.Queue.MaxPendingPerUser,
 			},
 		}
 		if err := m.Server.Validate(); err != nil {

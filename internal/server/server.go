@@ -191,6 +191,9 @@ type IMipQueueConfig struct {
 	CredentialTTL time.Duration
 	Retention     time.Duration
 	Workers       int
+	// MaxPendingPerUser caps one user's queued sends; zero means the
+	// caldav default.
+	MaxPendingPerUser int
 }
 
 // PushConfig carries the WebDAV-Push VAPID keypair and topic secret. Mirrors
@@ -638,6 +641,7 @@ func compose(db *sql.DB, cfg Config, authOverride *auth.Plugin, enforcer *quota.
 			SendAsOrganizer: cfg.IMipSendAsOrganizer,
 			Metrics:         cfg.Metrics,
 			MaxMessageBytes: int(cfg.StorageLimits().MaxEventBytes),
+			MaxPendingJobs:  cfg.IMipQueue.MaxPendingPerUser,
 		}
 		if cfg.IMipSMTP != "" {
 			// The shared relay: server-originated mail and resource replies.

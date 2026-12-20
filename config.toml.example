@@ -218,6 +218,10 @@ credential_ttl = ""     # How long an encrypted credential is kept before it is
 retention = ""          # How long finished job rows are kept before pruning.
                         # Duration string, e.g. "24h". Empty uses the default.
 workers = 0             # Concurrent send workers. 0 uses the default (4).
+max_pending_per_user = 0
+                        # Sends one user may have waiting in the queue; past
+                        # it, new ones are refused as "queue full" until it
+                        # drains. 0 uses the default (1000).
 
 
 # CALENDAR SERVER COMPATIBILITY
