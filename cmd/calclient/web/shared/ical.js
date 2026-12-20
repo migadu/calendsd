@@ -1120,6 +1120,73 @@ export function parse(text) {
   return root;
 }
 
+// splitObjects cuts an .ics file into the objects a calendar stores: one per
+// UID, holding every VEVENT or VTODO with that UID (a recurring series and its
+// overrides) and the VTIMEZONEs they name. The components are copied as the
+// file has them, nested VALARMs, parameter quoting and folding included;
+// re-serializing the parsed tree lost all three (review-2026-12 W4). Returns
+// [{uid, type, text}] in file order; a component without a UID gets a fresh
+// one. A UID used for both an event and a task is split by type.
+export function splitObjects(text, newUID = () => crypto.randomUUID()) {
+  // Logical lines, each with its physical lines (the folding) kept.
+  const logical = [];
+  for (const raw of text.split(/\r?\n/)) {
+    if (/^[ \t]/.test(raw) && logical.length) logical[logical.length - 1].raw.push(raw);
+    else if (raw) logical.push({ raw: [raw] });
+  }
+  for (const l of logical) l.line = l.raw.map((r, i) => (i ? r.slice(1) : r)).join('');
+
+  const zones = new Map();   // TZID -> VTIMEZONE lines
+  const found = [];          // {type, uid, lines, tzids}
+  let depth = 0, cur = null, calDepth = -1;
+  for (const l of logical) {
+    const colon = valueColon(l.line);
+    const name = (colon < 0 ? l.line : l.line.slice(0, colon)).split(';')[0].toUpperCase();
+    const value = colon < 0 ? '' : l.line.slice(colon + 1);
+    if (name === 'BEGIN') {
+      depth++;
+      const type = value.trim().toUpperCase();
+      if (type === 'VCALENDAR' && !cur) { calDepth = depth; continue; }
+      if (!cur && depth === calDepth + 1) cur = { type, depth, uid: '', lines: [], tzids: new Set() };
+    }
+    if (cur) {
+      cur.lines.push(...l.raw);
+      if (depth === cur.depth && name === 'UID' && !cur.uid) cur.uid = value;
+      if (depth === cur.depth && name === 'TZID' && cur.type === 'VTIMEZONE') cur.tzid = value;
+      for (const m of l.line.slice(0, colon < 0 ? l.line.length : colon).matchAll(/;TZID=("[^"]*"|[^;:]*)/gi)) {
+        cur.tzids.add(m[1].replace(/^"|"$/g, ''));
+      }
+    }
+    if (name === 'END') {
+      if (cur && depth === cur.depth) {
+        if (cur.type === 'VTIMEZONE') { if (cur.tzid && !zones.has(cur.tzid)) zones.set(cur.tzid, cur.lines); }
+        else if (cur.type === 'VEVENT' || cur.type === 'VTODO') found.push(cur);
+        cur = null;
+      } else if (depth === calDepth) calDepth = -1;
+      depth--;
+    }
+  }
+
+  const objects = new Map();   // type + UID -> {uid, type, comps}
+  for (const c of found) {
+    if (!c.uid) {
+      c.uid = newUID();
+      c.lines.splice(1, 0, `UID:${c.uid}`);
+    }
+    const k = `${c.type}\n${c.uid}`;
+    if (!objects.has(k)) objects.set(k, { uid: c.uid, type: c.type, comps: [] });
+    objects.get(k).comps.push(c);
+  }
+  return [...objects.values()].map(({ uid, type, comps }) => {
+    const tzids = new Set(comps.flatMap(c => [...c.tzids]));
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//calweb import//EN'];
+    for (const id of tzids) if (zones.has(id)) lines.push(...zones.get(id));
+    for (const c of comps) lines.push(...c.lines);
+    lines.push('END:VCALENDAR');
+    return { uid, type, text: lines.join('\r\n') + '\r\n' };
+  });
+}
+
 // splitParams splits NAME;P=V;P="a;b" on semicolons outside quotes.
 function splitParams(left) {
   const out = [];

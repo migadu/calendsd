@@ -360,6 +360,7 @@ function importStatusText(job) {
   const parts = [`${verb} ${job.added}`];
   if (job.updated) parts.push(`filled in ${job.updated} already present`);
   if (job.skipped) parts.push(`skipped ${job.skipped} already up to date`);
+  if (job.present) parts.push(`skipped ${job.present} already in the calendar`);
   if (job.failed) parts.push(`${job.failed} failed`);
   return parts.join(', ') + '.';
 }

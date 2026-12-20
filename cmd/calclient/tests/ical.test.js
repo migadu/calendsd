@@ -810,3 +810,42 @@ test('setOccurrencePartstat answers for one occurrence', () => {
   assert.equal(ical.prop(evs[1], 'ATTENDEE').params.PARTSTAT, 'TENTATIVE');
   assert.equal(ical.prop(evs[0], 'ATTENDEE').params.PARTSTAT, 'ACCEPTED');
 });
+
+// review-2026-12 W4: import re-serialized the parsed tree, so VALARMs,
+// VTIMEZONEs and VTODOs were dropped and quoted parameters lost their quotes.
+test('splitObjects copies events and tasks as the file has them', () => {
+  const file = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'METHOD:PUBLISH',
+    'BEGIN:VTIMEZONE', 'TZID:Europe/Zurich', 'BEGIN:STANDARD', 'DTSTART:19701025T030000',
+    'TZOFFSETFROM:+0200', 'TZOFFSETTO:+0100', 'END:STANDARD', 'END:VTIMEZONE',
+    'BEGIN:VTIMEZONE', 'TZID:Unused/Zone', 'BEGIN:STANDARD', 'DTSTART:19700101T000000',
+    'TZOFFSETFROM:+0000', 'TZOFFSETTO:+0000', 'END:STANDARD', 'END:VTIMEZONE',
+    'BEGIN:VEVENT', 'UID:ev1', 'DTSTART;TZID=Europe/Zurich:20261221T100000',
+    'ATTENDEE;CN="Ops: EMEA";ROLE=REQ-PARTICIPANT:mailto:a@x', 'RRULE:FREQ=WEEKLY',
+    'DESCRIPTION:a long description that the file folded over two lines when',
+    '  it was exported',
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT15M', 'UID:alarm-uid', 'END:VALARM',
+    'END:VEVENT',
+    'BEGIN:VTODO', 'SUMMARY:no uid', 'END:VTODO',
+    'BEGIN:VEVENT', 'UID:ev1', 'RECURRENCE-ID;TZID=Europe/Zurich:20261228T100000',
+    'DTSTART;TZID=Europe/Zurich:20261228T110000', 'END:VEVENT',
+    'END:VCALENDAR', '',
+  ].join('\r\n');
+  const objs = ical.splitObjects(file, () => 'fresh');
+  assert.deepEqual(objs.map(o => [o.uid, o.type]), [['ev1', 'VEVENT'], ['fresh', 'VTODO']]);
+
+  const ev = objs[0].text;
+  assert.match(ev, /BEGIN:VTIMEZONE\r\nTZID:Europe\/Zurich\r\n/);
+  assert.doesNotMatch(ev, /Unused\/Zone/);
+  assert.doesNotMatch(ev, /METHOD/);
+  assert.match(ev, /ATTENDEE;CN="Ops: EMEA";ROLE=REQ-PARTICIPANT:mailto:a@x/);
+  assert.match(ev, /BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nUID:alarm-uid\r\nEND:VALARM/);
+  assert.match(ev, /when\r\n  it was exported/);
+  assert.equal(ev.match(/BEGIN:VEVENT/g).length, 2);
+  const tree = ical.parse(ev);
+  assert.equal(ical.components(tree, 'VEVENT').length, 2);
+  assert.equal(ical.propValue(ical.components(tree, 'VEVENT')[0], 'UID'), 'ev1');
+
+  assert.match(objs[1].text, /BEGIN:VTODO\r\nUID:fresh\r\nSUMMARY:no uid\r\nEND:VTODO/);
+  assert.doesNotMatch(objs[1].text, /VTIMEZONE/);
+});
