@@ -37,7 +37,7 @@ func Decode(data []byte) (cal *goical.Calendar, err error) {
 			cal, err = nil, fmt.Errorf("malformed iCalendar: %v", r)
 		}
 	}()
-	return goical.NewDecoder(bytes.NewReader(data)).Decode()
+	return decodeLenient(data)
 }
 
 // DecodeStored is Decode for data the server already holds, without the
@@ -50,7 +50,22 @@ func DecodeStored(data []byte) (cal *goical.Calendar, err error) {
 			cal, err = nil, fmt.Errorf("malformed iCalendar: %v", r)
 		}
 	}()
-	return goical.NewDecoder(bytes.NewReader(data)).Decode()
+	return decodeLenient(data)
+}
+
+// decodeLenient decodes data, and when go-ical refuses it only for a
+// parameter without a value, decodes it again with such parameters given an
+// empty value (repairValuelessParams), as sabre/vobject reads them: 1026
+// production objects stored through sabre did not parse otherwise, and
+// clients that sent them to sabre would be refused now.
+func decodeLenient(data []byte) (*goical.Calendar, error) {
+	cal, err := goical.NewDecoder(bytes.NewReader(data)).Decode()
+	if err != nil && strings.Contains(err.Error(), errMissingEqualSign) {
+		if repaired, err2 := goical.NewDecoder(bytes.NewReader(repairValuelessParams(data))).Decode(); err2 == nil {
+			return repaired, nil
+		}
+	}
+	return cal, err
 }
 
 // maxParamValueCost bounds the sum of the squared lengths of the parameter
