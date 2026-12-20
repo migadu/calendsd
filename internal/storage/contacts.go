@@ -255,6 +255,11 @@ type Suggestion struct {
 // Addresses over the column width are dropped (nothing that long is an
 // address anyone will type), names over theirs are truncated. Returns how many
 // rows were written.
+//
+// The table is not charged to the quota, so it is bounded instead
+// (review-2026-12 A7): one call takes the first maxFrecencyBump distinct
+// addresses, and a principal keeps their maxFrecencyRows most used ones,
+// the least used (then least recently used) going first.
 func (f *Frecency) Bump(ctx context.Context, principalURI string, entries []FrecencyEntry) (int, error) {
 	type agg struct {
 		name string
@@ -268,6 +273,9 @@ func (f *Frecency) Bump(ctx context.Context, principalURI string, entries []Frec
 		}
 		a := merged[email]
 		if a == nil {
+			if len(merged) >= maxFrecencyBump {
+				continue
+			}
 			a = &agg{}
 			merged[email] = a
 		}
@@ -299,9 +307,30 @@ ON CONFLICT (principal, email) DO UPDATE
 				return fmt.Errorf("bumping frecency for %s: %w", email, err)
 			}
 		}
+		// Sorts the principal's rows once (at most maxFrecencyRows and the
+		// few this call added) and deletes the tail by key. The set is
+		// materialized: as an IN subquery, the planner, before the table's
+		// first ANALYZE, ran it once per row, seconds per call.
+		if _, err := tx.ExecContext(ctx, `
+WITH doomed AS MATERIALIZED (
+       SELECT email FROM contact_frecency WHERE principal = $1
+        ORDER BY frec + seed_frec DESC, last_used DESC NULLS LAST, email
+       OFFSET $2)
+DELETE FROM contact_frecency f USING doomed d
+ WHERE f.principal = $1 AND f.email = d.email`, principalURI, maxFrecencyRows); err != nil {
+			return fmt.Errorf("trimming frecency: %w", err)
+		}
 		return nil
 	})
 }
+
+const (
+	// maxFrecencyBump is how many distinct addresses one Bump counts: far
+	// more than the recipients of one message.
+	maxFrecencyBump = 200
+	// maxFrecencyRows is how many addresses a principal's suggestions keep.
+	maxFrecencyRows = 5000
+)
 
 // suggest returns the principal's most-used addresses matching q (a
 // case-insensitive substring of the address or the name; empty q matches
