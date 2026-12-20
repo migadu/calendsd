@@ -204,6 +204,10 @@ $('#login-form').addEventListener('submit', async e => {
 $('#signout').addEventListener('click', () => {
   store.logout();
   showApp(false);
+  // Start over from a fresh page: the store kept the previous user's
+  // calendars, delegations and invitations in memory, and whoever signed in
+  // next in the tab saw them until a reload (review-2026-12 W11).
+  location.reload();
 });
 
 // ---- top bar / sidebar wiring -------------------------------------------
