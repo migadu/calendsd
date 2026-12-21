@@ -327,7 +327,7 @@ func eventBusyPeriods(comp *goical.Component, start, end time.Time, loc *time.Lo
 		return nil, nil
 	}
 
-	set, err := recurrenceSet(comp, loc)
+	set, err := recurrenceSetNear(comp, loc, scanFrom(start, dtstart, endOf))
 	if err != nil {
 		return nil, err
 	}

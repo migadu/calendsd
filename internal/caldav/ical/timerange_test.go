@@ -56,10 +56,11 @@ func TestEventInTimeRangeDenseRuleIsBounded(t *testing.T) {
 }
 
 // The free-busy expansion of a dense rule allocates at most maxRecurrences
-// periods and covers the rest of the window with one busy block. Two shapes:
-// a rule that started years before the window exhausts the pre-window budget
-// and the whole window reads busy; a rule that starts inside the window
-// yields a run of real instances and then the fallback block.
+// periods and covers the rest of the window with one busy block: a run of
+// real instances and then the fallback block. A rule that started years
+// before the window is read from shortly before it (recurrenceSetNear) and
+// has the same shape, the whole window busy; it used to exhaust the
+// pre-window budget and answer with the one block alone.
 func TestEventBusyPeriodsDenseRuleIsBounded(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(1, 0, 0)
@@ -73,8 +74,16 @@ func TestEventBusyPeriodsDenseRuleIsBounded(t *testing.T) {
 	if took := time.Since(began); took > 2*time.Second {
 		t.Errorf("eventBusyPeriods took %v", took)
 	}
-	if len(periods) != 1 || !periods[0].start.Equal(start) || !periods[0].end.Equal(end) {
-		t.Errorf("rule from 2020: want one busy period covering the window, got %+v", periods)
+	if len(periods) != maxRecurrences+1 {
+		t.Fatalf("rule from 2020: got %d periods, want %d instances + 1 fallback", len(periods), maxRecurrences+1)
+	}
+	if !periods[0].start.Equal(start) || !periods[len(periods)-1].end.Equal(end) {
+		t.Errorf("rule from 2020: busy from %v to %v, want the whole window", periods[0].start, periods[len(periods)-1].end)
+	}
+	for i := 1; i < len(periods); i++ {
+		if periods[i].start.After(periods[i-1].end) {
+			t.Fatalf("rule from 2020: a gap before period %d (%v)", i, periods[i].start)
+		}
 	}
 
 	cal, err := Decode([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\n" +
