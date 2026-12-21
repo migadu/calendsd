@@ -504,7 +504,7 @@ func TestInvitationDeliveredToAttendeeOverQuota(t *testing.T) {
 	wantStatus(t, "alice's rescheduling",
 		davAs(t, f.db, limits, qAlice, "PUT", "/calendars/alice/default/meet.ics", meeting("meet", "20270101T110000Z", 1500), ics...), 204, "")
 	var data string
-	if err := f.db.QueryRow(`SELECT convert_from(calendardata, 'UTF8') FROM calendarobjects WHERE calendarid = $1 AND uid = 'meet'`,
+	if err := f.db.QueryRow(`SELECT calendardata FROM calendarobjects WHERE calendarid = $1 AND uid = 'meet'`,
 		f.bobCal.Calendar).Scan(&data); err != nil {
 		t.Fatal(err)
 	}
@@ -538,7 +538,7 @@ func TestOversizedEventIsStoredNotSent(t *testing.T) {
 		t.Errorf("%d inbox items were delivered for an event too large to send", n)
 	}
 	var data string
-	if err := f.db.QueryRow(`SELECT convert_from(calendardata, 'UTF8') FROM calendarobjects WHERE calendarid = $1 AND uri = 'huge.ics'`,
+	if err := f.db.QueryRow(`SELECT calendardata FROM calendarobjects WHERE calendarid = $1 AND uri = 'huge.ics'`,
 		f.aliceCal.Calendar).Scan(&data); err != nil {
 		t.Fatal(err)
 	}
@@ -576,7 +576,7 @@ func TestDeliveriesTrimTheInbox(t *testing.T) {
 	if n := countWhere(t, f.db, `schedulingobjects WHERE principaluri = 'principals/bob'`); n != 2 {
 		t.Errorf("bob's inbox holds %d items after four invitations, want the cap of 2", n)
 	}
-	rows, err := f.db.Query(`SELECT convert_from(calendardata, 'UTF8') FROM schedulingobjects WHERE principaluri = 'principals/bob' ORDER BY id`)
+	rows, err := f.db.Query(`SELECT calendardata FROM schedulingobjects WHERE principaluri = 'principals/bob' ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}

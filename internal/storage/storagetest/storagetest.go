@@ -72,11 +72,45 @@ func NewDB(t testing.TB, name string) *sql.DB {
 	if _, err := schema.Apply(context.Background(), db, 0); err != nil {
 		t.Fatalf("applying migrations to %s: %v", name, err)
 	}
+	if os.Getenv(ProductionShapeEnv) != "" {
+		if _, err := db.Exec(ProductionShape); err != nil {
+			t.Fatalf("giving %s the production column types: %v", name, err)
+		}
+	}
 	if _, err := db.Exec(AdminSeed); err != nil {
 		t.Fatalf("seeding %s: %v", name, err)
 	}
 	return db
 }
+
+// ProductionShapeEnv, when set, makes NewDB give its database the column
+// types of the production schema (ProductionShape), so the tests run against
+// what the server meets there.
+const ProductionShapeEnv = "CALENDSD_TEST_PRODUCTION_SCHEMA"
+
+// ProductionShape alters a freshly migrated database to the production
+// schema's column types. Production was not created from migration 0001: it
+// stores iCalendar, vCard and dead-property data as text where 0001 has
+// bytea, and several timestamps as bigint where 0001 has integer (compared
+// with pg_dump --schema-only on 2026-12-21; tables, indexes and constraints
+// are the same). A text column refuses what bytea takes, bytes that are not
+// UTF-8 and NUL, and SQL written for one type can fail on the other.
+const ProductionShape = `
+ALTER TABLE calendarobjects
+    ALTER COLUMN calendardata TYPE text USING convert_from(calendardata, 'UTF8'),
+    ALTER COLUMN lastmodified TYPE bigint,
+    ALTER COLUMN firstoccurence TYPE bigint,
+    ALTER COLUMN lastoccurence TYPE bigint;
+ALTER TABLE schedulingobjects
+    ALTER COLUMN calendardata TYPE text USING convert_from(calendardata, 'UTF8'),
+    ALTER COLUMN lastmodified TYPE bigint;
+ALTER TABLE cards
+    ALTER COLUMN carddata TYPE text USING convert_from(carddata, 'UTF8'),
+    ALTER COLUMN lastmodified TYPE bigint;
+ALTER TABLE propertystorage
+    ALTER COLUMN value TYPE text USING convert_from(value, 'UTF8');
+ALTER TABLE calendarsubscriptions ALTER COLUMN lastmodified TYPE bigint;
+ALTER TABLE locks ALTER COLUMN created TYPE bigint;`
 
 // open connects the way storage.Open does, which this package cannot import:
 // the jobs tests use it, and storage imports jobs.

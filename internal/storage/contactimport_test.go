@@ -377,6 +377,17 @@ func TestContactImportRefusals(t *testing.T) {
 		}
 	})
 
+	t.Run("card that is not UTF-8 text", func(t *testing.T) {
+		// Production's text column takes neither bytes that are not UTF-8 nor
+		// a NUL; the COPY would fail without naming the card.
+		for _, fn := range []string{"Ren\xe9e", "A\x00B"} {
+			res := mustImport(t, imp, baseRequest("text@example.org", []storage.ImportCard{card("c1", fn)}))
+			if res.Action != storage.ActionRefused || !contains(res.Reason, "not UTF-8 text") {
+				t.Errorf("FN %q: action = %q (%s), want refused as not UTF-8 text", fn, res.Action, res.Reason)
+			}
+		}
+	})
+
 	t.Run("tombstoned principal", func(t *testing.T) {
 		writes := &storage.AdminWrites{DB: db}
 		if err := writes.CreateUser(ctx, "erin@example.org", storage.BlockedDigestA1(), "erin@example.org", "Erin"); err != nil {
@@ -483,7 +494,7 @@ func TestContactImportSyncTokenMoved(t *testing.T) {
 	// overwriting it.
 	var fn string
 	if err := db.QueryRow(
-		`SELECT encode(carddata, 'escape') FROM cards WHERE addressbookid = $1 AND uri = 'c1.vcf'`,
+		`SELECT carddata FROM cards WHERE addressbookid = $1 AND uri = 'c1.vcf'`,
 		first.BookID).Scan(&fn); err != nil {
 		t.Fatal(err)
 	}
