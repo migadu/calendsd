@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	vcard "github.com/emersion/go-vcard"
 
@@ -19,6 +20,9 @@ var (
 	ErrNotSingleCard = errors.New("body must contain exactly one vCard")
 	// ErrNoUID is ValidateCard refusing a card without a UID.
 	ErrNoUID = errors.New("vCard has no UID")
+	// ErrNotText is ValidateCard refusing a body that is not UTF-8 text:
+	// bytes that are not UTF-8, or a NUL.
+	ErrNotText = errors.New("vCard is not UTF-8 text")
 )
 
 // CheckCardSize refuses, with ErrCardTooLarge, a vCard of size bytes over
@@ -42,6 +46,11 @@ func CheckCardSize(size, stored, max int64) error {
 // every other client, unparsed by any of them. The body's size is not
 // checked here but by CheckCardSize, which needs to know what is replaced.
 func ValidateCard(data []byte) (vcard.Card, error) {
+	// A text column cannot hold either; a PUT body has been through
+	// dav.EnsureUTF8 by now, the contacts API's has not.
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return nil, ErrNotText
+	}
 	body := strings.ToUpper(strings.TrimSpace(string(data)))
 	if !strings.HasPrefix(body, "BEGIN:VCARD") || !strings.HasSuffix(body, "END:VCARD") {
 		return nil, ErrNotSingleCard

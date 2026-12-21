@@ -161,6 +161,16 @@ func (p *Plugin) validateObject(ctx context.Context, calNode *Calendar, name str
 		return nil, dav.ErrForbidden("The name of a calendar object may be at most %d bytes long", maxObjectNameLength)
 	}
 
+	// A PUT body becomes UTF-8 before anything reads it (dav.EnsureUTF8). A
+	// copy is of bytes the server already stores.
+	if write.rewrite {
+		converted, err := dav.EnsureUTF8(data)
+		if err != nil {
+			return nil, invalidCalendarData("Invalid iCalendar data: %s", err)
+		}
+		data = converted
+	}
+
 	// jCal → iCalendar. Malformed jCal is rejected rather than stored raw.
 	if write.rewrite && ical.IsJCal(data) {
 		decoded, err := ical.DecodeJCal(data)

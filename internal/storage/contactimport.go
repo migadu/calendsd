@@ -551,6 +551,10 @@ func validateRequest(req *ImportRequest, maxCard int) string {
 			// The only inspection of card bytes anywhere in the importer, and
 			// deliberately a sniff rather than a parse (invariant 4).
 			return fmt.Sprintf("card %q is not a vCard", card.URI)
+		case bytes.IndexByte(card.Data, 0) >= 0 || !utf8.Valid(card.Data):
+			// The text column production keeps cards in takes neither, and
+			// would fail the COPY without naming the card.
+			return fmt.Sprintf("card %q is not UTF-8 text", card.URI)
 		}
 		seen[card.URI] = true
 	}
