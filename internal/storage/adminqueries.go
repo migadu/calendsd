@@ -354,7 +354,7 @@ func (q *AdminQueries) PropertyRows(ctx context.Context, path string) ([]AdminPr
 	// Overlay rows are path + "/" + LF + principal; LF needs no LIKE
 	// escaping, but the path itself does (escapeLike, backslash escapes).
 	rows, err := q.DB.QueryContext(ctx, `
-SELECT path, name, coalesce(valuetype, 1), coalesce(value, ''::bytea)
+SELECT path, name, coalesce(valuetype, 1), coalesce(value, '')
   FROM propertystorage
  WHERE path = $1 OR path LIKE $2 ESCAPE '\'
  ORDER BY path, name`,
