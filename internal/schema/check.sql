@@ -42,7 +42,8 @@ WITH checks AS (
         ('principals_email_domain'),
         ('quota_overrides'), ('calendarinstances_calendarid'),
         ('schedulingobjects_principaluri'),
-        ('domain_share_partners'), ('calendarinstances_pending_invitations')
+        ('domain_share_partners'), ('calendarinstances_pending_invitations'),
+        ('propertystorage_path_prefix')
       ) AS v(name)
 
     UNION ALL
@@ -167,7 +168,8 @@ SELECT count(*) FILTER (WHERE NOT ok) AS problems,
       ('principals_email_domain'),
       ('quota_overrides'), ('calendarinstances_calendarid'),
       ('schedulingobjects_principaluri'),
-      ('domain_share_partners'), ('calendarinstances_pending_invitations')) AS v(name)
+      ('domain_share_partners'), ('calendarinstances_pending_invitations'),
+        ('propertystorage_path_prefix')) AS v(name)
     UNION ALL
     SELECT to_regclass('calendarinstances_principaluri_share_href') IS NULL
     UNION ALL

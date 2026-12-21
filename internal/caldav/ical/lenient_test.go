@@ -57,7 +57,7 @@ func TestValuelessParametersAreRead(t *testing.T) {
 // read now, the broken line as best it goes.
 func TestMergedAttendeeLinesAreRead(t *testing.T) {
 	for name, line := range map[string]string{
-		"no value at all": "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Andrea\r\n   Sasse;ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=lvsass\r\n e@example.com;ATTENDEE;CUTYPE=INDIVIDUAL",
+		"no value at all":  "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Andrea\r\n   Sasse;ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=lvsass\r\n e@example.com;ATTENDEE;CUTYPE=INDIVIDUAL",
 		"value at the end": "ATTENDEE;CUTYPE=INDIVIDUAL;CN=Andrea\r\n   Sasse;ATTENDEE;CUTYPE=INDIVIDUAL;CN=lv:mailto:lv@example.com",
 	} {
 		data := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VEVENT\r\nUID:m\r\n" +
