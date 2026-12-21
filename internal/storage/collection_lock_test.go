@@ -187,7 +187,10 @@ VALUES (%d, 'legacy.ics', 'x', 0, 'e', 1, 'VEVENT', 'dup')`, calID))
 
 // Deleting a shared calendar locked the calendar and then its instances,
 // while a sharee's PROPPATCH locks their instance and then the calendar
-// (recordChange): run together, Postgres aborted one as a deadlock.
+// (recordChange): run together, Postgres aborted one as a deadlock. Since
+// review-2026-12 C10 only the owner's PROPPATCH goes on to the calendar; the
+// transaction below still takes the two locks in that order by hand, which
+// is the order the delete has to tolerate from any writer.
 func TestDeleteSharedCalendarAndShareeProppatchDoNotDeadlock(t *testing.T) {
 	db := storagetest.NewDB(t, "calserver_lock_shared_delete")
 	mustExec(t, db,
