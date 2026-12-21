@@ -17,6 +17,12 @@ jobs:
       - name: Unit tests + corpus
         run: nix develop -c sh -c 'scripts/dev-db.sh start && go vet ./... && go test ./...'
 
+      # Production was not created from migration 0001 and keeps object data
+      # in text columns, not bytea (storagetest.ProductionShape). The same
+      # tests again on a database of that shape.
+      - name: Unit tests on the production schema's column types
+        run: nix develop -c sh -c 'scripts/dev-db.sh start && CALENDSD_TEST_PRODUCTION_SCHEMA=1 go test ./internal/... ./cmd/...'
+
       - name: golangci-lint
         run: nix develop -c golangci-lint run ./...
 

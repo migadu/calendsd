@@ -124,6 +124,12 @@ func (p *Plugin) InterceptWrite(r *http.Request, path string, data []byte, isNew
 			return nil, cardTooLarge(max)
 		}
 	}
+	// The body becomes UTF-8 before it is read (dav.EnsureUTF8).
+	data, err := dav.EnsureUTF8(data)
+	if err != nil {
+		return nil, dav.ErrUnsupportedMediaType(
+			"This resource only supports valid vCard or jCard data. Parse error: %s", err)
+	}
 	if _, err := ValidateCard(data); err != nil {
 		return nil, dav.ErrUnsupportedMediaType(
 			"This resource only supports valid vCard or jCard data. Parse error: %s", err)
