@@ -3,6 +3,7 @@ package ical
 import (
 	"encoding/json"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,15 +17,21 @@ func JCal(cal *goical.Calendar) ([]byte, error) {
 }
 
 func jcalComponent(comp *goical.Component) []any {
+	// go-ical's prop map loses the source order of the names, so they are
+	// written sorted, for determinism. Properties of one name keep the order
+	// they were stored in: that of a list of ATTENDEEs or COMMENTs is the
+	// client's.
+	names := make([]string, 0, len(comp.Props))
+	for name := range comp.Props {
+		names = append(names, name)
+	}
+	slices.Sort(names)
 	props := []any{}
-	for _, list := range comp.Props {
-		for _, prop := range list {
+	for _, name := range names {
+		for _, prop := range comp.Props[name] {
 			props = append(props, jcalProp(&prop))
 		}
 	}
-	// go-ical's prop map loses source order; sort for determinism (the
-	// corpus comparator is order-insensitive).
-	sortJSONSlice(props)
 
 	comps := []any{}
 	for _, child := range comp.Children {
@@ -47,6 +54,15 @@ func jcalProp(prop *goical.Prop) []any {
 	}
 	jType := jcalType(prop.ValueType())
 	out := []any{strings.ToLower(prop.Name), params, jType}
+	if structuredTextProps[prop.Name] && jType == "text" {
+		// One value, an array of the parts (RFC 7265 §3.4.1.3). As a single
+		// text the ";" between the parts would come back escaped.
+		parts := []any{}
+		for _, part := range splitText(prop.Value, ';') {
+			parts = append(parts, jcalValue(jType, part))
+		}
+		return append(out, parts)
+	}
 	for _, v := range jcalValues(prop, jType) {
 		out = append(out, jcalValue(jType, v))
 	}
@@ -76,6 +92,12 @@ var listProps = map[string]bool{
 	goical.PropFreeBusy: true,
 }
 
+// structuredTextProps are the TEXT properties whose value is a structure of
+// ";"-separated parts (RFC 5545 §3.8.8.3), not one text.
+var structuredTextProps = map[string]bool{
+	goical.PropRequestStatus: true,
+}
+
 // jcalValues splits a property value into its jCal values: one per list
 // item for listProps, else the whole value.
 func jcalValues(prop *goical.Prop, jType string) []string {
@@ -83,20 +105,21 @@ func jcalValues(prop *goical.Prop, jType string) []string {
 		return []string{prop.Value}
 	}
 	if jType == "text" {
-		return splitText(prop.Value)
+		return splitText(prop.Value, ',')
 	}
 	return strings.Split(prop.Value, ",")
 }
 
-// splitText splits a TEXT list on the commas that are not escaped.
-func splitText(v string) []string {
+// splitText splits a TEXT value on the separators (the "," of a list, the
+// ";" of a structure) that are not escaped.
+func splitText(v string, sep byte) []string {
 	var out []string
 	start := 0
 	for i := 0; i < len(v); i++ {
 		switch v[i] {
 		case '\\':
 			i++
-		case ',':
+		case sep:
 			out = append(out, v[start:i])
 			start = i + 1
 		}
@@ -248,19 +271,4 @@ func jsonNumber(v string) any {
 		return f
 	}
 	return v
-}
-
-// sortJSONSlice orders entries by their JSON form for determinism.
-func sortJSONSlice(items []any) {
-	keys := make([]string, len(items))
-	for i, item := range items {
-		b, _ := json.Marshal(item)
-		keys[i] = string(b)
-	}
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
-			keys[j], keys[j-1] = keys[j-1], keys[j]
-			items[j], items[j-1] = items[j-1], items[j]
-		}
-	}
 }

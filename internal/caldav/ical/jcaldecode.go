@@ -117,7 +117,13 @@ func decodeJCalProp(node []any) (*goical.Prop, error) {
 
 	jType, _ := node[2].(string)
 	jType = strings.ToLower(jType)
-	value, err := decodeJCalValue(jType, node[3:])
+	var value string
+	var err error
+	if parts, ok := node[3].([]any); ok && jType == "text" && structuredTextProps[prop.Name] {
+		value, err = decodeJCalStructuredText(parts)
+	} else {
+		value, err = decodeJCalValue(jType, node[3:])
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", prop.Name, err)
 	}
@@ -147,6 +153,22 @@ func decodeJCalValue(jType string, values []any) (string, error) {
 		parts = append(parts, s)
 	}
 	return strings.Join(parts, ","), nil
+}
+
+// decodeJCalStructuredText joins the parts of a structured TEXT value
+// (REQUEST-STATUS, RFC 7265 §3.4.1.3) with ";", each part escaped on its
+// own. Only structuredTextProps take this form: an array as the value of
+// any other text property is refused, as before.
+func decodeJCalStructuredText(parts []any) (string, error) {
+	items := make([]string, len(parts))
+	for i, part := range parts {
+		s, ok := part.(string)
+		if !ok {
+			return "", errors.New("structured text value must be an array of strings")
+		}
+		items[i] = escapeICalText(s)
+	}
+	return strings.Join(items, ";"), nil
 }
 
 func decodeJCalScalar(jType string, v any) (string, error) {
