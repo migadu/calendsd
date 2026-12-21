@@ -277,3 +277,58 @@ func TestAutoScheduleConcurrentBookingsDoNotDoubleBook(t *testing.T) {
 		t.Errorf("the room accepted %d bookings of one hour, want 1", n)
 	}
 }
+
+// TestAutoScheduleDeclinedUpdateFreesTheRoom: a booking the room accepted
+// and then declines, because it was moved onto another booking, leaves the
+// room's calendar. The copy used to stay, at the refused hours and counted
+// as busy, so the room declined bookings of time it had free
+// (review-2026-12 S4).
+func TestAutoScheduleDeclinedUpdateFreesTheRoom(t *testing.T) {
+	srv, backend := newAutoScheduleServer()
+	room := caldav.CalendarID{Calendar: "2"}
+
+	put := func(name, uid, start, end string, wantCode int) string {
+		t.Helper()
+		path := "/calendars/user1/default/" + name
+		req := httptest.NewRequest("PUT", path, strings.NewReader(bookingICS(uid, start, end)))
+		req.Header.Set("Content-Type", "text/calendar")
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != wantCode {
+			t.Fatalf("PUT %s = %d, want %d: %s", name, w.Code, wantCode, w.Body.String())
+		}
+		gw := httptest.NewRecorder()
+		srv.ServeHTTP(gw, httptest.NewRequest("GET", path, nil))
+		for _, line := range strings.Split(strings.ReplaceAll(gw.Body.String(), "\r\n ", ""), "\r\n") {
+			if strings.HasPrefix(line, "ATTENDEE") && strings.Contains(line, "resource1@example.org") {
+				return line
+			}
+		}
+		t.Fatalf("%s has no ATTENDEE line for the room", name)
+		return ""
+	}
+	want := func(line, partStat string) {
+		t.Helper()
+		if !strings.Contains(line, "PARTSTAT="+partStat) {
+			t.Errorf("room attendee = %q, want %s", line, partStat)
+		}
+	}
+
+	want(put("a.ics", "book-a", "20260901T100000Z", "20260901T110000Z", 201), "ACCEPTED")
+	want(put("b.ics", "book-b", "20260901T130000Z", "20260901T140000Z", 201), "ACCEPTED")
+
+	// b moves onto a: declined, and off the room's calendar.
+	want(put("b.ics", "book-b", "20260901T103000Z", "20260901T113000Z", 204), "DECLINED")
+	if n := len(backend.Objects[room]); n != 1 {
+		t.Errorf("room calendar has %d objects after the declined update, want 1", n)
+	}
+
+	// 11:00-12:00 touches only the hours b was refused, so the room is free.
+	want(put("c.ics", "book-c", "20260901T110000Z", "20260901T120000Z", 201), "ACCEPTED")
+
+	// b moves to a free hour: accepted and stored again.
+	want(put("b.ics", "book-b", "20260901T150000Z", "20260901T160000Z", 204), "ACCEPTED")
+	if n := len(backend.Objects[room]); n != 3 {
+		t.Errorf("room calendar has %d objects, want 3", n)
+	}
+}

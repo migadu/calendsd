@@ -255,8 +255,9 @@ func (b *CalDAV) CreateCalendar(ctx context.Context, principalURI, calendarURI s
 }
 
 // UpdateCalendar writes the propertyMap columns plus schedule-calendar-transp
-// to calendarinstances (by instance ID) and bumps the synctoken with an
-// empty-uri change record.
+// to calendarinstances (by instance ID). On the owner's instance it also
+// bumps the synctoken with an empty-uri change record; on a sharee's it
+// does not.
 func (b *CalDAV) UpdateCalendar(ctx context.Context, id caldav.CalendarID, pp *dav.PropPatch) {
 	transp := xml.Name{Space: davxml.NSCalDAV, Local: "schedule-calendar-transp"}
 	supported := []xml.Name{transp}
@@ -290,10 +291,24 @@ func (b *CalDAV) UpdateCalendar(ctx context.Context, id caldav.CalendarID, pp *d
 
 		args = append(args, id.Instance)
 		err := withTx(ctx, b.DB, func(tx *sql.Tx) error {
-			if err := affectedOne(tx.ExecContext(ctx, fmt.Sprintf(
-				`UPDATE calendarinstances SET %s WHERE id = $%d`,
-				strings.Join(assignments, ", "), len(args)), args...)); err != nil {
+			var access int
+			err := tx.QueryRowContext(ctx, fmt.Sprintf(
+				`UPDATE calendarinstances SET %s WHERE id = $%d RETURNING access`,
+				strings.Join(assignments, ", "), len(args)), args...).Scan(&access)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
 				return err
+			}
+			// These columns are the instance's own: a sharee's name, color
+			// or order for the calendar is theirs alone. The change record
+			// belongs to the calendar, whose token every instance serves, so
+			// one written here sent the owner and every other sharee into a
+			// sync, and their push subscriptions a notice, for a change that
+			// is none of theirs (review-2026-12 C10).
+			if access != caldav.AccessSharedOwner {
+				return nil
 			}
 			return recordChange(ctx, tx, calendarLog, id.Calendar, "", 2)
 		})

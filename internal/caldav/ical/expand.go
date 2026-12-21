@@ -201,7 +201,7 @@ func expandGroup(master *goical.Component, overrides map[int64]*goical.Component
 	if err != nil {
 		return nil, err
 	}
-	set, err := recurrenceSet(master, loc)
+	set, err := recurrenceSetNear(master, loc, scanFrom(start, dtstart, endOf))
 	if err != nil {
 		return nil, err
 	}

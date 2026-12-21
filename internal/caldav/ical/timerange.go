@@ -99,7 +99,7 @@ func EventInTimeRangeIn(cal *goical.Calendar, comp *goical.Component, start, end
 		if err != nil {
 			return false, err
 		}
-		set, err := recurrenceSet(comp, loc)
+		set, err := recurrenceSetNear(comp, loc, scanFrom(start, dtstart, endOf))
 		if err != nil {
 			return false, err
 		}
