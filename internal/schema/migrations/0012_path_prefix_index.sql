@@ -15,5 +15,10 @@
 -- The other prefix matches, on principals.uri, name the principals
 -- collection itself and select nearly every row, so no index would help
 -- them.
+--
+-- text_pattern_ops, because it is accepted for a text column as well as a
+-- varchar one: the production schema was not created from 0001 and differs
+-- from it in column types (calendarobjects.calendardata is text there), so
+-- path may be either.
 CREATE INDEX IF NOT EXISTS propertystorage_path_prefix
-    ON propertystorage (path varchar_pattern_ops);
+    ON propertystorage (path text_pattern_ops);
