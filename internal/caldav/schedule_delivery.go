@@ -424,8 +424,9 @@ func (p *SchedulePlugin) replyApplies(ctx context.Context, stored *goical.Calend
 
 // autoProcess handles a scheduling message for an auto-schedule principal
 // (Calendar-Server resource/location semantics): no inbox drop; REQUESTs are
-// stored with PARTSTAT=ACCEPTED — or DECLINED when the booking window
-// conflicts with existing events — and a REPLY is sent to the organizer;
+// stored with PARTSTAT=ACCEPTED — or declined when the booking window
+// conflicts with existing events, and then not stored, a copy from before
+// the update removed — and a REPLY is sent to the organizer;
 // a CANCEL of the event removes the copy, and one of some occurrences
 // marks them cancelled in it.
 //
@@ -470,7 +471,18 @@ func (p *SchedulePlugin) autoProcess(r *http.Request, msg *ical.Message, princip
 	setAttendeePartStat(newObject, msg.Recipient, partStat)
 	serialized := ical.EncodeLenient(newObject)
 
-	if existingObj != nil {
+	if existingObj != nil && partStat == "DECLINED" && msg.Method == "REQUEST" {
+		// An update the resource declines takes its copy off the calendar,
+		// as a declined new booking never lands there. Stored with
+		// PARTSTAT=DECLINED the copy still counted as busy time, at the
+		// hours the resource had just refused (review-2026-12 S4). Only a
+		// REQUEST is a booking to refuse: a REPLY to an event the resource
+		// organizes is applied to its copy whatever else is on the calendar.
+		if err := existingObj.Delete(ctx); err != nil {
+			msg.ScheduleStatus = "5.2;Could not update the recipient calendar"
+			return false
+		}
+	} else if existingObj != nil {
 		_, err := existingObj.PutIfMatch(ctx, serialized, expected)
 		if errors.Is(err, ErrETagMismatch) {
 			msg.ScheduleStatus = "5.2;Could not update the recipient calendar"
