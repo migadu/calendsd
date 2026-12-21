@@ -106,3 +106,86 @@ func TestJCalRFC7265(t *testing.T) {
 		t.Errorf("RRULE round-trip = %q", rr)
 	}
 }
+
+// REQUEST-STATUS is a structure of ";"-separated parts. As one jCal text its
+// separators came back escaped ("2.0\;Success"), so it is an array of the
+// parts (RFC 7265 §3.4.1.3), each escaped on its own.
+func TestJCalRequestStatus(t *testing.T) {
+	data := ics(
+		"BEGIN:VEVENT", "UID:rs", "DTSTAMP:20260101T000000Z",
+		"DTSTART:20260302T090000Z",
+		"REQUEST-STATUS:2.0;Success",
+		`REQUEST-STATUS:3.1;Invalid value\; see data;DTSTART:96-Apr-01`,
+		"END:VEVENT",
+	)
+	cal, err := Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := JCal(cal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []any{"request-status", map[string]any{}, "text",
+		[]any{"3.1", "Invalid value; see data", "DTSTART:96-Apr-01"}}
+	if got := jcalProps(t, out)["request-status"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("jCal:\n got %#v\nwant %#v", got, want)
+	}
+	back, err := DecodeJCal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := back.Children[0].Props["REQUEST-STATUS"]
+	if len(got) != 2 || got[0].Value != "2.0;Success" ||
+		got[1].Value != `3.1;Invalid value\; see data;DTSTART:96-Apr-01` {
+		t.Errorf("round-trip = %+v", got)
+	}
+	if _, err := DecodeJCal([]byte(`["vcalendar",[],[["vevent",[["request-status",{},"text",["2.0",1]]],[]]]]`)); err == nil {
+		t.Error("a structured text value holding a number was accepted")
+	}
+	if _, err := DecodeJCal([]byte(`["vcalendar",[],[["vevent",[["summary",{},"text",["a","b"]]],[]]]]`)); err == nil {
+		t.Error("an array was accepted as the value of a plain text property")
+	}
+}
+
+// Properties of one name used to come back sorted by their JSON form, which
+// reordered a client's attendees and comments on every jCal round-trip.
+func TestJCalKeepsOrderOfSameNameProperties(t *testing.T) {
+	lines := []string{
+		"ATTENDEE;CN=Zoe:mailto:zoe@example.org",
+		"ATTENDEE;CN=Alpha:mailto:alpha@example.org",
+		"ATTENDEE;CN=Mid:mailto:mid@example.org",
+		"COMMENT:first", "COMMENT:second", "COMMENT:first",
+	}
+	data := ics(append(append([]string{"BEGIN:VEVENT", "UID:o", "DTSTAMP:20260101T000000Z",
+		"DTSTART:20260302T090000Z"}, lines...), "END:VEVENT")...)
+	cal, err := Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := JCal(cal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := JCal(cal)
+	if err != nil || string(again) != string(out) {
+		t.Errorf("jCal output is not deterministic:\n%s\n%s", out, again)
+	}
+	back, err := DecodeJCal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, name := range []string{"ATTENDEE", "COMMENT"} {
+		for _, p := range back.Children[0].Props[name] {
+			if cn := p.Params.Get("CN"); cn != "" {
+				got = append(got, name+";CN="+cn+":"+p.Value)
+			} else {
+				got = append(got, name+":"+p.Value)
+			}
+		}
+	}
+	if !reflect.DeepEqual(got, lines) {
+		t.Errorf("order after a round-trip:\n got %q\nwant %q", got, lines)
+	}
+}
